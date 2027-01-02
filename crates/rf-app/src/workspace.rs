@@ -9539,7 +9539,8 @@ impl Workspace {
         }
         items.extend([
             Item::action(t!("Yolu kopyala"), MenuIcon::Lucide(L::ClipboardCopy), with(|_, p, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(p.display().to_string()))
+                let text = cx.global::<crate::settings::Settings>().copy_path_text(&p);
+                cx.write_to_clipboard(ClipboardItem::new_string(text))
             })),
         ]);
         // Linux: a network place GVfs connected (the sidebar's Network section) is disconnected from here

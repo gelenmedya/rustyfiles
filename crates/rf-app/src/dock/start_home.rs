@@ -267,7 +267,8 @@ impl StartView {
             }
             AppMenuItem::Location => self.show_app_location(path, cx),
             AppMenuItem::CopyPath => {
-                cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
+                let text = cx.global::<Settings>().copy_path_text(&path);
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
                 self.say(t!("Yol kopyalandı"), cx);
             }
             AppMenuItem::Forget => {

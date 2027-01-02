@@ -543,6 +543,8 @@ pub(crate) const WORDS: &[(&str, &str)] = &[
     ("Akıcı kaydırma", "плавная прокрутка скролл мышь колесо"),
     ("Kaydırma çubuğu hep görünsün", "полоса прокрутки скроллбар всегда показывать"),
     ("Simge boyutu", "размер значков иконок крупные мелкие"),
+    // (issue 8047: the path separator for Copy path, for Git Bash, WSL and other terminal tools)
+    ("Yolu kopyalarken ayırıcı", "copy path separator forward slash backslash slashes git bash wsl msys cygwin posix terminal yol ayırıcı eğik çizgi ters eğik çizgi bölü işareti"),
 ];
 
 /// The names a setting had before (design 3.6), as people and our own answers still write them: they find it, and the result

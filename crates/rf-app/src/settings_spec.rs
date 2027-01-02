@@ -653,6 +653,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("plain_drag", Some(FilesCopy), Top),
     p("spring_folders", Some(FilesCopy), Top),
     p("paste_image_format", Some(FilesCopy), Top),
+    p("copy_path_separator", Some(FilesCopy), Top),
     p("short_shortcut_names", Some(FilesCopy), Top),
     p("fast_file_ops", Some(FilesCopy), Top),
     p("copy_disk_kinds", Some(FilesCopy), Child),
@@ -1528,6 +1529,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("short_shortcut_names", "Yeni kısayollara kısa ad", Shown::Switch),
     ("spring_folders", "Sürüklerken üzerinde bekletilen klasör açılsın", Shown::Switch),
     ("paste_image_format", "Yapıştırılan resmin biçimi", Shown::Name),
+    ("copy_path_separator", "Yolu kopyalarken ayırıcı", Shown::Name),
     ("wsl_drop_zone", "WSL'e kopyalarken indirme işaretini bırakma", Shown::Switch),
     ("folder_aliases", "Takma adlar", Shown::Name),
     ("archive_remember_passwords", "Şifreli arşiv parolalarını oturum boyunca hatırla", Shown::Switch),
@@ -1809,7 +1811,7 @@ fn said(field: &str, s: &Settings) -> Option<String> {
     use crate::i18n::pct;
     use crate::settings::{
         AnimPref, BackdropPref, DatePref, FerryVisibility, FolderAnimPref, GridLines, HeatDate, HeatStyle, InactiveTabStyle,
-        LastTabClose, LayoutDirection, NewTabOpens, PlainDrag, SidebarRecyclePlace, SizeUnit, StartupPref, ThemePref, TransferProgress,
+        CopyPathSeparator, LastTabClose, LayoutDirection, NewTabOpens, PlainDrag, SidebarRecyclePlace, SizeUnit, StartupPref, ThemePref, TransferProgress,
     };
     use rf_core::previewpane::PreviewPos;
     use rf_core::thumbcache;
@@ -1986,6 +1988,11 @@ fn said(field: &str, s: &Settings) -> Option<String> {
             PlainDrag::Auto => t!("Windows gibi: aynı sürücüde taşı, başka sürücüye kopyala").to_string(),
             PlainDrag::Move => t!("Her zaman taşı").to_string(),
             PlainDrag::Copy => t!("Her zaman kopyala").to_string(),
+        },
+        "copy_path_separator" => match s.copy_path_separator {
+            CopyPathSeparator::System => t!("Sistem varsayılanı").to_string(),
+            CopyPathSeparator::ForwardSlash => t!("Eğik çizgi (/)").to_string(),
+            CopyPathSeparator::Backslash => t!("Ters eğik çizgi (\\)").to_string(),
         },
         "decimal_sizes" | "binary_prefixes" => {
             if s.decimal_sizes {

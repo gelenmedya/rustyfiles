@@ -4676,6 +4676,12 @@ pub const EN: &[(&str, &str)] = &[
     ("Çalıştırma iznini kaldır", "Remove executable"),
     ("Çalıştırma izni değiştirilemedi", "Could not change executable permission"),
     ("Açınca dosyayı sahibi ve onu okuyabilen herkes çalıştırabilir. Kapatınca çalıştırma izinleri kaldırılır.", "Turning it on lets the owner, and everyone who can read the file, run it. Turning it off removes the execute bits."),
+    // Separator for copied paths (issue 8047)
+    ("Yolu kopyalarken ayırıcı", "Separator when copying a path"),
+    ("Yolu kopyala komutunun eğik çizgi (/) ya da ters eğik çizgi (\\) kullanmasını seçer. Git Bash, WSL ve terminal araçları için kullanın. Sistem varsayılanı Windows'un kendi ayırıcısını korur.", "Chooses whether Copy path uses forward slashes (/) or backslashes (\\). Use it for Git Bash, WSL and terminal tools. The system default keeps Windows' own separator."),
+    ("Sistem varsayılanı", "System default"),
+    ("Eğik çizgi (/)", "Forward slash (/)"),
+    ("Ters eğik çizgi (\\)", "Backslash (\\)"),
 ];
 
 

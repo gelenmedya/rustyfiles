@@ -237,7 +237,10 @@ pub(super) fn run(what: Does, here: Option<&Here>, cx: &mut App) {
         Does::Fill(_) => {}
         Does::Terminal { folder, admin: false } => crate::ctx_menu::open_terminal(folder),
         Does::Terminal { folder, admin: true } => crate::ctx_menu::open_terminal_admin(folder),
-        Does::CopyPath(folder) => cx.write_to_clipboard(ClipboardItem::new_string(folder.display().to_string())),
+        Does::CopyPath(folder) => {
+            let text = cx.global::<crate::settings::Settings>().copy_path_text(&folder);
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
         Does::NewFolder(name) if here.is_some_and(|h| h.outside) => crate::ops::make_outside(here.unwrap().folder.clone(), name, true, cx),
         Does::NewFile(name) if here.is_some_and(|h| h.outside) => crate::ops::make_outside(here.unwrap().folder.clone(), name, false, cx),
         Does::NewFolder(_) | Does::NewFile(_) | Does::Select(_) | Does::NewTab(_) => {
