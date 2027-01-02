@@ -303,6 +303,8 @@ impl PreparedFilter<'_> {
 struct Query {
     query: String,
     by_ext: Option<crate::namefilter::NameFilter>,
+    /// `date:today` words (see `datefilter`).
+    dates: Option<crate::datefilter::DateRange>,
     /// Any of them finds a name; none finds every name.
     conds: Vec<Cond>,
 }
@@ -319,8 +321,10 @@ impl Query {
     /// `;` separates conditions once a regular expression is among them (`re:`), so a regex can be combined with the `*` / `?`
     /// patterns and plain words (issue 1788). Without one the text is a single condition: a `;` in a name is still found.
     fn new(query: &str) -> Self {
-        let by_ext = crate::namefilter::has_ext_word(query).then(|| crate::namefilter::parse(query));
-        let text = by_ext.as_ref().map_or(query, |f| f.name.as_str());
+        let dated = crate::datefilter::take(query);
+        let text = dated.as_ref().map_or(query, |(rest, _)| rest.as_str());
+        let by_ext = crate::namefilter::has_ext_word(text).then(|| crate::namefilter::parse(text));
+        let text = by_ext.as_ref().map_or(text, |f| f.name.as_str());
         let has_regex = text.split(';').any(|p| p.trim_start().get(..3).is_some_and(|q| q.eq_ignore_ascii_case("re:")));
         let cond = |p: &str| match regex_query(p) {
             Some(re) => Cond::Regex(re),
@@ -335,12 +339,13 @@ impl Query {
         } else {
             vec![cond(text)]
         };
-        Query { query: query.to_string(), by_ext, conds }
+        Query { query: query.to_string(), dates: dated.as_ref().map(|(_, d)| *d), by_ext, conds }
     }
 
     fn accepts(&self, e: &Entry) -> bool {
         // Check the real extension, then try both the real name and the local one.
-        self.by_ext.as_ref().is_none_or(|f| f.ext_ok(&e.name))
+        self.dates.is_none_or(|d| d.holds(e.modified_ms))
+            && self.by_ext.as_ref().is_none_or(|f| f.ext_ok(&e.name))
             && (self.finds(&e.name) || e.label.as_deref().is_some_and(|label| self.finds(label)))
     }
 
@@ -1050,6 +1055,14 @@ mod tests {
         let f = Filter { query: "pdf".into(), ..Default::default() };
         assert!(f.accepts(&pdf) && f.accepts(&txt));
         // an extension asked for, alone and beside a part of the name
+        // "date:…" words ask for the day of the last change (issue 5286), alone and beside a name
+        let on = |day: u32| chrono::TimeZone::with_ymd_and_hms(&chrono::Local, 2026, 12, day, 12, 0, 0).unwrap().timestamp_millis();
+        let (old, new) = (Entry::new("rapor.pdf", EntryKind::File, 1, on(1), 0, 0), Entry::new("rapor.txt", EntryKind::File, 1, on(20), 0, 0));
+        let kept = |q: &str| [&old, &new].map(|e| Filter { query: q.into(), ..Default::default() }.accepts(e));
+        assert_eq!(kept("date:2026-12-20"), [false, true]);
+        assert_eq!(kept("rap date:2026-12"), [true, true]);
+        assert_eq!(kept("ext:pdf date:2026-12"), [true, false]);
+        assert_eq!(kept("nota date:2026-12"), [false, false]);
         let f = Filter { query: "ext:pdf".into(), ..Default::default() };
         assert!(f.accepts(&pdf) && !f.accepts(&txt));
         let f = Filter { query: "notes ext:txt,md".into(), ..Default::default() };
