@@ -10,6 +10,35 @@ use serde::{Deserialize, Serialize};
 
 use crate::settings::{LookBackdrop, LookImageTheme};
 
+/// What the 3D preview may cost: the four settings of it together. While a model turns, none of them smooths its edges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelQuality {
+    /// 1, 2 or 4.
+    pub edges: u32,
+    /// 0: as the file has it.
+    pub texture: u32,
+    pub soft: bool,
+    /// In millions.
+    pub triangles: u32,
+}
+
+impl ModelQuality {
+    pub const FAST: Self = Self { edges: 1, texture: 1024, soft: false, triangles: 2 };
+    pub const BALANCED: Self = Self { edges: 4, texture: 2048, soft: true, triangles: 6 };
+    pub const HIGH: Self = Self { edges: 4, texture: 0, soft: true, triangles: 6 };
+    /// The ones with a name; any other is the user's own.
+    pub const ALL: [Self; 3] = [Self::FAST, Self::BALANCED, Self::HIGH];
+}
+
+/// In milliseconds: until the sample model is there with its texture, and one picture of it. And its memory in MB.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ModelTimes {
+    pub ready: f32,
+    pub turning: f32,
+    pub still: f32,
+    pub memory: u32,
+}
+
 /// DirectLook ayarları (varsayılanlar QuickLook'unkiler).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -46,6 +75,15 @@ pub struct LookSettings {
     pub look_image_theme: LookImageTheme,
     /// Hide the dark border padding around PDF pages in DirectLook (issue 1838).
     pub look_pdf_borderless: bool,
+    /// The 3D preview (see `ModelQuality`): samples of a pixel along an edge, the longest side of a texture (0: as it is), rounded
+    /// shapes and darker grooves, and millions of triangles.
+    pub look_model_edges: u32,
+    pub look_model_texture: u32,
+    pub look_model_soft_light: bool,
+    pub look_model_triangles: u32,
+    /// What each quality took when it was measured on this PC; empty until then.
+    #[serde(deserialize_with = "measured")]
+    pub look_model_times: Vec<ModelTimes>,
     pub look_svg_web: bool,
     /// 3D models of the types rustyfiles does not draw itself are shown by F3D, where it is installed (`crate::f3d`). Off by default:
     /// it is another program, and keeps a processor core busy while it is open.
@@ -59,6 +97,11 @@ pub struct LookSettings {
     pub look_text_detect_format: bool,
     pub look_text_font: String,
     pub look_text_font_size: f32,
+}
+
+/// The measured times, or none: numbers that can be measured again must not cost the settings beside them.
+fn measured<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<ModelTimes>, D::Error> {
+    Ok(toml::Value::deserialize(from)?.try_into().unwrap_or_default())
 }
 
 impl Default for LookSettings {
@@ -86,6 +129,11 @@ impl Default for LookSettings {
             look_ext_blocklist: ".insv".into(),
             look_image_theme: LookImageTheme::Dark,
             look_pdf_borderless: false,
+            look_model_edges: ModelQuality::BALANCED.edges,
+            look_model_texture: ModelQuality::BALANCED.texture,
+            look_model_soft_light: ModelQuality::BALANCED.soft,
+            look_model_triangles: ModelQuality::BALANCED.triangles,
+            look_model_times: Vec::new(),
             look_svg_web: true,
             look_f3d: false,
             look_loop: false,
@@ -107,6 +155,14 @@ pub fn path() -> Option<PathBuf> {
 }
 
 impl LookSettings {
+    pub fn model_quality(&self) -> ModelQuality {
+        ModelQuality { edges: self.look_model_edges, texture: self.look_model_texture, soft: self.look_model_soft_light, triangles: self.look_model_triangles }
+    }
+
+    pub fn set_model_quality(&mut self, q: ModelQuality) {
+        (self.look_model_edges, self.look_model_texture, self.look_model_soft_light, self.look_model_triangles) = (q.edges, q.texture, q.soft, q.triangles);
+    }
+
     /// DirectLook has work of its own without rustyfiles: the Space key in Explorer and on the desktop. Without it, it leaves when
     /// rustyfiles does (issue 440: it stayed, idle, holding 200 MB). Its tray icon is no reason to stay: it is on by default, and
     /// only shows while DirectLook runs anyway.
@@ -197,7 +253,7 @@ pub fn get(cx: &mut App) -> &LookSettings {
 
 #[cfg(test)]
 mod tests {
-    use super::LookSettings;
+    use super::{LookSettings, ModelQuality, ModelTimes};
 
     #[test]
     fn defaults_follow_quicklook() {
@@ -216,12 +272,20 @@ mod tests {
         let mut s = LookSettings::default();
         s.look_topmost = false;
         s.look_volume = 0.5;
+        s.set_model_quality(ModelQuality::HIGH);
+        s.look_model_times = vec![ModelTimes { ready: 120.5, turning: 6., still: 14.25, memory: 90 }; 3];
         s.save_to(&p).unwrap();
         assert_eq!(LookSettings::load_from(&p), s);
         // eski/eksik/bilinmeyen alanlar: varsayılanla doldurulur, dosya bozuk sayılmaz
         std::fs::write(&p, "look_topmost = false\nbilinmeyen = 3\n").unwrap();
         let l = LookSettings::load_from(&p);
         assert!(!l.look_topmost && l.look_transition);
+        // times that cannot be read are none, and the rest is kept
+        for times in ["7", "[{ ready = 1.0 }]", "[{ ready = 1.0, turning = 1.0, still = 1.0, memory = -4 }]"] {
+            std::fs::write(&p, format!("look_volume = 0.5\nlook_model_times = {times}\n")).unwrap();
+            let l = LookSettings::load_from(&p);
+            assert!(l.look_volume == 0.5 && l.look_model_times.is_empty(), "{times}");
+        }
         // dosya yok: varsayılan
         assert_eq!(LookSettings::load_from(&dir.join("yok.toml")), LookSettings::default());
         let _ = std::fs::remove_dir_all(&dir);

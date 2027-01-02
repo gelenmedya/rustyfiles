@@ -26,7 +26,7 @@ const TAGS_SHOWN: usize = 12;
 /// The types that are 3D models: the icons' categories do not know them, and take some for text.
 const MODEL_EXTS: &[&str] = &[
     "glb", "gltf", "fbx", "obj", "stl", "ply", "step", "stp", "iges", "igs", "brep", "dae", "3ds", "3mf", "off", "usd", "usda", "usdc", "usdz", "abc", "wrl",
-    "vrml", "blend", "drc", "splat", "spz",
+    "vrml", "blend", "drc", "splat", "spz", "vdb",
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
