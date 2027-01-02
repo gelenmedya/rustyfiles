@@ -3555,6 +3555,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Duvar kâğıdının köşelerini yuvarla (deneysel)", "Round the wallpaper's corners (experimental)"),
     ("Masaüstünün duvar kâğıdı yuvarlak köşelerle çizilir; köşelerin arkası siyah kalır. Büyütülmüş bir pencere köşeyi kapatır: etki yalnızca masaüstü görünürken vardır.", "The desktop's wallpaper is drawn with rounded corners; black shows behind them. A maximized window covers the corner: the effect is there only while the desktop is visible."),
     ("Hareketli duvar kâğıtlarıyla çalış (Wallpaper Engine, Lively)", "Work with live wallpapers (Wallpaper Engine, Lively)"),
+    ("Fareyi hareketli duvar kâğıdında kullan", "Use the mouse on live wallpapers"),
+    ("Boş alanda fareyi hareketli duvar kâğıdı kullanır. Sürükleyerek seçim yapmak veya rustyfiles menüsünü açmak için önce bir simge seçin.", "The live wallpaper gets the mouse on empty space. Select an icon first to drag a selection or open the rustyfiles menu."),
     ("Wallpaper Engine, Lively ve Rainmeter için: masaüstü saydam kalır, böylece simgelerin arkasına çizebilirler.", "For Wallpaper Engine, Lively and Rainmeter: the desktop stays see-through so they can draw behind the icons."),
     ("Güncelleme kanalı", "Update channel"),
     // The "What's new" tab after an update

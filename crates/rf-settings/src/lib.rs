@@ -3057,6 +3057,8 @@ pub struct Settings {
     /// Leaves rustyfiles' desktop cover transparent so live wallpaper / widget apps (Wallpaper Engine, Lively, Rainmeter) show
     /// behind the icons, and starts the shell-mode `Progman` / `WorkerW` host when Explorer is not running (issues #1310, #961, #332).
     pub desktop_live_wallpaper: bool,
+    /// Let the wallpaper take the pointer between icons while nothing is selected (#6337).
+    pub desktop_wallpaper_input: bool,
     /// Hide desktop badges without changing the folder view preference.
     pub desktop_hide_arrows: bool,
     /// Clicking empty space on the desktop toggles Show Desktop (macOS-style: click wallpaper to reveal desktop, click again to restore).
@@ -3896,6 +3898,7 @@ impl Default for Settings {
             desktop_show_icons: Default::default(),
             desktop_corner_radius: 0,
             desktop_live_wallpaper: false,
+            desktop_wallpaper_input: false,
             desktop_hide_arrows: false,
             desktop_click_show_desktop: false,
             live_wallpaper_offered: false,

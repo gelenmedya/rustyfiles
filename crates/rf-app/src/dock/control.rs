@@ -376,6 +376,7 @@ pub struct Keys {
     pub preview_close_ms: u16,
     /// Transparent desktop cover + shell-mode wallpaper host (issues #1310, #961, #332): must reach the running cover immediately.
     pub desktop_live_wallpaper: bool,
+    pub desktop_wallpaper_input: bool,
     /// Whether the band stays reserved while the dock hides itself: the running dock reserves it or gives it back at once.
     pub keep_room: bool,
     /// Screens whose dock stays while the others hide (`Settings::dock_autohide_shown_on`).
@@ -556,6 +557,7 @@ impl Keys {
             preview_switch_ms: s.dock_preview_switch_ms,
             preview_close_ms: s.dock_preview_close_ms,
             desktop_live_wallpaper: s.desktop_live_wallpaper,
+            desktop_wallpaper_input: s.desktop_wallpaper_input,
             keep_room: s.dock_autohide_keep_room,
             shown_on: s.dock_autohide_shown_on.clone(),
             cursor_blur: (s.cursor_blur, s.cursor_blur_opacity, s.cursor_blur_length, s.cursor_blur_speed, s.cursor_blur_hide, s.cursor_shake, s.cursor_shake_size),
@@ -1060,6 +1062,7 @@ mod tests {
             |s| s.dock_hide_downloads = true,
             |s| s.dock_places_main_only = true,
             |s| s.desktop_live_wallpaper = true,
+            |s| s.desktop_wallpaper_input = true,
             |s| s.dock_autohide_keep_room = true,
             |s| s.dock_autohide_shown_on.push("screen".into()),
             // the pointer motion blur's helper runs in the dock's process while the Dock is on

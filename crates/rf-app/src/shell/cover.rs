@@ -1089,7 +1089,10 @@ fn create(infos: &[MonitorInfo], index: usize, cx: &mut App) {
             Err(e) => log::error!("cover: {e:#}"),
         }
         cx.update(|cx| {
-            view.update(cx, |v, _| v.set_window(hwnd));
+            view.update(cx, |v, cx| {
+                v.set_window(hwnd);
+                cx.notify();
+            });
             // (the window is on the screen now: the patches under its rounded corners can stand above it)
             sync_corner_patches(cx);
         });
@@ -1452,9 +1455,11 @@ mod tests {
         assert!(!def.desktop_live_wallpaper, "off by default so static desktops stay opaque");
         assert_eq!(super::cover_background(false), WindowBackgroundAppearance::Opaque);
         assert_eq!(super::cover_background(true), WindowBackgroundAppearance::Transparent);
-        let on = Settings { desktop_live_wallpaper: true, ..Default::default() };
+        assert!(!def.desktop_wallpaper_input);
+        let on = Settings { desktop_live_wallpaper: true, desktop_wallpaper_input: true, ..Default::default() };
         let back = Settings::parse_lenient_pub(&toml::to_string_pretty(&on).unwrap()).unwrap();
         assert!(back.desktop_live_wallpaper);
+        assert!(back.desktop_wallpaper_input);
     }
 
     #[test]

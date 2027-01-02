@@ -152,6 +152,27 @@ pub fn set_hot_regions(hwnd: isize, rects: &[Rect]) {
     }
 }
 
+/// A transparent cover still takes the mouse (#6337). As on the Dock, a window region lets Windows
+/// route the pointer outside the icons to the desktop below, even when another process owns it.
+/// Run on the window thread outside a toolkit update. None restores the whole cover, including
+/// when a live wallpaper stops. An empty slice leaves the whole wallpaper open to the mouse.
+pub fn set_wallpaper_region(hwnd: isize, icons: Option<&[Rect]>) -> bool {
+    use crate::dock::{hit, layout};
+    use windows::Win32::Graphics::Gdi::SetWindowRgn;
+    if !is_ours(hwnd) || !is_cover(hwnd) {
+        return false;
+    }
+    if let Some(icons) = icons {
+        let parts: Vec<_> = icons.iter().map(|r| hit::Part::Rect(layout::Rect::new(r.left, r.top, r.right, r.bottom))).collect();
+        if hit::set_region(hwnd, &parts) {
+            return true;
+        }
+        // A failed move must not leave the icons clipped to their old positions.
+    }
+    let restored = unsafe { SetWindowRgn(hwnd_of(hwnd), None, true) } != 0;
+    restored && icons.is_none()
+}
+
 /// Whether the window belongs to this process. Everything in this module that CHANGES a window first asks this, so that no call
 /// here can move, restyle or reorder a window of Explorer's or of anybody else's, whatever handle a caller passes.
 pub fn is_ours(hwnd: isize) -> bool {
@@ -647,9 +668,40 @@ mod tests {
         set_hot_regions(0x1234, &[Rect::new(0, 0, 1, 1)]); // unknown window: ignored
     }
 
+    #[test]
+    #[ignore = "registers a temporary cover, run alone because other tests expect no covers"]
+    fn the_live_wallpaper_gets_empty_space_and_gives_it_back() {
+        use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, GetWindowRgn, NULLREGION, PtInRegion, RGN_ERROR};
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WINDOW_STYLE};
+        let h = unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), windows::core::w!("STATIC"), None, WINDOW_STYLE(COVER_STYLE), 0, 0, 320, 200, None, None, None, None) }.unwrap();
+        let key = h.0 as isize;
+        assert!(!set_wallpaper_region(key, Some(&[])), "leave ordinary windows alone");
+        prepare(key).unwrap();
+        let r = unsafe { CreateRectRgn(0, 0, 0, 0) };
+        let read = || unsafe { GetWindowRgn(h, r) };
+        let takes = |x, y| unsafe { PtInRegion(r, x, y).as_bool() };
+        let a = Rect::new(5, 5, 80, 95);
+        let b = a.offset(150, 0);
+        assert!(set_wallpaper_region(key, Some(&[a, b])));
+        assert_ne!(read(), RGN_ERROR);
+        assert!(takes(5, 5) && takes(79, 94) && takes(160, 10));
+        assert!(!takes(80, 10) && !takes(100, 10), "between the icons");
+        assert!(set_wallpaper_region(key, Some(&[b])));
+        assert_ne!(read(), RGN_ERROR);
+        assert!(!takes(5, 5) && takes(160, 10), "the first icon moved away");
+        assert!(set_wallpaper_region(key, Some(&[])));
+        assert_eq!(read(), NULLREGION, "no icons");
+        assert!(set_wallpaper_region(key, None));
+        assert_eq!(read(), RGN_ERROR, "the cover has no region when the wallpaper stops");
+        unsafe {
+            DeleteObject(r.into()).ok().unwrap();
+            DestroyWindow(h).unwrap();
+        }
+    }
+
     /// How it is known that stopping leaves nothing of Explorer's to put back: this layer has no call that could change or message a
-    /// window it does not own. The only calls that change a window are `SetWindowLongPtrW`, `SetWindowPos`, `SetClassLongPtrW` and
-    /// `DwmSetWindowAttribute`, and each is behind [`is_ours`] (or runs for a window that [`prepare`] accepted, which is ours). The
+    /// window it does not own. The only calls that change a window are `SetWindowLongPtrW`, `SetWindowPos`, `SetClassLongPtrW`,
+    /// `DwmSetWindowAttribute` and `SetWindowRgn`, and each is behind [`is_ours`] (or runs for a window that [`prepare`] accepted, which is ours). The
     /// calls below are the ones that could reach another process's window; none of them is made here.
     #[test]
     fn this_layer_calls_nothing_that_could_change_or_message_a_foreign_window() {
@@ -665,7 +717,7 @@ mod tests {
         }
         // the things that change a window are each guarded: count them against the guards
         // the functions that act on a window by its handle, each starting with the ownership check
-        let acting = ["fn prepare(", "fn place(", "fn activate("];
+        let acting = ["fn prepare(", "fn place(", "fn activate(", "fn set_wallpaper_region("];
         for f in acting {
             let at = code.find(f).unwrap_or_else(|| panic!("{f} exists"));
             let body = &code[at..];

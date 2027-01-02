@@ -303,7 +303,14 @@ struct Halo {
 
 struct LabelLayout {
     hit: Rect,
+    painted: Rect,
     area: Option<Area>,
+}
+
+/// None leaves the full desktop in place. An empty region is different: the live wallpaper
+/// can use the whole monitor when there are no icons (#6337).
+fn wallpaper_region(input: bool, selected: bool, busy: bool, tiles: impl Iterator<Item = Rect>) -> Option<Vec<Rect>> {
+    (input && !selected && !busy).then(|| tiles.collect())
 }
 
 #[derive(Clone)]
@@ -382,6 +389,8 @@ pub struct DesktopView {
     pub(super) cover: Option<isize>,
     /// The click areas last told to the window.
     hot_sent: Vec<Rect>,
+    /// None for the whole desktop. Some with no icons lets the mouse through everywhere (#6337).
+    wallpaper_region: Option<Vec<Rect>>,
     /// The folder (under the app's local data) the wallpaper bitmaps are cached in.
     wall_cache: &'static str,
     pub(super) images: Entity<ImageCache>,
@@ -591,6 +600,7 @@ impl DesktopView {
             peers,
             cover,
             hot_sent: Vec::new(),
+            wallpaper_region: None,
             wall_cache,
             images,
             focus: cx.focus_handle(),
@@ -668,8 +678,7 @@ impl DesktopView {
     ///
     /// The desktop is drawn at once and does not wait for its turn: it lies under every other window, and while the pointer was on
     /// the Dock, which then wants every frame, the snow stood still for up to a second.
-    fn sync_snow(&mut self, cx: &mut Context<Self>) {
-        let want = crate::seasonal::desktop_snow_on(cx);
+    fn sync_snow(&mut self, want: bool, cx: &mut Context<Self>) {
         if !want {
             self.snow_task = None;
             return;
@@ -729,6 +738,7 @@ impl DesktopView {
         if self.cover.is_some() {
             self.cover = Some(hwnd);
             self.hot_sent.clear();
+            self.wallpaper_region = None;
         }
     }
 
@@ -1554,7 +1564,11 @@ impl DesktopView {
             let text = Rect::from_size(left, top, width, tl.line_h * nlines as u32);
             Area { canvas: self.map.canvas, text, font: tl.font }
         });
-        let previous = self.label_layout.insert(it.id.clone(), LabelLayout { hit: bounds.hit, area });
+        // A window region clips drawing too. Keep the extra room for a one-line name and the
+        // bottom of a label that reaches past the cell's click area (#6337).
+        let slack = (2 * tl.margin + tl.text_pad) as i32;
+        let painted = Rect { left: bounds.rect.left - slack, right: bounds.rect.right + slack, ..bounds.rect };
+        let previous = self.label_layout.insert(it.id.clone(), LabelLayout { hit: bounds.hit, painted, area });
         let r = bounds.rect.offset(shift.0, shift.1);
         let (x, y, w, h) = self.map.rect(r);
         let (icon_x, icon_y) = (tl.icon_at().0, bounds.icon_y);
@@ -1760,6 +1774,22 @@ impl DesktopView {
         }
     }
 
+    fn sync_wallpaper_region(&mut self, input: bool, busy: bool, cx: &mut Context<Self>) {
+        let Some(hwnd) = self.cover.filter(|h| *h != 0) else { return };
+        let tiles = self.placed.iter().map(|p| self.label_layout.get(&p.id).map_or(p.hit, |l| l.painted));
+        let region = wallpaper_region(input, !self.sel.selected.is_empty(), busy, tiles);
+        if self.wallpaper_region == region {
+            return;
+        }
+        self.wallpaper_region = region.clone();
+        // Changing the region sends window messages. Let this frame finish first (#6337).
+        cx.foreground_executor().spawn(async move {
+            if !rf_win::desktop::cover::set_wallpaper_region(hwnd, region.as_deref()) {
+                log::warn!("desktop: could not change the area that takes the mouse on {hwnd:#x}");
+            }
+        }).detach();
+    }
+
     /// Cover mode has no status strip: what it would say (a refused change, a running operation, a layout file that was not used)
     /// floats over the desktop, low and in the middle, and goes when there is nothing to say.
     fn cover_notice(&self, p: &Palette) -> Option<AnyElement> {
@@ -1924,8 +1954,11 @@ impl Render for DesktopView {
             let settings = cx.global::<crate::settings::Settings>();
             (settings.show_extensions, settings.show_thumbnails, settings.thumbnails_for(true), f32::from(settings.desktop_corner_radius))
         };
-        self.sync_snow(cx);
         let live_wallpaper = self.cover.is_some() && self.live_active;
+        let wallpaper_input = live_wallpaper && cx.global::<crate::settings::Settings>().desktop_wallpaper_input;
+        // Snow needs the whole window to draw on. With only the icons visible it would fall inside each tile.
+        let show_snow = !wallpaper_input && crate::seasonal::desktop_snow_on(cx);
+        self.sync_snow(show_snow, cx);
         if live_wallpaper {
             self.drop_wallpaper(cx);
         } else {
@@ -1960,7 +1993,7 @@ impl Render for DesktopView {
         });
         // the season's falling snow, over the wallpaper and under the icons; the time is the view's own clock, so the
         // flakes are where they should be after a pause instead of jumping
-        let snow: Option<AnyElement> = crate::seasonal::desktop_snow_on(cx)
+        let snow: Option<AnyElement> = show_snow
             .then(|| crate::seasonal::falling_snow(cx.global::<crate::settings::Settings>().snow(), self.boot.elapsed().as_secs_f64()));
         self.snow_drawn = Instant::now();
         // (not while a full-screen program covers it: the timer draws again once it is gone)
@@ -2123,6 +2156,14 @@ impl Render for DesktopView {
             .flex_shrink_0()
             .overflow_hidden();
         let area = if live_wallpaper { area } else { area.bg(p.card_bg) };
+        let prompt = crate::prompt::current(window, cx);
+        let conflict = crate::conflict_dialog::current(window, cx);
+        let notice = self.cover_notice(&p);
+        // Selecting an icon gives the desktop its background menu and drag selection back.
+        // Keep the whole canvas until the gesture or dialog ends, even if it clears the selection.
+        let busy = self.press.is_some() || self.drag.is_some() || self.renaming.is_some() || self.band.is_some() || band.is_some()
+            || prompt.is_some() || conflict.is_some() || notice.is_some() || note_over_canvas.is_some();
+        self.sync_wallpaper_region(wallpaper_input, busy, cx);
         let area = area
             .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| this.on_background_down(ev, window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(|this, _: &MouseDownEvent, window, cx| this.on_background_right(window, cx)))
@@ -2139,7 +2180,7 @@ impl Render for DesktopView {
             .children(ghosts)
             .children(band)
             .children(note_over_canvas)
-            .children(self.cover_notice(&p));
+            .children(notice);
 
         let root = div()
             .id("desktop-view")
@@ -2155,7 +2196,7 @@ impl Render for DesktopView {
         // store and the conflict store only hold the dialog. The asking window has to draw
         // it. The main window did and the desktop did not. Its dialogs took the keyboard
         // and were never seen. A desktop move that met the same name waited the same way.
-        root.children(crate::prompt::current(window, cx)).children(crate::conflict_dialog::current(window, cx))
+        root.children(prompt).children(conflict)
     }
 }
 
@@ -2170,6 +2211,17 @@ impl Drop for DesktopView {
 mod label_tests {
     use super::super::label_shadow::Strength;
     use super::{Area, LightGrid, PictureShadows, Rect, Size, Shadow, WrapKey};
+
+    #[test]
+    fn the_wallpaper_gets_the_background_until_an_icon_is_selected_or_the_desktop_needs_it() {
+        let icon = Rect::new(12, 8, 94, 115);
+        let region = |input, selected, busy| super::wallpaper_region(input, selected, busy, [icon].into_iter());
+        assert_eq!(region(true, false, false), Some(vec![icon]));
+        assert_eq!(region(false, false, false), None, "static wallpaper or switch off");
+        assert_eq!(region(true, true, false), None, "select an icon to use the background menu");
+        assert_eq!(region(true, false, true), None, "a drag or a dialog still needs the whole desktop");
+        assert_eq!(super::wallpaper_region(true, false, false, std::iter::empty()), Some(vec![]), "no icons");
+    }
 
     #[test]
     fn a_move_uses_the_last_shadow_until_the_new_position_has_been_measured_once() {
