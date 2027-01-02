@@ -151,6 +151,8 @@ fn plan_changes(mine: &Table, ch: Vec<Change>, file: FileState) -> Plan {
 pub enum Saved {
     /// Nothing to write.
     Nothing,
+    /// A newer save already reached the file.
+    SkippedStale,
     Wrote,
     /// The file was set aside as broken, and a new one written.
     ReplacedBroken,
@@ -296,7 +298,7 @@ pub fn save_tracked(cell: &BaselineCell, path: &Path, mine: Table, default_base:
     let saved = save_changes(path, &mine, ch);
     match saved {
         Saved::Wrote | Saved::ReplacedBroken | Saved::Nothing => *cell.lock() = Some(mine),
-        Saved::Unreadable | Saved::Failed => {}
+        Saved::SkippedStale | Saved::Unreadable | Saved::Failed => {}
     }
     saved
 }
@@ -308,7 +310,7 @@ pub fn save_tracked(cell: &BaselineCell, path: &Path, mine: Table, default_base:
 pub fn save_in_order(newest: &parking_lot::Mutex<u64>, order: u64, cell: &BaselineCell, path: &Path, mine: Table, default_base: impl FnOnce() -> Table) -> Saved {
     let mut newest = newest.lock();
     if order < *newest {
-        return Saved::Nothing;
+        return Saved::SkippedStale;
     }
     let saved = save_tracked(cell, path, mine, default_base);
     // (a newer picture that did not reach the file must not keep an older one from it)
@@ -316,6 +318,18 @@ pub fn save_in_order(newest: &parking_lot::Mutex<u64>, order: u64, cell: &Baseli
         *newest = order;
     }
     saved
+}
+
+/// A worker can lose its turn between writing the file and telling the Dock. Check again
+/// once earlier calls have finished, without holding up file saves while the Dock answers.
+pub(crate) fn after_save(newest: &parking_lot::Mutex<u64>, order: u64, saved: Saved, then: impl FnOnce()) {
+    if matches!(saved, Saved::Wrote | Saved::ReplacedBroken) {
+        static CALLBACKS: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+        let _one = CALLBACKS.lock();
+        if *newest.lock() == order {
+            then();
+        }
+    }
 }
 
 /// A mutex shared by every process of the user's session that saves this file, so that two saves do not read-modify-write at the
@@ -749,12 +763,50 @@ size = 9
         let file = || table(&std::fs::read_to_string(&p).unwrap());
         // `a` is changed, then `b`; the thread with both comes first, the one with `a` alone after it
         assert_eq!(save(2, "a = 1\nb = 1\nother = 0\n"), Saved::Wrote);
-        assert_eq!(save(1, "a = 1\nb = 0\nother = 0\n"), Saved::Nothing);
+        assert_eq!(save(1, "a = 1\nb = 0\nother = 0\n"), Saved::SkippedStale);
         assert_eq!(file(), table("a = 1\nb = 1\nother = 0\n"), "`b` was not undone");
         // another process writes meanwhile; a real change back is a newer picture and is saved, and the other's value stays
         std::fs::write(&p, "a = 1\nb = 1\nother = 5\n").unwrap();
         assert_eq!(save(3, "a = 1\nb = 0\nother = 0\n"), Saved::Wrote);
         assert_eq!(file(), table("a = 1\nb = 0\nother = 5\n"));
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    #[test]
+    fn a_late_save_cannot_stop_the_dock_after_it_was_turned_back_on() {
+        let p = scratch("dock-order");
+        let newest = parking_lot::Mutex::new(0);
+        let cell = BaselineCell::new(Some(table("dock_enabled = false")));
+        let mut calls = Vec::new();
+        for (order, enabled, expected) in [(2, true, Saved::Wrote), (1, false, Saved::SkippedStale)] {
+            let mine = table(&format!("dock_enabled = {enabled}"));
+            let saved = save_in_order(&newest, order, &cell, &p, mine, Table::new);
+            assert_eq!(saved, expected);
+            after_save(&newest, order, saved, || calls.push(enabled));
+        }
+        assert_eq!(calls, [true]);
+        assert_eq!(table(&std::fs::read_to_string(&p).unwrap()), table("dock_enabled = true"));
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    #[test]
+    fn only_the_latest_write_can_tell_the_dock_to_reload() {
+        let p = scratch("dock-callback");
+        let newest = parking_lot::Mutex::new(0);
+        let cell = BaselineCell::new(Some(table("dock_enabled = true")));
+        let save = |order, mine| save_in_order(&newest, order, &cell, &p, table(mine), Table::new);
+        let first = save(1, "dock_enabled = false");
+        let second = save(2, "dock_enabled = true");
+        assert_eq!((first, second), (Saved::Wrote, Saved::Wrote));
+        let mut calls = Vec::new();
+        after_save(&newest, 2, second, || calls.push(true));
+        after_save(&newest, 1, first, || calls.push(false));
+        assert_eq!(calls, [true]);
+        let unchanged = save(3, "dock_enabled = true");
+        assert_eq!(unchanged, Saved::Nothing);
+        for result in [unchanged, Saved::Failed, Saved::Unreadable] {
+            after_save(&newest, 3, result, || panic!("only a write should send a notification"));
+        }
         let _ = std::fs::remove_dir_all(p.parent().unwrap());
     }
 
