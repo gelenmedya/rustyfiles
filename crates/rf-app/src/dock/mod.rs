@@ -98,6 +98,7 @@ mod reorder;
 mod right;
 mod list_turn;
 mod row_glide;
+mod width_glide;
 pub mod size_pref;
 pub mod cc_card;
 pub mod menu_card;

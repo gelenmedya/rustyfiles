@@ -686,7 +686,8 @@ impl LeftIsland {
         let wanted = self.wanted_length(cx);
         if let Some(w) = width_to_report(self.reported, wanted) {
             // (the host has no dock for this island yet while it is made: a width it did not take is asked for again, issue 2192)
-            let taken = super::host::set_width(self.mon, Kind::Left, w, cx);
+            // (while its end is dragged the island follows the pointer)
+            let taken = if self.resize.is_some() { super::host::set_width(self.mon, Kind::Left, w, cx) } else { super::host::set_side_width(self.mon, Kind::Left, w, cx) };
             self.reported = plan::remembered_width(self.reported, w, taken);
         }
     }
@@ -1364,6 +1365,7 @@ impl Render for LeftIsland {
         let hint = super::drop_hint::overlay(left_hint, pal, None, px(rf_win::dock::layout::radius() * k), false);
         let hint_badge = super::drop_hint::plus_badge(left_hint, pal, vertical);
         let line = super::host::bar_line_side(cx);
+        let stretch = if merged { None } else { super::host::stretch_of(mon, Kind::Left, cx) };
         (if merged { div().size_full() } else { super::host::island_box(pal, fallback, k, line).children(snow) })
             .relative()
             .children(hint)
@@ -1382,7 +1384,10 @@ impl Render for LeftIsland {
                 // the desktop, or the Start panel, whose classic apps are dragged as their shortcut files). The island lights up under it.
                 .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_fill).rounded(px(rf_win::dock::layout::radius() * k)))
                 .on_drop(cx.listener(|_, paths: &ExternalPaths, _, cx| super::own_pins::pin_left_paths(paths.paths().to_vec(), cx))))
+            // (on its way to another width: laid out for the end of it, and cut off where the glass ends now)
+            .when(stretch.is_some(), |d| d.overflow_hidden())
             .child(h_flex().size_full()
+                .when_some(stretch, |d, s| if vertical { d.absolute().top_0().left_0().h(px(s.end)) } else { d.absolute().top_0().left_0().w(px(s.end)) })
                 .when(!vertical, |d| d.pl(px(lead_pad * k)).pr(px(plan::left_trailing_pad(merged) * k)))
                 .when(vertical, |d| d.flex_col().pt(px(lead_pad * k)).pb(px(plan::left_trailing_pad(merged) * k)))
                 .when(!merged, |d| d.items_center())

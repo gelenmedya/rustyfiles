@@ -517,6 +517,33 @@ pub fn placements_on_edge(islands: &Islands, monitor: Rect, scale: f32, shadow: 
     Placements { left: physical(p.left), middle: physical(p.middle), right: physical(p.right) }
 }
 
+/// The window of an island that needs `wanted`, made as long as `reach` (the monitor, or a part of it). All along the edge
+/// ([`edge_axes`]). The window is moved by the system and drawn by the app, not in one step: an island whose window moved for an app that
+/// came was drawn in the wrong place for a frame. One that stays where it is only draws its glass and its icons somewhere else in it.
+/// The rest of it takes no clicks (its region is the glass).
+pub fn still_window(wanted: Rect, reach: Rect) -> Rect {
+    Rect { left: wanted.left.min(reach.left), right: wanted.right.max(reach.right), ..wanted }
+}
+
+/// The window a side island has while its glass goes to `p` from `from` (how far its two ends were from there, along the edge): as big as
+/// the bigger of the two, so that neither is cut off, with the glass as far as it can come in it. All in [`edge_axes`].
+pub fn stretch_room(p: Placement, from: (i32, i32)) -> Placement {
+    let glass = Rect { left: p.glass.left + from.0.min(0), right: p.glass.right + from.1.max(0), ..p.glass };
+    // (a window that keeps room at one end, [`still_window`], may hold it as it is)
+    let [first, _, last, _] = p.margins();
+    let margin = first.min(last);
+    Placement { window: Rect { left: p.window.left.min(glass.left - margin), right: p.window.right.max(glass.right + margin), ..p.window }, glass }
+}
+
+/// The same with the glass as it is drawn when `left` of the way is left: never past the room of [`stretch_room`].
+pub fn stretched(p: Placement, from: (i32, i32), left: f32) -> Placement {
+    let room = stretch_room(p, from);
+    let by = |d: i32| (d as f32 * left).round() as i32;
+    let begin = (p.glass.left + by(from.0)).max(room.glass.left);
+    let end = (p.glass.right + by(from.1)).min(room.glass.right).max(begin);
+    Placement { glass: Rect { left: begin, right: end, ..p.glass }, ..room }
+}
+
 /// How far the middle island's glass may widen on each side, device px: what its window reserves, and what the neighbouring islands
 /// leave (their least gap is kept), never negative.
 pub fn growth_room(islands: &Islands, scale: f32) -> i32 {
@@ -576,6 +603,35 @@ pub fn placement_area_on_edge(work: Rect, band: Option<Rect>, monitor: Rect, edg
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_middle_islands_window_stays_while_apps_come_and_go() {
+        let monitor = Rect::new(1920, 0, 3840, 1080);
+        for grow in [0, 27, 135, 400, 640] {
+            let wanted = Rect::new(2560 - grow, 960, 3200 + grow, 1076);
+            assert_eq!(still_window(wanted, monitor), Rect::new(1920, 960, 3840, 1076), "{grow}");
+        }
+        // one that already reaches past it is not cut
+        assert_eq!(still_window(Rect::new(1910, 960, 3841, 1076), monitor), Rect::new(1910, 960, 3841, 1076));
+    }
+
+    #[test]
+    fn a_side_islands_glass_goes_from_its_old_ends_to_its_new_ones_inside_one_window() {
+        let at = |l: i32, r: i32| Placement { window: Rect::new(l - 10, 0, r + 10, 60), glass: Rect::new(l, 5, r, 50) };
+        // wider at its first end, narrower at its last end, and both at once
+        for (old, new) in [((300, 500), (260, 500)), ((300, 500), (300, 450)), ((300, 500), (320, 540))] {
+            let (p, from) = (at(new.0, new.1), (old.0 - new.0, old.1 - new.1));
+            let first = stretched(p, from, 1.0);
+            assert_eq!((first.glass.left, first.glass.right), old);
+            assert_eq!(stretched(p, from, 0.0).glass, p.glass);
+            for left in [1.0, 0.7, 0.3, 0.0, -0.14] {
+                let now = stretched(p, from, left);
+                assert_eq!(now.window, first.window, "the window does not change on the way");
+                assert!(now.margins().iter().all(|m| *m >= 0) && now.margins()[0] >= 10 && now.margins()[2] >= 10, "{left}: {now:?}");
+            }
+        }
+        assert_eq!(stretched(at(300, 500), (0, 0), 0.5), at(300, 500));
+    }
 
     #[test]
     fn the_shared_dock_leaves_no_left_gap_and_keeps_the_right_island() {

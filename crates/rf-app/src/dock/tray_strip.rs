@@ -133,6 +133,8 @@ pub struct TrayState {
     /// The pictures converted for the toolkit, with the icon generation they were made from.
     /// (and each one's shadow layer, `icon_shadow`: made with it, retired with it)
     images: HashMap<IconKey, (u64, Arc<RenderImage>, Option<Arc<RenderImage>>)>,
+    /// The pictures of icons that have gone, for the moment they take to fade out of the strip.
+    leaving: HashMap<IconKey, (Arc<RenderImage>, Option<Arc<RenderImage>>)>,
     hover: Option<Source>,
     press: Option<PressState>,
     drag: Option<Drag>,
@@ -307,6 +309,7 @@ pub fn start(right: Entity<RightIsland>, cx: &mut App) {
         all_icons,
         ovf: ts::OvfLimits::for_work(1920.0, 1040.0),
         images: HashMap::new(),
+        leaving: HashMap::new(),
         hover: None,
         press: None,
         drag: None,
@@ -415,11 +418,22 @@ fn refresh(cx: &mut App) {
     let work_width = host::home_work(cx).map(|(scale, work)| work.width() as f32 / (scale * size).max(0.01));
     // (the hidden-icons panel is drawn at the monitor's scale, not the dock's size: its limits are the work area in those px)
     let panel_limits = host::home_work(cx).map(|(scale, work)| ts::OvfLimits::for_work(work.width() as f32 / scale.max(0.01), work.height() as f32 / scale.max(0.01)));
+    let fades = crate::settings::animations() && host::can_glide(host::MonId::HOME, cx);
     let retired = cx.update_global::<TrayState, _>(|st, _| {
         if let Some(l) = panel_limits {
             st.ovf = l;
         }
-        st.set_snapshot(snap, work_width)
+        let shown: Vec<_> = if fades { st.lay.visible.iter().filter_map(|&i| st.icons().get(i)).filter_map(|i| Some((i.key, st.images.get(&i.key)?.clone()))).collect() } else { Vec::new() };
+        let mut retired = st.set_snapshot(snap, work_width);
+        for (key, (_, img, shadow)) in shown {
+            if !st.icons().iter().any(|i| i.key == key) {
+                retired.retain(|r| !Arc::ptr_eq(r, &img) && !shadow.as_ref().is_some_and(|s| Arc::ptr_eq(r, s)));
+                if let Some((img, shadow)) = st.leaving.insert(key, (img, shadow)) {
+                    retired.extend([Some(img), shadow].into_iter().flatten());
+                }
+            }
+        }
+        retired
     });
     retire(retired, cx);
     after_change(cx);
@@ -507,6 +521,38 @@ fn read_order(cx: &mut App) {
 /// and chevron are placed with. (The overflow panel's own cells keep the monitor's scale: see `source_rect`.)
 fn glass_and_unit(cx: &App) -> Option<(Rect, f32)> {
     Some((host::current_glass_rect_on(host::MonId::HOME, Kind::Right, cx)?, host::side_unit_on(host::MonId::HOME, cx)?))
+}
+
+/// What the strip's pieces are called in the island's motion ([`super::width_glide::Row`]).
+const ICON_KEY: &str = "tray ";
+const CHEVRON: &str = "tray chevron";
+const LINE: &str = "tray line";
+
+fn place_key(key: IconKey) -> String {
+    format!("{ICON_KEY}{key}")
+}
+
+/// Every piece of the strip with its place in it and its width (dock units); the line after it comes last.
+pub fn places(cx: &App) -> Vec<(String, f32, f32)> {
+    let Some(st) = cx.try_global::<TrayState>().filter(|st| st.snap.is_some() && (st.lay.chevron || !st.lay.visible.is_empty())) else { return Vec::new() };
+    let mut out = Vec::with_capacity(st.lay.visible.len() + 2);
+    if st.lay.chevron {
+        out.push((CHEVRON.to_string(), ts::chevron_x(st.lay.visible.len()), ts::CHEVRON_W));
+    }
+    for (j, &i) in st.lay.visible.iter().enumerate() {
+        let [x, _, w, _] = ts::cell_box_with_chevron(j, st.lay.chevron);
+        out.push((place_key(st.icons()[i].key), x, w));
+    }
+    out.push((LINE.to_string(), st.lay.block_width() + ts::SEP_GAP, ts::SEP_W));
+    out
+}
+
+/// The island stands still: the pictures of the icons that have gone are let go of.
+pub fn drop_leaving(cx: &mut App) {
+    if cx.try_global::<TrayState>().is_some_and(|st| !st.leaving.is_empty()) {
+        let gone = cx.update_global::<TrayState, _>(|st, _| std::mem::take(&mut st.leaving));
+        retire(gone.into_values().flat_map(|(img, shadow)| [Some(img), shadow]).flatten().collect(), cx);
+    }
 }
 
 /// What the strip shows now, for the right island's empty-glass test (`empty.rs`): `None` without a strip.
@@ -696,7 +742,7 @@ pub fn overflow_turned(cx: &mut App) {
 /// The strip for the right island: the cells, the chevron (when the overflow panel holds something) and the thin separator after them.
 /// `None` when there is nothing to show (no source, the host off, no icon): the island is then what it was without a strip.
 /// `turn` is how far the chevron has turned over (see [`chevron_look`]).
-pub fn strip_element(pal: Palette, turn: f32, cx: &App) -> Option<AnyElement> {
+pub fn strip_element(pal: Palette, turn: f32, motion: &super::width_glide::Row, cx: &App) -> Option<AnyElement> {
     let st = cx.try_global::<TrayState>()?;
     if st.snap.is_none() || (st.lay.visible.is_empty() && !st.lay.chevron) {
         return None;
@@ -721,6 +767,8 @@ pub fn strip_element(pal: Palette, turn: f32, cx: &App) -> Option<AnyElement> {
         let on_cursor = st.kb.as_ref().is_some_and(|k| k.cursor == j);
         let [bx, by, bw, bh] = ts::cell_box_with_chevron(j, st.lay.chevron);
         let by = by + (rf_win::dock::layout::SIDE_HEIGHT - ts::strip_h()) / 2.0;
+        let (dx, seen) = motion.of(&place_key(key));
+        let bx = bx + dx;
         let cell = div()
             .id(("tray-cell", j))
             .absolute()
@@ -735,14 +783,36 @@ pub fn strip_element(pal: Palette, turn: f32, cx: &App) -> Option<AnyElement> {
             .cursor_pointer()
             .when(hot, |d| d.bg(hover_bg))
             .when(pressed == Some(Source::Strip(j)), |d| d.bg(press_bg))
+            .when(seen < 1.0, |d| d.opacity(seen))
             .when(dragging == Some(key), |d| d.opacity(0.35))
             .child(picture_of(st, i, ts::ICON * k, host::monitor_work(cx).map_or(1.0, |(s, _)| s), pal, shadow));
         let [hx, hy, hw, hh] = ts::hit_cell_box_with_chevron(j, st.lay.chevron);
+        let hx = hx + dx;
         let tip = rules::clean(&st.icons()[i].tip);
         let hit = div().id(("tray-hit", j));
         let hit = if tip.is_empty() { hit } else { rf_ui::a11y::button(hit, tip) };
         let hit = hit.absolute().when(!vertical, |d| d.left(px(hx * k)).top(px(hy * k)).w(px(hw * k)).h(px(hh * k))).when(vertical, |d| d.top(px(hx * k)).left(px(hy * k)).h(px(hw * k)).w(px(hh * k))).cursor_pointer();
         row = row.child(cell).child(wire(hit, Source::Strip(j)));
+    }
+    // the icons that have gone, on their way out (their places are measured from the island's far end, as the line's is)
+    let line = places(cx).pop().map_or(0.0, |p| p.1);
+    let line_now = motion.place(LINE).unwrap_or(line);
+    for s in motion.going() {
+        let Some((img, _)) = s.key.strip_prefix(ICON_KEY).and_then(|k| k.parse().ok()).and_then(|k: IconKey| st.leaving.get(&k)) else { continue };
+        let (x, y) = (s.x - line_now + line, (rf_win::dock::layout::SIDE_HEIGHT - ts::strip_h()) / 2.0);
+        let own = img.size(0).width.0.max(0) as u32;
+        let side = px(ts::picture_size(ts::ICON * k, own, host::monitor_work(cx).map_or(1.0, |(s, _)| s)) * s.seen);
+        row = row.child(
+            div()
+                .absolute()
+                .when(!vertical, |d| d.left(px(x * k)).top(px(y * k)).w(px(s.w * k)).h(px(ts::strip_h() * k)))
+                .when(vertical, |d| d.top(px(x * k)).left(px(y * k)).h(px(s.w * k)).w(px(ts::strip_h() * k)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .opacity(s.seen)
+                .child(gpui::img(img.clone()).size(side)),
+        );
     }
     // where a dragged icon would land
     // (an icon from the overflow panel over the rest of the island goes to the strip's end: the mark says so there)
@@ -770,11 +840,14 @@ pub fn strip_element(pal: Palette, turn: f32, cx: &App) -> Option<AnyElement> {
         let chevron_hot = (dragging.is_none() && st.hover == Some(Source::Chevron)) || target == Some(DropTarget::Chevron);
         let chevron_cursor = st.kb.as_ref().is_some_and(|k| k.cursor == n);
         let (chevron_icon, chevron_angle) = chevron_look(host::dock_edge(cx) == rf_win::dock::layout::DockEdge::Top, turn);
+        let (dx, seen) = motion.of(CHEVRON);
+        let chevron_x = ts::chevron_x(n) + dx;
         let chevron = div()
             .id("tray-chevron")
             .absolute()
-            .when(!vertical, |d| d.left(px(ts::chevron_x(n) * k)).top(px((rf_win::dock::layout::SIDE_HEIGHT - ts::CELL) / 2.0 * k)).w(px(ts::CHEVRON_W * k)).h(px(ts::CELL * k)))
-            .when(vertical, |d| d.top(px(ts::chevron_x(n) * k)).left(px((rf_win::dock::layout::SIDE_HEIGHT - ts::CELL) / 2.0 * k)).h(px(ts::CHEVRON_W * k)).w(px(ts::CELL * k)))
+            .when(seen < 1.0, |d| d.opacity(seen))
+            .when(!vertical, |d| d.left(px(chevron_x * k)).top(px((rf_win::dock::layout::SIDE_HEIGHT - ts::CELL) / 2.0 * k)).w(px(ts::CHEVRON_W * k)).h(px(ts::CELL * k)))
+            .when(vertical, |d| d.top(px(chevron_x * k)).left(px((rf_win::dock::layout::SIDE_HEIGHT - ts::CELL) / 2.0 * k)).h(px(ts::CHEVRON_W * k)).w(px(ts::CELL * k)))
             .flex()
             .items_center()
             .justify_center()
@@ -787,10 +860,12 @@ pub fn strip_element(pal: Palette, turn: f32, cx: &App) -> Option<AnyElement> {
             .when(pressed == Some(Source::Chevron), |d| d.bg(press_bg))
             .child(Icon::new(chevron_icon).rotate(radians(chevron_angle)).size(px(14. * k)).text_color(pal.text_secondary().hsla()));
         let [hx, hy, hw, hh] = ts::hit_chevron_box(n);
+        let hx = hx + dx;
         let hit = rf_ui::a11y::toggle_button(div().id(("tray-chevron-hit", n)), if overflow_rect(cx).is_some() { crate::t!("Gizle") } else { crate::t!("Gizli simgeleri göster") }, overflow_rect(cx).is_some())
             .absolute().when(!vertical, |d| d.left(px(hx * k)).top(px(hy * k)).w(px(hw * k)).h(px(hh * k))).when(vertical, |d| d.top(px(hx * k)).left(px(hy * k)).h(px(hw * k)).w(px(hh * k))).cursor_pointer();
         row = row.child(chevron).child(wire(hit, Source::Chevron));
     }
+    let line_by = motion.of(LINE).0;
     Some(
         div()
             .flex()
@@ -798,7 +873,7 @@ pub fn strip_element(pal: Palette, turn: f32, cx: &App) -> Option<AnyElement> {
             .items_center()
             .flex_shrink_0()
             .child(row)
-            .child(div().when(!vertical, |d| d.mx(px(ts::SEP_GAP * k)).w(px(ts::SEP_W * k)).h(px(super::plan::RIGHT_SEP_HEIGHT * k))).when(vertical, |d| d.my(px(ts::SEP_GAP * k)).h(px(ts::SEP_W * k)).w(px(super::plan::RIGHT_SEP_HEIGHT * k))).bg(pal.separator().hsla()))
+            .child(div().when(line_by != 0.0, |d| if vertical { d.relative().top(px(line_by * k)) } else { d.relative().left(px(line_by * k)) }).when(!vertical, |d| d.mx(px(ts::SEP_GAP * k)).w(px(ts::SEP_W * k)).h(px(super::plan::RIGHT_SEP_HEIGHT * k))).when(vertical, |d| d.my(px(ts::SEP_GAP * k)).h(px(ts::SEP_W * k)).w(px(super::plan::RIGHT_SEP_HEIGHT * k))).bg(pal.separator().hsla()))
             .into_any_element(),
     )
 }
@@ -1408,6 +1483,7 @@ mod tests {
             all_icons: false,
             ovf: ts::OvfLimits::for_work(2560.0, 1392.0),
             images: HashMap::new(),
+            leaving: HashMap::new(),
             hover: None,
             press: None,
             drag: None,

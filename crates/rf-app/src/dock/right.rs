@@ -96,6 +96,8 @@ pub struct RightIsland {
     speed_task: Option<Task<()>>,
     /// The chevron of the hidden tray icons on its way over and back, while their panel opens and closes (`tray_turn`).
     tray_turn: rf_win::dock::grow::Motion,
+    /// The tray icons and the island's buttons on their way to other places, while the island goes to another width.
+    row: super::width_glide::Row,
     /// The button the control centre was opened with (three of them open it), and whether it was open at the last drawing: the button
     /// is forgotten once the control centre has closed, so one opened by a key does not light it (`lit_status`).
     controls_from: Option<Status>,
@@ -167,7 +169,7 @@ impl RightIsland {
             })
             .detach();
         }
-        let mut island = RightIsland { glass, mon, content, lines, seconds: clock_seconds_on(cx), clock_task: None, reported, tray_extra: 0.0, focus: None, drives_read: false, status_press: None, lang: Default::default(), lang_task: None, vol_rest: 0.0, bar: None, bar_serial: 0, bright: Bright::default(), clips: Clips::default(), tip_on: None, desktop_hold: None, ime_icons: Default::default(), speed: None, speed_task: None, tray_turn: rf_win::dock::grow::Motion::closed(), controls_from: None, controls_open: false, clock_measure: None };
+        let mut island = RightIsland { glass, mon, content, lines, seconds: clock_seconds_on(cx), clock_task: None, reported, tray_extra: 0.0, focus: None, drives_read: false, status_press: None, lang: Default::default(), lang_task: None, vol_rest: 0.0, bar: None, bar_serial: 0, bright: Bright::default(), clips: Clips::default(), tip_on: None, desktop_hold: None, ime_icons: Default::default(), speed: None, speed_task: None, tray_turn: rf_win::dock::grow::Motion::closed(), row: Default::default(), controls_from: None, controls_open: false, clock_measure: None };
         cx.observe_global::<super::sysstate::SysState>(|_, cx| cx.notify()).detach();
         island.start_clock(cx);
         island.network_speed_changed(cx);
@@ -580,7 +582,7 @@ impl RightIsland {
         let w = self.wanted_width(cx);
         if (w - self.reported).abs() > 0.5 {
             self.reported = w;
-            super::host::set_width(self.mon, Kind::Right, w, cx);
+            super::host::set_side_width(self.mon, Kind::Right, w, cx);
         }
         cx.notify();
     }
@@ -654,6 +656,20 @@ impl RightIsland {
         }
     }
 
+    /// The tray strip's pieces and the island's buttons, by their distance from the island's far end (dock units), for their motion there.
+    fn row_places(&self, buttons: &[Status], cx: &App) -> Vec<(String, f32, f32)> {
+        let start = plan::SIDE_PAD - self.wanted_width(cx);
+        let mut places: Vec<(String, f32, f32)> = if self.mon.is_home() { super::tray_strip::places(cx) } else { Vec::new() };
+        places.iter_mut().for_each(|p| p.1 += start);
+        let widths = if super::host::vertical(cx) { vec![plan::BUTTON; buttons.len()] } else { self.status_widths(cx) };
+        let mut x = start + self.tray_extra;
+        for (which, w) in buttons.iter().zip(widths) {
+            places.push((format!("{which:?}"), x, w));
+            x += w + plan::RIGHT_GAP;
+        }
+        places
+    }
+
     /// The vertical clock block's length along the edge (dock units): its packed lines' height, never less than the horizontal
     /// block's (issue 1932 — the block used to be [`plan::CLOCK_H`] whatever the lines needed, so the wrapped extra lines spilled
     /// out of it).
@@ -685,7 +701,7 @@ impl RightIsland {
             let w = self.wanted_width(cx);
             if (w - self.reported).abs() > 0.5 {
                 self.reported = w;
-                super::host::set_width(self.mon, Kind::Right, w, cx);
+                super::host::set_side_width(self.mon, Kind::Right, w, cx);
             }
             cx.notify();
         }
@@ -700,7 +716,7 @@ impl RightIsland {
         let w = self.wanted_width(cx);
         if (w - self.reported).abs() > 0.5 {
             self.reported = w;
-            super::host::set_width(self.mon, Kind::Right, w, cx);
+            super::host::set_side_width(self.mon, Kind::Right, w, cx);
         }
         cx.notify();
     }
@@ -2100,7 +2116,7 @@ impl Render for RightIsland {
                     let w = me.wanted_width(cx);
                     if (w - me.reported).abs() > 0.5 {
                         me.reported = w;
-                        super::host::set_width(me.mon, Kind::Right, w, cx);
+                        super::host::set_side_width(me.mon, Kind::Right, w, cx);
                     }
                 });
             })
@@ -2212,6 +2228,13 @@ impl Render for RightIsland {
         // The island's own buttons with a gap between two of them. One that is being dragged is faint, and a thin mark in the accent
         // colour stands where it would land (as in the tray strip beside them).
         let dragged = self.status_press.as_ref().filter(|p| p.press.dragging).map(|p| (p.which, p.target));
+        // (on its way to another width the island's row is laid out for the end of it, at the far end of the glass as it is now)
+        let stretch = super::host::stretch_of(mon, Kind::Right, cx);
+        let places = self.row_places(&buttons, cx);
+        self.row.sync(places, stretch.map_or(0.0, |s| s.left), stretch.map_or(0, |s| s.run));
+        if stretch.is_none() && home {
+            super::tray_strip::drop_leaving(cx);
+        }
         let status_row = (!buttons.is_empty()).then(|| {
             let mut row = h_flex().relative().flex_shrink_0().items_center().when(vertical, |d| d.flex_col());
             for (i, which) in buttons.iter().copied().enumerate() {
@@ -2234,8 +2257,11 @@ impl Render for RightIsland {
                     Status::Language if self.lang.ime_layout => self.lang.tool.as_ref().map_or_else(|| super::status_card::name(which).to_string(), |t| t.name.clone()),
                     _ => super::status_card::name(which).to_string(),
                 };
+                let (by, seen) = self.row.of(&format!("{which:?}"));
                 row = row.child(
                     rf_ui::a11y::toggle_button(div().id(("dock-status", i)), status_label, lit == Some(which))
+                        .when(by != 0.0, |d| if vertical { d.relative().top(px(by * k)) } else { d.relative().left(px(by * k)) })
+                        .when(seen < 1.0, |d| d.opacity(seen))
                         .when(!vertical, |d| d.ml(px(if i == 0 { 0.0 } else { plan::RIGHT_GAP } * k))).when(vertical, |d| d.mt(px(if i == 0 { 0.0 } else { plan::RIGHT_GAP } * k)))
                         .when(dragged.is_some_and(|(w, _)| w == which), |d| d.opacity(0.35))
                         .when(lit == Some(which), |d| d.rounded(px(8. * k)).bg(hover))
@@ -2275,7 +2301,7 @@ impl Render for RightIsland {
         });
 
         // the other programs' tray icons, with a thin separator after them (nothing at all without a tray source); the primary monitor's
-        let tray = if home { super::tray_strip::strip_element(pal, self.tray_turn(window, cx), cx) } else { None };
+        let tray = if home { super::tray_strip::strip_element(pal, self.tray_turn(window, cx), &self.row, cx) } else { None };
 
         // (keys are listened to, and focus tracked, only while a strip is drawn)
         let focus = tray.is_some().then(|| self.focus.get_or_insert_with(|| cx.focus_handle()).clone());
@@ -2298,7 +2324,7 @@ impl Render for RightIsland {
             super::host::island_box(pal, fallback, k, super::host::bar_line_side(cx))
         };
         box_el
-            .when(clips_el.is_some(), |d| d.overflow_hidden())
+            .when(clips_el.is_some() || stretch.is_some(), |d| d.overflow_hidden())
             .children(snow)
             .child(super::drop_hint::end_lost_drag())
             // a right click: the island's menu for what is under the pointer (`island_menu`; Shift+Right-click always opens the full
@@ -2317,8 +2343,9 @@ impl Render for RightIsland {
             .child(
             h_flex()
                 .size_full()
+                .when_some(stretch, |d, s| if vertical { d.absolute().left_0().top(px(s.now - s.end)).h(px(s.end)) } else { d.absolute().top_0().left(px(s.now - s.end)).w(px(s.end)) })
                 .when(row_alpha < 1.0, |d| d.opacity(row_alpha))
-                .when_some(row_top, |d, top| d.relative().top(px(top)))
+                .when_some(row_top, |d, top| if stretch.is_some() { d.top(px(top)) } else { d.relative().top(px(top)) })
                 .when(!vertical, |d| d.px(px(plan::SIDE_PAD * k))).when(vertical, |d| d.flex_col().py(px(plan::SIDE_PAD * k)))
                 .items_center()
                 .children(tray)
