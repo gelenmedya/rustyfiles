@@ -229,6 +229,9 @@ pub struct NavTree {
     /// Several nodes can stand for one folder (the profile folder is a root and also lies under its drive).
     index: HashMap<String, Vec<NodeId>>,
     rows: Vec<Row>,
+    /// Bumped every time the rows are rebuilt, so a caller can keep answers about the rows without
+    /// rescanning them, and never hold a stale answer for a same-length rebuild.
+    rows_gen: u64,
     filter: TreeFilter,
     next_gen: u32,
     expand_seq: u64,
@@ -317,6 +320,11 @@ impl NavTree {
 
     pub fn rows(&self) -> &[Row] {
         &self.rows
+    }
+
+    /// The rows' generation: it changes whenever the rows are rebuilt.
+    pub fn rows_gen(&self) -> u64 {
+        self.rows_gen
     }
 
     pub fn filter(&self) -> TreeFilter {
@@ -489,6 +497,7 @@ impl NavTree {
             }
         }
         self.rows = rows;
+        self.rows_gen = self.rows_gen.wrapping_add(1);
         if let Some(c) = self.cursor
             && !self.live(c)
         {
