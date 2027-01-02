@@ -31,6 +31,7 @@ pub mod startup;
 pub mod theme;
 pub mod timing;
 pub mod switcher;
+pub mod touchpad_tap;
 pub mod trayhost;
 pub mod taskbar_hide;
 

@@ -187,6 +187,7 @@ pub mod teracopy;
 pub mod sound;
 pub mod toast_post;
 pub mod toasts;
+pub mod touchpad_tap;
 pub mod tree_watch;
 pub mod ui_watch;
 pub mod wide;
