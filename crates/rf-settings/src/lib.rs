@@ -1361,8 +1361,8 @@ pub struct Settings {
     pub preview_open: bool,
     /// The preview pane of the Open/Save dialogs, kept apart from the main windows' (shown until it is closed once: issue 87).
     pub picker_preview_open: bool,
-    /// The Open/Save dialogs' sidebar starts as the strip of icons (it opens over the list while hovered); dragged wider in a dialog,
-    /// the next dialogs start with it open (issue 473: "keep the sidebar expanded while saving a file").
+    /// The Open/Save dialogs' sidebar starts open; dragged narrow (or switched off in Settings), it collapses to the strip of icons
+    /// that opens over the list while hovered (issue 473: "keep the sidebar expanded while saving a file").
     pub picker_sidebar_rail: bool,
     /// The Open / Save window shows the main window's material even when it is HyperGlass or Acrylic (off: matte, so the program
     /// it opens over does not show through; a Discord request of 2026-11-30, "hyperglass theme" in the upload window).
@@ -3238,7 +3238,7 @@ impl Default for Settings {
             show_hidden: false,
             preview_open: true,
             picker_preview_open: true,
-            picker_sidebar_rail: true,
+            picker_sidebar_rail: false,
             picker_see_through: false,
             picker_size: None,
             picker_place: None,
@@ -5141,6 +5141,20 @@ mod rename_caret_tests {
         s.rename_keep_caret = true;
         let back = Settings::parse_lenient(&toml::to_string_pretty(&s).unwrap()).unwrap();
         assert!(back.rename_arrows && back.rename_keep_caret);
+    }
+}
+
+#[cfg(test)]
+mod picker_sidebar_rail_tests {
+    use super::Settings;
+
+    #[test]
+    fn picker_sidebar_defaults_open_and_round_trips() {
+        assert!(!Settings::default().picker_sidebar_rail);
+        assert!(!Settings::parse_lenient("").unwrap().picker_sidebar_rail);
+        let s = Settings { picker_sidebar_rail: true, ..Default::default() };
+        let saved = toml::to_string_pretty(&s).unwrap();
+        assert!(Settings::parse_lenient(&saved).unwrap().picker_sidebar_rail);
     }
 }
 

@@ -1118,7 +1118,7 @@ pub struct Workspace {
     sidebar_open: bool,
     sidebar_w: f32,
     sidebar_width_explorer_mode: bool,
-    /// Icons only (RAIL_W wide); file dialogs start this way.
+    /// Icons only (RAIL_W wide).
     sidebar_rail: bool,
     /// The full sidebar shown over the content while the pointer is on the rail (or on it).
     rail_peek: [bool; 2],
@@ -4287,7 +4287,7 @@ impl Workspace {
         })
         .detach();
         // the preview pane helps picking (Windows' dialogs have one too): on until it is closed in a dialog, which the next dialogs
-        // remember (issue 87); the sidebar starts as a strip of icons (it opens over the list while hovered)
+        // remember (issue 87); the sidebar follows `picker_sidebar_rail` (open by default)
         self.preview_open = cx.global::<crate::settings::Settings>().picker_preview_open;
         self.sidebar_rail = cx.global::<crate::settings::Settings>().picker_sidebar_rail;
         // closing the window (X, Alt+F4) cancels; it is not the user's session
