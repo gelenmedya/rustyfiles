@@ -30,6 +30,7 @@ use crate::theme::{self, Palette};
 mod bar_look;
 mod commands;
 mod result_menu;
+mod structures;
 
 pub(crate) use commands::list as command_list;
 
@@ -48,6 +49,8 @@ const ROW_H: f32 = 46.;
 const LIST_ROWS: f32 = 17.;
 /// The height of a section title over its rows (`render`: text_xs, 8 above and 4 below).
 const TITLE_H: f32 = 28.;
+/// Around a template's tree beside the list: the line over it, the gap and the padding.
+const LINE_ROOM: f32 = 40.;
 /// How long a typed command waits for the folder of the Explorer window in front.
 const OUTSIDE_WAIT: Duration = Duration::from_secs(1);
 /// How long the window waits for the recent list before it opens without it.
@@ -2826,6 +2829,9 @@ impl Render for QuickSearch {
         // the selected row's place among the list's children (section headers in between)
         let mut child = 0;
         let mut selected_child = 0;
+        // (room for the tallest tree, whichever is shown: the window keeps its height while the selection walks)
+        let tallest = items.iter().filter_map(|i| structures::of(&i.target)).map(|(_, shape)| shape.height()).fold(0., f32::max);
+        let into = (tallest > 0.).then(|| self.here.as_ref().map(|h| h.folder.display().to_string())).flatten();
         for (ix, item) in items.iter().enumerate() {
             if last != Some(item.section) {
                 last = Some(item.section);
@@ -2851,7 +2857,11 @@ impl Render for QuickSearch {
                     );
                     child += 1;
                 } else if item.section != Section::Calc {
-                    list = list.child(div().px_2().pt_2().pb_1().text_xs().text_color(p.text_tertiary).child(section_title(item.section)));
+                    list = list.child(div().px_2().pt_2().pb_1().text_xs().text_color(p.text_tertiary).truncate().child(match &into {
+                        // (where the folder will be, once for all its templates)
+                        Some(folder) if item.section == Section::Command => format!("{}: {folder}", t!("Klasör yapısı")),
+                        _ => section_title(item.section).to_string(),
+                    }));
                     child += 1;
                 }
             }
@@ -2877,11 +2887,13 @@ impl Render for QuickSearch {
             };
             let icon = self.icon(item, &p, cx);
             let recent = item.section == Section::Recent;
+            // (what it says stands beside the list, with the tree)
+            let beside = tallest > 0. && item.section == Section::Command;
             list = list.child(
                 rf_ui::a11y::option(h_flex().id(("qs", ix)), title.clone(), sel)
                     .group("qs-row")
                     .relative()
-                    .h(px(ROW_H))
+                    .h(px(if beside { 36. } else { ROW_H }))
                     // the list has a max height and scrolls: a row that may shrink is pressed down to its icon instead when
                     // the results are taller than the list (a letter or two typed), and the rows touch (issue 4416)
                     .flex_shrink_0()
@@ -2893,7 +2905,7 @@ impl Render for QuickSearch {
                     .when(bar, |d| d.border_1().border_color(if sel { p.accent.opacity(0.45) } else { transparent_black() }))
                     .when(sel && bar, |d| d.bg(p.accent.opacity(0.14)))
                     // the bar has one marked row: the pointer moves the selection
-                    .when(bar, |d| {
+                    .when(bar || tallest > 0., |d| {
                         d.on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
                             let moved = this.pointer.replace(ev.position).is_some_and(|at| at != ev.position);
                             if moved && this.selected != ix {
@@ -2910,9 +2922,10 @@ impl Render for QuickSearch {
                             .min_w_0()
                             .when(bar, |d| d.child(bar_look::title(title.clone(), &query, &p)))
                             .when(!bar, |d| d.child(div().text_sm().truncate().child(title)))
-                            .when(!item.detail.is_empty(), |d| d.child(div().text_xs().text_color(p.text_tertiary).truncate().child(item.detail.clone()))),
+                            .when(!item.detail.is_empty() && !beside, |d| d.child(div().text_xs().text_color(p.text_tertiary).truncate().child(item.detail.clone()))),
                     )
-                    .when(!hint.is_empty(), |d| d.child(div().flex_shrink_0().map(|d| if bar { d.text_base() } else { d.text_xs() }).text_color(p.text_tertiary).child(hint)))
+                    // (the names need the room; the line at the foot names the key)
+                    .when(!hint.is_empty() && !beside, |d| d.child(div().flex_shrink_0().map(|d| if bar { d.text_base() } else { d.text_xs() }).text_color(p.text_tertiary).child(hint)))
                     // a recent item can be taken off the list: its × under the pointer, Shift+Delete on the selected row (issue 1230)
                     .when(recent, |d| {
                         d.child(
@@ -2974,6 +2987,7 @@ impl Render for QuickSearch {
                     })),
             );
         }
+        let shown = items.get(self.selected).filter(|i| i.section == Section::Command).cloned();
         // Let the list lay out the current results and scroll to the selection before anchoring the popup.
         if self.menu_requested && self.generation == self.items_generation {
             self.menu_requested = false;
@@ -3200,7 +3214,20 @@ impl Render for QuickSearch {
                         })
                         // (the list itself is the scrolled element: the scroll handle indexes its children, the section
                         // titles and the rows, so bringing the selected row into view works past the first one, issue 2287)
-                        .child(list.id("qs-list").max_h(px(list_max)).overflow_y_scroll().track_scroll(&self.scroll))
+                        .map(|d| {
+                            let list = list.id("qs-list").max_h(px(list_max)).overflow_y_scroll().track_scroll(&self.scroll);
+                            if tallest == 0. {
+                                return d.child(list);
+                            }
+                            // the templates, and beside them what the selected one will make
+                            d.child(
+                                div().flex().w_full().child(list.w(relative(0.42)).flex_shrink_0()).child(
+                                    v_flex().flex_1().min_w_0().min_h(px(tallest + LINE_ROOM)).border_l_1().border_color(p.divider).px_4().py_2().gap_1().when_some(shown, |d, item| {
+                                        d.child(div().text_xs().text_color(p.text_tertiary).child(item.detail.clone())).when_some(structures::of(&item.target), |d, (name, shape)| d.child(structures::tree(name, shape, &p)))
+                                    }),
+                                ),
+                            )
+                        })
                         .when(n > 0 && bar, |d| {
                             let mut hints: Vec<SharedString> = Vec::new();
                             if on_answer {

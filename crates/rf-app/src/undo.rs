@@ -22,6 +22,9 @@ pub enum UndoOp {
     Created { path: PathBuf },
     /// Several items made by one command (the shortcuts of "Paste shortcut" or "Create shortcut"): one Ctrl+Z takes them all away.
     CreatedAll { paths: Vec<PathBuf> },
+    /// A folder made with all that is in it by one command (HyperSearch's "fs"), every item of it. WHY not only the folder: the user
+    /// works in it from then on, and Undo must not take along what they put there ([`own_only`]).
+    CreatedTree { paths: Vec<PathBuf> },
     /// (source, result) pairs reported by the shell.
     Transferred { kind: Transfer, pairs: Vec<(PathBuf, PathBuf)> },
     /// (original path, path inside the Recycle Bin)
@@ -105,7 +108,7 @@ impl History {
             Replay::Superseded => return None,
         };
         // Only creation has no Redo. For every other operation the worker tells us what it did.
-        if matches!(entry.op, UndoOp::Created { .. } | UndoOp::CreatedAll { .. }) {
+        if matches!(entry.op, UndoOp::Created { .. } | UndoOp::CreatedAll { .. } | UndoOp::CreatedTree { .. }) {
             self.begun_born = entry.born;
         } else {
             self.pending = Some(action);
@@ -218,7 +221,7 @@ impl Born {
         let made: Vec<PathBuf> = match op {
             UndoOp::Transferred { pairs, .. } => pairs.iter().map(|(_, made)| made.clone()).collect(),
             UndoOp::Created { path } => vec![path.clone()],
-            UndoOp::CreatedAll { paths } => paths.clone(),
+            UndoOp::CreatedAll { paths } | UndoOp::CreatedTree { paths } => paths.clone(),
             _ => return Born(None),
         };
         let known = Arc::new(OnceLock::new());
@@ -496,7 +499,7 @@ impl Drives {
         };
         match op {
             UndoOp::Renamed { from: p, .. } | UndoOp::RenamedAll { dir: p, .. } | UndoOp::Created { path: p } | UndoOp::Flattened { dir: p, .. } => add(p, true),
-            UndoOp::CreatedAll { paths } => paths.iter().for_each(|p| add(p, true)),
+            UndoOp::CreatedAll { paths } | UndoOp::CreatedTree { paths } => paths.iter().for_each(|p| add(p, true)),
             UndoOp::Dated { items } => items.iter().for_each(|(p, ..)| add(p, true)),
             UndoOp::Transferred { pairs, .. } => pairs.iter().for_each(|(from, to)| {
                 add(from, false);
@@ -610,7 +613,7 @@ pub fn push(op: UndoOp) {
 fn label(op: &UndoOp) -> &'static str {
     match op {
         UndoOp::Renamed { .. } | UndoOp::RenamedAll { .. } => t!("Yeniden adlandırma"),
-        UndoOp::Created { .. } | UndoOp::CreatedAll { .. } => t!("Oluşturma"),
+        UndoOp::Created { .. } | UndoOp::CreatedAll { .. } | UndoOp::CreatedTree { .. } => t!("Oluşturma"),
         UndoOp::Transferred { kind: Transfer::Copy, .. } => t!("Kopyalama"),
         UndoOp::Transferred { kind: Transfer::Move, .. } => t!("Taşıma"),
         UndoOp::Recycled { .. } => t!("Silme"),
@@ -635,6 +638,11 @@ fn nothing_left(op: &UndoOp) -> bool {
         UndoOp::Recycled { pairs } => pairs.iter().all(|(_, bin)| gone(bin)),
         UndoOp::Created { path } => gone(path),
         UndoOp::CreatedAll { paths } => paths.iter().all(|p| gone(p)),
+        // (what is in one that is gone went with it)
+        UndoOp::CreatedTree { paths } => {
+            let made: std::collections::HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
+            paths.iter().all(|p| p.parent().is_some_and(|dir| made.contains(dir)) || gone(p))
+        }
         _ => false,
     }
 }
@@ -1116,6 +1124,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn undo_of_a_made_tree_leaves_what_the_user_put_into_it() {
+        let dir = std::env::temp_dir().join(format!("rf-undo-tree-{}", std::process::id()));
+        let root = dir.join("Lakeside");
+        let made: Vec<PathBuf> = ["", "Assets", "Assets/Sound", "Edit", "Edit/brief.txt"].iter().map(|p| if p.is_empty() { root.clone() } else { p.split('/').fold(root.clone(), |at, n| at.join(n)) }).collect();
+        std::fs::create_dir_all(&made[2]).unwrap();
+        std::fs::create_dir_all(&made[3]).unwrap();
+        std::fs::write(&made[4], "x").unwrap();
+        // nothing was added: the folder goes as one item
+        assert_eq!(super::own_only(made.clone()), [root.clone()]);
+        let mine = root.join("Assets").join("mine.txt");
+        std::fs::write(&mine, "mine").unwrap();
+        let mut away = super::own_only(made.clone());
+        away.sort();
+        assert_eq!(away, [made[2].clone(), made[3].clone()]);
+        // (what the Recycle Bin would do)
+        for p in away {
+            std::fs::remove_dir_all(p).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&mine).unwrap(), "mine");
+        assert_eq!(super::label(&UndoOp::CreatedTree { paths: made }), super::label(&UndoOp::Created { path: root }));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A Redo in several jobs, one for each folder, and something new is done between them: nothing is left to redo.
     #[test]
     fn a_redo_in_several_folders_is_published_by_its_last_job() {
@@ -1472,16 +1504,53 @@ fn replay_flatten(title: &str, dir: PathBuf, mut rec: crate::ops::Flattened, und
     });
 }
 
+/// Of the items one command made (a folder before what is in it), those to take away: each folder that holds nothing else as one item,
+/// and of a folder with something else in it only what the command made. (reads the disk)
+fn own_only(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    use std::collections::HashSet;
+    /// Whether `p` with all in it is the command's. When not, what is goes into `out`.
+    fn own(p: &Path, made: &HashSet<&Path>, out: &mut Vec<PathBuf>) -> bool {
+        if !made.contains(p) {
+            return false;
+        }
+        // (a link is no folder here: nothing behind it is looked at)
+        if !std::fs::symlink_metadata(rf_win::wide::exact(p)).is_ok_and(|m| m.is_dir()) {
+            return true;
+        }
+        let Ok(list) = std::fs::read_dir(rf_win::wide::exact(p)) else { return false };
+        let (mut mine, mut all) = (Vec::new(), true);
+        for e in list {
+            match e.map(|e| p.join(e.file_name())) {
+                Ok(inner) if own(&inner, made, out) => mine.push(inner),
+                _ => all = false,
+            }
+        }
+        if !all {
+            out.append(&mut mine);
+        }
+        all
+    }
+    let made: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
+    let mut out = Vec::new();
+    for top in paths.iter().filter(|p| p.parent().is_none_or(|dir| !made.contains(dir))) {
+        if own(top, &made, &mut out) {
+            out.push(top.clone());
+        }
+    }
+    out
+}
+
 /// Check before delete_ex releases folders or removes their pins. A new folder with the same name may now have files of its own.
-fn recycle_again(mut paths: Vec<PathBuf>, history: DeleteHistory, cx: &mut App) {
+/// `tree`: `paths` are a folder and what was made in it, and what else is in it stays ([`own_only`]).
+fn recycle_again(mut paths: Vec<PathBuf>, tree: bool, history: DeleteHistory, cx: &mut App) {
     let born = std::mem::take(&mut HISTORY.lock().begun_born);
-    if born.0.is_none() {
+    if born.0.is_none() && !tree {
         return crate::status_center::delete_ex(cx, paths, false, history);
     }
     cx.spawn(async move |cx| {
         let (paths, others) = cx.background_executor().spawn(async move {
             let others = born.leave_others(&mut paths, None);
-            (paths, others)
+            (if tree { own_only(paths) } else { paths }, others)
         }).await;
         cx.update(|cx| {
             if let Some(why) = others {
@@ -1524,8 +1593,9 @@ fn undo_op(op: UndoOp, cx: &mut App) {
     match op {
         UndoOp::RenamedAll { dir, pairs } => rename_batch(t!("Geri alınıyor: yeniden adlandırma →"), dir, reversed(&pairs), cx),
         UndoOp::Renamed { from, to } => rename_one(t!("Geri alınıyor: yeniden adlandırma →"), to, from, cx),
-        UndoOp::Created { path } => recycle_again(vec![path], DeleteHistory::Ignore, cx),
-        UndoOp::CreatedAll { paths } => recycle_again(paths, DeleteHistory::Ignore, cx),
+        UndoOp::Created { path } => recycle_again(vec![path], false, DeleteHistory::Ignore, cx),
+        UndoOp::CreatedAll { paths } => recycle_again(paths, false, DeleteHistory::Ignore, cx),
+        UndoOp::CreatedTree { paths } => recycle_again(paths, true, DeleteHistory::Ignore, cx),
         UndoOp::Transferred { kind: Transfer::Copy, pairs } => {
             let made = pairs.iter().map(|(_, dst)| dst.clone()).collect();
             let all = Transferring::new(Transfer::Copy, true);
@@ -1583,11 +1653,11 @@ fn redo_op(op: UndoOp, cx: &mut App) {
     match op {
         UndoOp::RenamedAll { dir, pairs } => rename_batch(t!("Yineleniyor: yeniden adlandırma →"), dir, pairs, cx),
         UndoOp::Renamed { from, to } => rename_one(t!("Yineleniyor: yeniden adlandırma →"), from, to, cx),
-        UndoOp::Created { .. } | UndoOp::CreatedAll { .. } => {}
+        UndoOp::Created { .. } | UndoOp::CreatedAll { .. } | UndoOp::CreatedTree { .. } => {}
         // (under the names they had there: asked again, another answer would leave this record naming an item that is not there)
         UndoOp::Transferred { kind, pairs } => transfer_again(kind, pairs, false, cx),
         UndoOp::Recycled { pairs } => {
-            recycle_again(pairs.into_iter().map(|(orig, _)| orig).collect(), DeleteHistory::Redo(RecycleReplay::default()), cx)
+            recycle_again(pairs.into_iter().map(|(orig, _)| orig).collect(), false, DeleteHistory::Redo(RecycleReplay::default()), cx)
         }
         UndoOp::Flattened { dir, rec } => replay_flatten(t!("Yineleniyor: düzleştirme →"), dir, rec, false, cx),
         UndoOp::Organized { rec } => crate::organizer::redo_run(rec, cx),

@@ -1667,18 +1667,23 @@ pub(crate) fn make_outside(dir: PathBuf, name: String, folder: bool, cx: &mut Ap
             crate::undo::push(crate::undo::UndoOp::Created { path });
         }
         if let Err(e) = done {
-            log::warn!("new item: {e:#}");
-            // (there may be no window of ours to say it in; the box waits for its OK)
-            let text = format!("{}: {}", t!("Yeni öğe oluşturulamadı"), crate::shellless::op_failure_text(&e));
-            std::thread::spawn(move || rf_win::single_instance::notice(t!("Yeni"), &text));
+            tell_outside(e);
         }
     })
     .detach();
 }
 
+/// [`tell_new_item_failed`] for a folder no rustyfiles window shows.
+pub(crate) fn tell_outside(e: anyhow::Error) {
+    log::warn!("new item: {e:#}");
+    // (there may be no window of ours to say it in; the box waits for its OK)
+    let text = format!("{}: {}", t!("Yeni öğe oluşturulamadı"), crate::shellless::op_failure_text(&e));
+    std::thread::spawn(move || rf_win::single_instance::notice(t!("Yeni"), &text));
+}
+
 /// Makes what is missing of `name` in `dir`, its last part a folder or an empty file. The topmost item that was made (undoing it takes the
 /// rest along), None when all of it was there; also when a later part could not be made.
-fn make_path(dir: &Path, name: &Path, folder: bool) -> (Option<PathBuf>, anyhow::Result<()>) {
+pub(crate) fn make_path(dir: &Path, name: &Path, folder: bool) -> (Option<PathBuf>, anyhow::Result<()>) {
     let (mut at, mut made) = (dir.to_path_buf(), None);
     let mut parts = name.components().peekable();
     while let Some(part) = parts.next() {

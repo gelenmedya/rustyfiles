@@ -25,6 +25,10 @@ pub enum Does {
     Fill(String),
     NewFolder(String),
     NewFile(String),
+    /// What the folder `template` holds, made in the open folder or in the new folder `name` in it (`structures.rs`).
+    Structure { template: PathBuf, name: Option<String>, shape: super::structures::Shape },
+    /// Opens the folder of the templates.
+    Templates,
     /// Selects the open folder's items that match.
     Select(String),
     Terminal { folder: PathBuf, admin: bool },
@@ -38,6 +42,8 @@ impl Does {
             Does::Fill(_) => L::TextCursorInput,
             Does::NewFolder(_) => L::FolderPlus,
             Does::NewFile(_) => L::FilePlus,
+            Does::Structure { .. } => L::FolderTree,
+            Does::Templates => L::FolderOpen,
             Does::Select(_) => L::ListChecks,
             Does::Terminal { .. } => L::SquareTerminal,
             Does::CopyPath(_) => L::ClipboardCopy,
@@ -112,13 +118,13 @@ fn row(title: String, detail: String, target: Target) -> Item {
     Item { target, title, detail, section: Section::Command, score: 0 }
 }
 
-fn does(title: String, detail: String, does: Does) -> Item {
+pub(super) fn does(title: String, detail: String, does: Does) -> Item {
     row(title, detail, Target::Command { does })
 }
 
 /// The name typed after "mkdir" or "touch", with `\` between folders. None when Windows takes no such name, or when it would leave the
 /// folder.
-fn new_name(typed: &str) -> Option<String> {
+pub(super) fn new_name(typed: &str) -> Option<String> {
     let typed = typed.trim().trim_matches('"').replace('/', std::path::MAIN_SEPARATOR_STR);
     let mut parts = Vec::new();
     for part in Path::new(typed.trim_end_matches(std::path::MAIN_SEPARATOR)).components() {
@@ -135,12 +141,13 @@ fn new_name(typed: &str) -> Option<String> {
 }
 
 /// The commands: the word, what follows it (empty: nothing), and what it does.
-pub(crate) fn list() -> [(&'static str, &'static str, &'static str); 9] {
+pub(crate) fn list() -> [(&'static str, &'static str, &'static str); 10] {
     [
         ("..", "", t!("Üst klasör")),
         ("~", "", t!("Kullanıcı klasörü")),
         ("mkdir", t!("ad"), t!("Yeni klasör")),
         ("touch", t!("ad"), t!("Yeni dosya")),
+        ("fs", t!("ad"), t!("Klasör yapısı")),
         ("sel", "*.jpg", t!("Eşleşenleri seç")),
         ("cmd", "", t!("Burada terminal aç")),
         ("cmda", "", t!("Burada yönetici olarak terminal aç")),
@@ -190,6 +197,8 @@ fn command(word: &str, text: &str, here: Option<&Here>) -> Option<Item> {
             let place = if folder.join(&name).exists() { format!("{}: {place}", t!("Zaten var")) } else { place };
             does(format!("{says}: {name}"), place, if word == "mkdir" { Does::NewFolder(name) } else { Does::NewFile(name) })
         }
+        // (its rows are the templates': `structures`)
+        "fs" => return None,
         "sel" => does(format!("{says}: {text}"), format!("{} {}", matching(text, here), t!("öğe")), Does::Select(text.to_string())),
         "cmd" => does(says.into(), place, Does::Terminal { folder, admin: false }),
         "cmda" => does(says.into(), place, Does::Terminal { folder, admin: true }),
@@ -216,11 +225,27 @@ pub(super) fn found(query: &str, here: Option<&Here>) -> Commands {
         });
         return Commands { rows: rows.collect(), after: false, alone: true };
     }
+    if let Some(h) = here && let Some(rows) = structures(typed, h) {
+        return rows;
+    }
     let (word, text) = typed.split_once(' ').unwrap_or((typed, ""));
     let Some(row) = command(&word.to_lowercase(), text.trim(), here) else { return Commands::default() };
     let q = fold(typed);
     let after = here.is_some_and(|h| h.shown().any(|e| fold(&e.name).starts_with(&q)));
     Commands { rows: vec![row], after, alone: !after && !text.trim().is_empty() }
+}
+
+/// "fs", alone or with what follows it: the templates' rows. Nothing else is looked for, so that the first of them is what Enter takes.
+fn structures(typed: &str, here: &Here) -> Option<Commands> {
+    let (word, text) = typed.split_once(' ').unwrap_or((typed, ""));
+    // (as in `command`: on an FTP server or in an archive nothing can be made this way)
+    if !word.eq_ignore_ascii_case("fs") || !crate::ctx_menu::can_open_terminal(&here.folder) {
+        return None;
+    }
+    let rows = super::structures::rows(text.trim(), &here.folder);
+    let q = fold(typed);
+    let after = here.shown().any(|e| fold(&e.name).starts_with(&q));
+    (!rows.is_empty()).then_some(Commands { rows, after, alone: !after })
 }
 
 /// The rows of the commands among those the search `found`.
@@ -241,13 +266,19 @@ pub(super) fn run(what: Does, here: Option<&Here>, cx: &mut App) {
         Does::CopyPath(folder) => cx.write_to_clipboard(ClipboardItem::new_string(folder.display().to_string())),
         Does::NewFolder(name) if here.is_some_and(|h| h.outside) => crate::ops::make_outside(here.unwrap().folder.clone(), name, true, cx),
         Does::NewFile(name) if here.is_some_and(|h| h.outside) => crate::ops::make_outside(here.unwrap().folder.clone(), name, false, cx),
-        Does::NewFolder(_) | Does::NewFile(_) | Does::Select(_) | Does::NewTab(_) => {
+        Does::Structure { template, name, .. } if here.is_some_and(|h| h.outside) => super::structures::make(template, name, here.unwrap().folder.clone(), None, cx),
+        Does::Templates => super::structures::open_templates(cx),
+        Does::NewFolder(_) | Does::NewFile(_) | Does::Structure { .. } | Does::Select(_) | Does::NewTab(_) => {
             // (the tab may have gone elsewhere meanwhile: then it is another folder that would get the item)
             let view = here.and_then(|h| h.view.upgrade()).filter(|v| here.is_some_and(|h| v.read(cx).location().path() == Some(h.folder.as_path())));
             let Some(view) = view else { return };
             view.update(cx, |v, cx| match what {
                 Does::NewFolder(name) => v.make_named(name, true, cx),
                 Does::NewFile(name) => v.make_named(name, false, cx),
+                Does::Structure { template, name, .. } => {
+                    let Some(dir) = v.current_dir() else { return };
+                    super::structures::make(template, name, dir, Some(cx.entity().downgrade()), cx);
+                }
                 Does::Select(pattern) => {
                     let is = rf_win::search::name_matcher(&pattern);
                     let (entries, visible) = v.shown_entries();
