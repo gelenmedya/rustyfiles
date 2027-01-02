@@ -17623,6 +17623,8 @@ impl Render for Workspace {
             // Alt+F1 / Alt+F2: the list of drives for the left / right pane (see `drive_picker`)
             .on_action(cx.listener(|this, _: &DrivePickerLeft, window, cx| this.open_drive_picker(false, window, cx)))
             .on_action(cx.listener(|this, _: &DrivePickerRight, window, cx| this.open_drive_picker(true, window, cx)))
+            // Alt+Shift+D: drive D: in the pane in front
+            .on_action(cx.listener(|this, a: &crate::actions::GoToDrive, window, cx| this.go_to_drive(a.0, window, cx)))
             .on_action(cx.listener(|_, _: &ToggleSingleClick, _, cx| {
                 crate::settings::update(cx, |s| s.single_click = next_click_pref(s.single_click));
             }))

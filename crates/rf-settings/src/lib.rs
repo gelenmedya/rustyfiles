@@ -1746,6 +1746,8 @@ pub struct Settings {
     pub new_tab_address: bool,
     /// Backspace opens the parent folder instead of going back in history (PR 1248). Off.
     pub backspace_to_parent: bool,
+    /// Alt+Shift and a drive's letter go to that drive in the pane in front (issue 1723). Off.
+    pub drive_letter_keys: bool,
     /// A click on the drive at the start of the address bar opens the list of drives (the one of Alt+F1 / Alt+F2) under it, for
     /// the pane the bar shows. Off: the click opens the drive's root, as before.
     pub drive_menu_on_path_click: bool,
@@ -3380,6 +3382,7 @@ impl Default for Settings {
             menu_programs_no_open_with: false,
             new_tab_address: false,
             backspace_to_parent: false,
+            drive_letter_keys: false,
             drive_menu_on_path_click: false,
             this_pc_opens_home: true,
             tc_keys: false,

@@ -161,6 +161,16 @@ impl Workspace {
         }
     }
 
+    /// Alt+Shift and a letter: the pane in front goes to the root of that drive, one of those the sidebar knows. Any other letter,
+    /// and every letter while Settings → `drive_letter_keys` is off, is left to whatever else wants the keys.
+    pub(super) fn go_to_drive(&mut self, letter: char, window: &mut Window, cx: &mut Context<Self>) {
+        let on = cx.global::<crate::settings::Settings>().drive_letter_keys;
+        let root = self.places.read(cx).drives.iter().find(|d| d.letter.eq_ignore_ascii_case(&letter)).map(|d| d.root.clone());
+        let (true, Some(root)) = (on, root) else { return cx.propagate() };
+        self.navigate(Location::Path(root), window, cx);
+        self.focus_active(window, cx);
+    }
+
     /// A drive (or device) chosen in the list of Alt+F1 / Alt+F2: that pane goes to it and gets the keyboard.
     fn drive_picked(&mut self, right: bool, target: Location, window: &mut Window, cx: &mut Context<Self>) {
         log::debug!("drive picker: {} pane to {target:?}", if right { "right" } else { "left" });

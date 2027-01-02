@@ -8393,8 +8393,18 @@ fn actions(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             Some(t!("Kapalıyken Backspace dosya listesinde geçmişte geri gider. Açıkken filtre boşsa üst klasöre gider.")),
             sw("backspace-to-parent", p, s.backspace_to_parent, |s, v| s.backspace_to_parent = v),
         ),
-        section(p, t!("Tuş düzenleri")),
     ];
+    // (drive letters are Windows' own)
+    if cfg!(windows) {
+        v.push(card(
+            p,
+            L::HardDrive,
+            t!("Alt+Shift ve sürücü harfiyle sürücüye git"),
+            Some(t!("Alt+Shift+D, öndeki panelde D: sürücüsünü açar. Bu tuşlardan birini bir komuta verdiyseniz o komut çalışır.")),
+            sw("drive-letter-keys", p, s.drive_letter_keys, |s, v| s.drive_letter_keys = v),
+        ));
+    }
+    v.push(section(p, t!("Tuş düzenleri")));
     // (Total Commander's keys in the file list. Space marks there and F3 opens the preview (issue 5728). Off by default. Its two switches do something only with the keys on so
     // they are the expander's children, dimmed while it is off: they were live rows that did nothing then)
     v.push(toggle_expander(

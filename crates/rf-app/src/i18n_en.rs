@@ -1420,6 +1420,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Bir dosyaya orta tıklayınca ya da dosyaları sürüklerken geldikleri klasörde bir an durunca biçimler imlecin çevresinde açılır. Bir biçimde uzun durunca dönüştürme ayarları açılır.", "Middle-click a file, or pause for a moment while dragging files over the folder they came from, and their formats open around the pointer. Stay on a format to open its conversion settings."),
     ("Yeni sekmede adres çubuğuna yaz", "Type in the address bar of a new tab"),
     ("Backspace ile üst klasöre git", "Go to the parent folder with Backspace"),
+    ("Alt+Shift ve sürücü harfiyle sürücüye git", "Go to a drive with Alt+Shift and its letter"),
+    ("Alt+Shift+D, öndeki panelde D: sürücüsünü açar. Bu tuşlardan birini bir komuta verdiyseniz o komut çalışır.", "Alt+Shift+D opens drive D: in the pane in front. If you gave one of these keys to a command, that command runs."),
     ("Bu bilgisayar yerine Ana Sayfayı aç", "Open Home instead of This PC"),
     ("Kenar çubuğundan, adres çubuğundan ya da bir sürücünün kökünden üst klasöre çıkınca Bu bilgisayar yerine sürücüleri de gösteren Ana Sayfa açılır. Geri düğmesi Bu bilgisayara dönmez.", "Going to This PC from the sidebar, the address bar or Up from a drive's root opens Home, which shows the drives too. Back never returns to This PC."),
     ("Total Commander tuşları", "Total Commander keys"),

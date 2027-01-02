@@ -427,8 +427,29 @@ fn nav_bindings() -> [KeyBinding; 4] {
     ]
 }
 
+/// Alt+Shift and a drive's letter: that drive in the pane in front (Settings → `drive_letter_keys`; `Workspace::go_to_drive`).
+#[derive(Clone, Copy, PartialEq, Action)]
+#[action(namespace = rustyfiles, no_json)]
+pub struct GoToDrive(pub char);
+
+/// The keys of [`GoToDrive`]. WHY Alt+Shift (issue 1723): Ctrl+Shift+C and D, Ctrl+Alt+C and D, and Alt+D are commands already, and
+/// Ctrl+Alt is AltGr, which types letters on many keyboards.
+#[cfg(any(windows, test))]
+fn drive_bindings() -> impl Iterator<Item = KeyBinding> {
+    const KEYS: [&str; 26] = [
+        "alt-shift-a", "alt-shift-b", "alt-shift-c", "alt-shift-d", "alt-shift-e", "alt-shift-f", "alt-shift-g",
+        "alt-shift-h", "alt-shift-i", "alt-shift-j", "alt-shift-k", "alt-shift-l", "alt-shift-m", "alt-shift-n",
+        "alt-shift-o", "alt-shift-p", "alt-shift-q", "alt-shift-r", "alt-shift-s", "alt-shift-t", "alt-shift-u",
+        "alt-shift-v", "alt-shift-w", "alt-shift-x", "alt-shift-y", "alt-shift-z",
+    ];
+    KEYS.into_iter().zip('A'..='Z').map(|(keys, letter)| KeyBinding::new(keys, GoToDrive(letter), None))
+}
+
 fn bind(cx: &mut App) {
     let f = Some(FOLDER_CTX);
+    // (always bound: with the setting off the keys go on as if nothing had them)
+    #[cfg(windows)]
+    bind_defaults(cx, drive_bindings());
     bind_defaults(cx, [KeyBinding::new("tab", LeaveTree, Some(TREE_CTX))]);
     // Paste in the folder tree too: a click there takes the keyboard and opens the folder, and the file
     // list binding below never reaches the tree, so the paste keys did nothing until F6 (issue 7149).
@@ -888,6 +909,20 @@ mod tests {
         assert!(super::deletes("backspace") && super::deletes("delete"));
         for keys in ["ctrl-backspace", "shift-delete", "f2", ""] {
             assert!(!super::deletes(keys), "{keys}");
+        }
+    }
+
+    /// (issue 1723) Every letter goes to its own drive, and a command the user puts on such keys, bound after it, runs instead.
+    #[test]
+    fn alt_shift_and_a_letter_is_that_drive_unless_the_user_took_the_keys() {
+        let map = Keymap::new(super::drive_bindings().chain([KeyBinding::new("alt-shift-d", NewTab, None)]).collect());
+        let runs = |keys: &str| map.bindings_for_input(&[key(keys)], &[]).0.first().map(|b| b.action().boxed_clone());
+        for (keys, letter) in [("alt-shift-c", 'C'), ("alt-shift-z", 'Z')] {
+            assert!(runs(keys).is_some_and(|a| a.partial_eq(&super::GoToDrive(letter))), "{keys}");
+        }
+        assert!(runs("alt-shift-d").is_some_and(|a| a.partial_eq(&NewTab)));
+        for other in ["alt-d", "ctrl-alt-d", "ctrl-shift-d", "alt-shift-1"] {
+            assert!(runs(other).is_none(), "{other}");
         }
     }
 
