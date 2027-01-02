@@ -2421,7 +2421,14 @@ impl FolderView {
                 return;
             }
         }
-        drag_paths_out(items);
+        #[cfg(windows)]
+        let picture = {
+            let held = self.held_picture(grabbed, items.len(), _window, _cx);
+            move || held?.draw()
+        };
+        #[cfg(not(windows))]
+        let picture = || None;
+        drag_paths_out_with(items, picture, || {});
     }
 }
 
@@ -2620,10 +2627,48 @@ pub(crate) fn drag_paths_out(items: Vec<PathBuf>) {
 /// [`drag_paths_out`], then `ended` on the drag's thread once the drag is over, dropped or not (the Shelf looks then which of its
 /// items were moved away).
 pub(crate) fn drag_paths_out_then(items: Vec<PathBuf>, ended: impl FnOnce() + Send + 'static) {
-    {
-        if items.is_empty() {
+    drag_paths_out_with(items, || None, ended);
+}
+
+/// What follows the pointer in a drag: its pixels, and the point of them the pointer holds.
+pub(crate) type DragPicture = (rf_win::thumbs::Bgra, (i32, i32));
+
+/// [`drag_paths_out_then`] with a picture of our own, made on the drag's thread. Without one Windows makes its own, on a white ground.
+pub(crate) fn drag_paths_out_with(items: Vec<PathBuf>, picture: impl FnOnce() -> Option<DragPicture> + Send + 'static, ended: impl FnOnce() + Send + 'static) {
+    if items.is_empty() {
+        return;
+    }
+    ole_drag(move |owner, ui_thread| {
+        if let Err(e) = rf_win::dnd::drag_out_with_picture(owner, ui_thread, &items, picture()) {
+            log::warn!("drag: {e:#}");
+        }
+        ended();
+    });
+}
+
+/// An OLE drag of `folder` by its name in the address bar, with the picture [`drag_paths_out_with`] takes: a shortcut to it unless a key
+/// says otherwise (`rf_win::dnd::drag_out_as_link`).
+pub(crate) fn drag_folder_as_link(folder: PathBuf, picture: impl FnOnce() -> Option<DragPicture> + Send + 'static) {
+    ole_drag(move |owner, ui_thread| {
+        // (asked here, on the drag's thread: it looks at the disk. A folder inside an archive is no folder a shortcut or a pin can name)
+        if crate::archive_view::split_inside(&folder).is_some() {
             return;
         }
+        if let Err(e) = rf_win::dnd::drag_out_as_link(owner, ui_thread, &folder, picture()) {
+            log::warn!("drag: {e:#}");
+        }
+    });
+}
+
+/// The hidden window a drag belongs to.
+#[cfg(windows)]
+type OleOwner = windows::Win32::Foundation::HWND;
+#[cfg(not(windows))]
+type OleOwner = isize;
+
+/// Hands the pointer over to a drag, which `run` carries out on the drag thread.
+fn ole_drag(run: impl FnOnce(OleOwner, u32) + Send + 'static) {
+    {
         #[cfg(windows)]
         let ui_thread = unsafe {
             let tid = windows::Win32::System::Threading::GetCurrentThreadId();
@@ -2633,12 +2678,7 @@ pub(crate) fn drag_paths_out_then(items: Vec<PathBuf>, ended: impl FnOnce() + Se
         #[cfg(not(windows))]
         let ui_thread = 0u32;
         rf_win::dnd::drag_asked();
-        rf_win::sta::run_drag(move |owner| {
-            if let Err(e) = rf_win::dnd::drag_out(owner, ui_thread, &items) {
-                log::warn!("drag: {e:#}");
-            }
-            ended();
-        });
+        rf_win::sta::run_drag(move |owner| run(owner, ui_thread));
     }
 }
 
@@ -3544,6 +3584,12 @@ pub(crate) fn drop_keys() -> (bool, bool, bool) {
     (false, false, false)
 }
 
+/// The keys of a drop, Ctrl, Shift and Alt, as `sources` ask for them: a folder dragged by its name in the address bar and let go with
+/// none of them held makes a shortcut, which is what Alt says.
+pub(crate) fn keys_or_link(sources: &[std::path::PathBuf], (ctrl, shift, alt): (bool, bool, bool)) -> (bool, bool, bool) {
+    (ctrl, shift, alt || !ctrl && !shift && rf_win::dnd::links_by_default(sources))
+}
+
 /// Copy or move for files dropped from another program (or another of our processes): [`rf_win::dnd::default_transfer`], but a
 /// copy when the drag's source does not allow moving (an archive's files extracted for the drag, a phone, a mail's attachment).
 /// Moving them anyway took the source's own files away, and Windows refused the drop outright before the GPUI fork chose an effect
@@ -3571,7 +3617,7 @@ pub(crate) fn drop_on_handler(target: PathBuf, files: Vec<PathBuf>, window: &mut
 
 pub(crate) fn drop_on_program(program: PathBuf, files: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
     // (the keys and the source's allowed effects are read now, at the drop: `dnd_hint::allowed` is cleared once the drop returns)
-    let (ctrl, shift, alt) = drop_keys();
+    let (ctrl, shift, alt) = keys_or_link(&files, drop_keys());
     // a shortcut to a folder takes the files as that folder does: Alt or Ctrl+Shift makes shortcuts there (issue 862)
     let links = drop_makes_links(ctrl, shift, alt, gpui_platform_windows::dnd_hint::allowed());
     let ctrl = ctrl || gpui_platform_windows::dnd_hint::allowed() & gpui_platform_windows::dnd_hint::MOVE == 0;

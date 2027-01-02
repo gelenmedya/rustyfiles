@@ -1268,6 +1268,10 @@ pub struct Workspace {
     crumb_room: std::rc::Rc<std::cell::Cell<f32>>,
     /// The same of the second pane's address bar, and the width of each pane's address row (Settings → `dual_pane_own_address`).
     crumb_room_right: std::rc::Rc<std::cell::Cell<f32>>,
+    /// A press of the left button on a folder of the path, and where: moved on, it drags that folder (`crumb_press_moved`).
+    crumb_press: Option<(PathBuf, Point<Pixels>)>,
+    /// The press now on the address bar has become such a drag: let go over the bar, it is no click that starts the editing.
+    crumb_dragged: bool,
     pane_rooms: [std::rc::Rc<std::cell::Cell<f32>>; 2],
     /// HyperDownload is installed: the sidebar has its row (looked at on start and when the Add-ons page changes something).
     hd_installed: bool,
@@ -4160,6 +4164,8 @@ impl Workspace {
             tall_side_w: 0.,
             crumb_room: Default::default(),
             crumb_room_right: Default::default(),
+            crumb_press: None,
+            crumb_dragged: false,
             pane_rooms: Default::default(),
             hd_installed: crate::addons::installed(crate::hyperdownload::ID).is_some(),
             single_pane_once: false,
@@ -10546,8 +10552,12 @@ impl Workspace {
                 let (tip, keys) = search_button_tip(&loc);
                 d.child(mode_btn("omni-search", L::Search, searching, tip, keys, cx, |this, window, cx| this.enter_search(window, cx)))
             })
+            .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, _| {
+                this.crumb_press = None;
+                this.crumb_dragged = false;
+            }))
             .on_click(cx.listener(|this, _, window, cx| {
-                if !this.editing_address && !this.search_mode {
+                if !this.editing_address && !this.search_mode && !std::mem::take(&mut this.crumb_dragged) {
                     this.begin_address_edit(window, cx);
                 }
             }));
@@ -11526,7 +11536,17 @@ impl Workspace {
                         window.refresh();
                     }
                 },
-                |_, _, _, _| (),
+                {
+                    // heard in the whole window: a quick pointer is off the name at its first move
+                    let ws = cx.entity().downgrade();
+                    move |_, _, window, _| {
+                        window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+                            if phase == gpui::DispatchPhase::Capture {
+                                let _ = ws.update(cx, |ws, cx| ws.crumb_press_moved(ev, window, cx));
+                            }
+                        });
+                    }
+                },
             )
             .absolute()
             .size_full(),
@@ -11724,6 +11744,18 @@ impl Workspace {
                             })
                             .on_drop(move |paths: &ExternalPaths, _, cx| drop_files(paths, dir.clone(), cx))
                     })
+                    // a folder of the path can be picked up like one of the list: onto the pins, into another program (Windows only: a drag
+                    // started here has no such drag on Linux)
+                    .when_some(target.path().filter(|dir| cfg!(windows) && !opens_drives && crumb_drags(dir)).map(Path::to_path_buf), |d, dir| {
+                        d.on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                // (asked for now, the picture is there when the drag begins)
+                                let _ = this.held_crumb_icon(&dir, cx);
+                                this.crumb_press = Some((dir.clone(), ev.position));
+                            }),
+                        )
+                    })
                     // a folder of the path is a place like the sidebar's: the middle button opens it in a tab of its own and the
                     // right one shows the same menu (issue 331)
                     .when_some(target.path().map(Path::to_path_buf), |d, dir| {
@@ -11770,6 +11802,53 @@ impl Workspace {
             row = row.child(chevron(("crumb-chev", 999), Some(d), p, cx));
         }
         row
+    }
+
+    /// The pointer moved while a folder of the path is pressed: past the threshold its drag begins.
+    fn crumb_press_moved(&mut self, ev: &MouseMoveEvent, window: &Window, cx: &mut Context<Self>) {
+        let Some((dir, at)) = self.crumb_press.take() else { return };
+        if ev.pressed_button != Some(MouseButton::Left) {
+            return;
+        }
+        if !crumb_drag_begins(at, ev.position) {
+            self.crumb_press = Some((dir, at));
+            return;
+        }
+        self.crumb_dragged = true;
+        #[cfg(windows)]
+        let held = self.held_crumb_icon(&dir, cx).map(|image| {
+            let p = Palette::for_window(window);
+            crate::shell::desktop::drag_picture::Held {
+                image,
+                scale: window.scale_factor(),
+                count: 1,
+                colors: (p.accent, p.accent_text),
+                family: cx.global::<crate::settings::InterfaceFont>().0.clone(),
+            }
+        });
+        #[cfg(windows)]
+        crate::ops::drag_folder_as_link(dir, move || held.and_then(|h| h.draw()));
+        #[cfg(not(windows))]
+        {
+            let _ = (window, cx);
+            crate::ops::drag_folder_as_link(dir, || None);
+        }
+    }
+
+    /// The icon of the folder `dir` of the path, as big as a dragged row's, once it has come.
+    fn held_crumb_icon(&self, dir: &Path, cx: &mut Context<Self>) -> Option<std::sync::Arc<gpui::RenderImage>> {
+        #[cfg(windows)]
+        {
+            let (parent, name) = (dir.parent()?, dir.file_name()?.to_string_lossy());
+            let e = rf_core::Entry::new(&name, rf_core::EntryKind::Dir, 0, 0, 0, 0);
+            let size = crate::image_cache::ui_px(crate::shell::desktop::drag_picture::HELD_ROW);
+            self.images.update(cx, |c, cx| c.found_folder_icon(parent, &e, size, cx))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (dir, cx);
+            None
+        }
     }
 
     /// The letter of the drive `path` is the root of, if it can be ejected: a USB drive, a disc, on Linux any mounted one.
@@ -14329,8 +14408,9 @@ fn sidebar_bin_layout(
 
 /// What a drop on the sidebar's Recycle Bin sends into it (issue 1936): local items only. A remote item has no bin here
 /// and an item already in the bin stays where it is. Nor does an item still inside its archive go: the archive is not changed.
+/// The folder the user stands in, dragged from the address bar, does not go either.
 fn recycle_drop_items(paths: &[PathBuf]) -> Vec<PathBuf> {
-    if crate::archive_view::dropped_from_inside(paths) {
+    if crate::archive_view::dropped_from_inside(paths) || rf_win::dnd::links_by_default(paths) {
         return Vec::new();
     }
     paths.iter().filter(|p| !rf_win::ftp::is_remote(p) && !rf_win::recycle::in_bin(p)).cloned().collect()
@@ -15667,6 +15747,13 @@ fn drop_with_keys(sources: Vec<PathBuf>, dest: PathBuf, ctrl: bool, shift: bool,
         crate::archive_view::extract_dropped(cx, sources, move |real, cx| drop_with_keys(real, dest, ctrl, shift, alt, after, cx));
         return;
     }
+    // A folder dragged from the address bar, no key held: a shortcut to it. Not in itself or below it, where a press that slipped into the
+    // list would leave one, and nothing at all where no shortcut can be made: a copy is made only when it is asked for.
+    let asked = (ctrl, shift, alt);
+    let (ctrl, shift, alt) = crate::ops::keys_or_link(&sources, asked);
+    if asked != (ctrl, shift, alt) && (rf_win::dnd::is_invalid_drop_as(&sources, &dest, rf_win::fileops::Transfer::Copy) || rf_win::ftp::is_remote(&dest) || !dest.is_dir()) {
+        return;
+    }
     // Alt or Ctrl+Shift: shortcuts to the items, made in the folder (a phone's or an FTP folder takes no shortcut: the items go as usual)
     if crate::ops::drop_makes_links(ctrl, shift, alt, gpui_platform_windows::dnd_hint::allowed()) && !rf_win::ftp::is_remote(&dest) && dest.is_dir() {
         cx.spawn(async move |cx| {
@@ -16079,6 +16166,44 @@ fn render_backend_badge(p: &Palette) -> impl IntoElement + use<> {
             };
             crate::settings::update(cx, |s| s.renderer = next);
         })
+}
+
+/// Whether the folder of the path at `dir` can be picked up in the address bar: one with a path of its own that Windows can make a
+/// shortcut to. Not a drive, a share or a server (a slip on them would offer a whole disk), nor an address of FTP or a cloud. By the
+/// path alone: it is asked while drawing.
+fn crumb_drags(dir: &Path) -> bool {
+    dir.parent().is_some() && dir.file_name().is_some() && !rf_win::ftp::is_remote(dir) && !rf_core::hyperdrive::is_cloud(dir) && rf_win::network::server_root(dir).is_none()
+}
+
+/// Whether a press at `from` that is now at `to` has become a drag (Windows' own 4 px: up to there it stays a click).
+fn crumb_drag_begins(from: Point<Pixels>, to: Point<Pixels>) -> bool {
+    (to.x - from.x).abs() > px(4.) || (to.y - from.y).abs() > px(4.)
+}
+
+#[cfg(all(test, windows))]
+mod crumb_drag_tests {
+    use super::{crumb_drag_begins, crumb_drags};
+    use gpui::{point, px};
+    use std::path::Path;
+
+    #[test]
+    fn only_a_folder_with_a_path_of_its_own_is_picked_up() {
+        for yes in [r"C:\Users", r"C:\Users\me\Documents", r"\\nas\films\2026"] {
+            assert!(crumb_drags(Path::new(yes)), "{yes}");
+        }
+        for no in [r"C:\", "C:", r"\\nas\films", r"\\nas\films\", r"\\nas", "ftp://host/pub/dir", ""] {
+            assert!(!crumb_drags(Path::new(no)), "{no}");
+        }
+    }
+
+    #[test]
+    fn a_press_that_slips_a_little_is_still_a_click() {
+        let at = point(px(100.), px(20.));
+        assert!(!crumb_drag_begins(at, at));
+        assert!(!crumb_drag_begins(at, point(px(104.), px(16.))));
+        assert!(crumb_drag_begins(at, point(px(95.), px(20.))));
+        assert!(crumb_drag_begins(at, point(px(100.), px(25.))));
+    }
 }
 
 /// "C:\Users\x" → [("C:", C:\), ("Users", C:\Users), ("x", C:\Users\x)]

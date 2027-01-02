@@ -1630,6 +1630,10 @@ impl MiddleIsland {
         // files let go on the Recycle Bin go into it, as on Explorer's desktop and the macOS Dock (discussion 1287). Windows' own engine,
         // so its undo (Ctrl+Z in a file manager) and its prompts are the usual ones; off this thread, the engine can take a while.
         if let Some(DockItem::Place(Place::RecycleBin)) = self.items.get(ix) {
+            // (never the folder the user stands in, dragged from the address bar)
+            if rf_win::dnd::links_by_default(&files) {
+                return cx.notify();
+            }
             std::thread::spawn(move || {
                 if let Err(e) = rf_win::fileops::delete(&files, false) {
                     log::warn!("dock: the files dropped on the Recycle Bin could not be moved there: {e:#}");

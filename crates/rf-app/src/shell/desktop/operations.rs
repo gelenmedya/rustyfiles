@@ -334,7 +334,7 @@ impl DesktopView {
             return self.refuse(why, cx);
         }
         let Some(dir) = self.backend.as_ref().and_then(|b| b.target_dir()) else { return };
-        let (ctrl, shift, alt) = self.drop_keys();
+        let (ctrl, shift, alt) = crate::ops::keys_or_link(&paths, self.drop_keys());
         // Alt or Ctrl+Shift, as in Explorer and the file list (issue 862): a shortcut to each item, made here, not the items themselves
         if !paths.is_empty() && crate::ops::drop_makes_links(ctrl, shift, alt, gpui_platform_windows::dnd_hint::allowed()) {
             return self.make_links(paths, dir, Style::Pasted, Some(at), cx);
@@ -733,7 +733,7 @@ impl DesktopView {
         }
         match accepts {
             Accepts::Folder => {
-                let (ctrl, shift, alt) = self.drop_keys();
+                let (ctrl, shift, alt) = crate::ops::keys_or_link(&sources, self.drop_keys());
                 let Some((dest, verdict)) = self.drop_target_folder(target, &sources, ctrl, shift) else { return };
                 // Alt or Ctrl+Shift (issue 862): a shortcut to each item, made in the folder, where a copy would be allowed (never in
                 // the read-only preview or the Public Desktop); a shortcut beside its own item is made, one in the folder it points at
@@ -770,6 +770,8 @@ impl DesktopView {
                     Err(why) => self.refuse(why, cx),
                 }
             }
+            // (the folder the user stands in, dragged from the address bar, is never put into the bin)
+            Accepts::RecycleBin if rf_win::dnd::links_by_default(&sources) => {}
             Accepts::RecycleBin => {
                 // Files of the Public Desktop dropped on the bin go the way Delete takes them (the question and Windows' administrator
                 // prompt, or the helper): `delete_paths` alone refused them with "not changed here" (#3205)
@@ -788,7 +790,7 @@ impl DesktopView {
                 if let Some(program) = self.path_of(target) {
                     // a shortcut that turns out to point at a folder is such a folder: it follows the same rules as one (the keys and the
                     // source's allowed effects are read now, at the drop)
-                    let (ctrl, shift, alt) = self.drop_keys();
+                    let (ctrl, shift, alt) = crate::ops::keys_or_link(&sources, self.drop_keys());
                     let links = crate::ops::drop_makes_links(ctrl, shift, alt, gpui_platform_windows::dnd_hint::allowed());
                     let rules = FolderRules { read_only: self.read_only(), public_dir: self.public_dir(), sources_public: self.under_public(&sources), ctrl, shift, links };
                     give_to_program(program, sources, rules, cx);

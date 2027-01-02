@@ -2518,9 +2518,24 @@ impl QuickSearch {
         #[cfg(not(windows))]
         let ui_thread = 0u32;
         rf_win::dnd::drag_asked();
+        #[cfg(windows)]
+        let held = self.picture(&press.item, cx).map(|image| {
+            let p = Palette::for_window(window);
+            crate::shell::desktop::drag_picture::Held {
+                image,
+                scale: window.scale_factor(),
+                count: 1,
+                colors: (p.accent, p.accent_text),
+                family: cx.global::<crate::settings::InterfaceFont>().0.clone(),
+            }
+        });
         let (tx, rx) = futures::channel::oneshot::channel::<Result<u32, String>>();
         rf_win::sta::run_drag(move |owner| {
-            let done = rf_win::dnd::drag_out(owner, ui_thread, &[path]).map(|effect| effect.0).map_err(|e| format!("{e:#}"));
+            #[cfg(windows)]
+            let picture = held.and_then(|h| h.draw());
+            #[cfg(not(windows))]
+            let picture = None;
+            let done = rf_win::dnd::drag_out_with_picture(owner, ui_thread, &[path], picture).map(|effect| effect.0).map_err(|e| format!("{e:#}"));
             let _ = tx.send(done);
         });
         let item = press.item;
@@ -2720,8 +2735,9 @@ pub(crate) fn section_title(s: Section) -> &'static str {
 }
 
 impl QuickSearch {
-    fn icon(&self, item: &Item, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        let img = match &item.target {
+    /// The item's own picture, once it has come.
+    fn picture(&self, item: &Item, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
+        match &item.target {
             Target::App { id, name } => {
                 let parsing = rf_win::apps::App { id: id.clone(), name: name.clone() }.parsing();
                 self.images.update(cx, |c, cx| c.shell_icon(&parsing, crate::image_cache::ICON_PX, cx))
@@ -2737,7 +2753,11 @@ impl QuickSearch {
                 })
             }
             _ => None,
-        };
+        }
+    }
+
+    fn icon(&self, item: &Item, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let img = self.picture(item, cx);
         let fallback = match &item.target {
             Target::App { .. } => L::AppWindow,
             Target::Path { dir: true, .. } => L::Folder,

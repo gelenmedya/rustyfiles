@@ -14,10 +14,10 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoGetC
 use windows::Win32::System::Ole::{DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId};
 use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetClassNameW, GetSystemMetrics, GetWindowThreadProcessId, IsWindowVisible, SM_SWAPBUTTON, SW_HIDE, ShowWindow};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON, VK_SHIFT};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
-use windows::Win32::UI::Shell::{CLSID_DragDropHelper, IDragSourceHelper, ILFindLastID, SHCreateDataObject, SHDRAGIMAGE, SHDoDragDrop, SHParseDisplayName};
-use windows::core::PCWSTR;
+use windows::Win32::UI::Shell::{CLSID_DragDropHelper, DSH_ALLOWDROPDESCRIPTIONTEXT, IDragSourceHelper, IDragSourceHelper2, ILFindLastID, SHCreateDataObject, SHDRAGIMAGE, SHDoDragDrop, SHParseDisplayName};
+use windows::core::{Interface, PCWSTR};
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -145,6 +145,11 @@ fn set_picture(data: &IDataObject, bgra: &crate::thumbs::Bgra, grab: (i32, i32))
     let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
     unsafe {
         let source: IDragSourceHelper = CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER)?;
+        // Beside a picture of its own Windows writes what a drop would do ("Move to Photos") by itself, beside ours only when it is told
+        // to, and before the picture is set. Without that only its small arrow was left.
+        if let Err(e) = source.cast::<IDragSourceHelper2>().and_then(|s| s.SetFlags(DSH_ALLOWDROPDESCRIPTIONTEXT.0 as u32)) {
+            log::warn!("drag: Windows will not write what the drop does: {e:#}");
+        }
         let bmp = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0)?;
         // SAFETY: a 32-bit section of w x h holds exactly the bytes checked above
         std::ptr::copy_nonoverlapping(bgra.data.as_ptr(), bits.cast::<u8>(), bgra.data.len());
@@ -168,6 +173,54 @@ pub fn drag_out_copy_only(owner: HWND, ui_thread: u32, items: &[PathBuf]) -> any
     // (the drop is handled a moment after the loop ends: the paths stay marked for that, then they are let go)
     mark_copy_only(items, AFTER_DRAG);
     r
+}
+
+/// The drag of a folder by its name in the address bar: a shortcut to it by default, as File Explorer's address bar makes, a copy or a
+/// move only with the keys held for them.
+///
+/// It is the folder the user stands in, so a drop on the same drive must not move it as a drop of a file does. Other programs are told
+/// twice: the data prefers a link, and a move is offered only when Shift is held as the drag begins (a program that does not read the
+/// preference then has no move to choose). Our own windows take a drop as a plain list of paths: [`links_by_default`] tells them.
+/// `picture` is the one [`drag_out_with_picture`] takes.
+pub fn drag_out_as_link(owner: HWND, ui_thread: u32, folder: &Path, picture: Option<(crate::thumbs::Bgra, (i32, i32))>) -> anyhow::Result<DROPEFFECT> {
+    let data = data_object(&[folder.to_path_buf()])?;
+    if let Err(e) = prefer_link(&data) {
+        log::warn!("drag: the data does not say that a link is preferred: {e:#}");
+    }
+    if let Some((bgra, grab)) = picture
+        && let Err(e) = set_picture(&data, &bgra, grab)
+    {
+        log::warn!("drag: the folder's own picture was not taken: {e:#}");
+    }
+    mark(&LINKED, &[folder.to_path_buf()], DRAG_LIMIT);
+    let r = drag_data(owner, ui_thread, data, link_drag_allows(drag_button_down(VK_SHIFT.0)));
+    mark(&LINKED, &[folder.to_path_buf()], AFTER_DRAG);
+    r
+}
+
+/// The effects a [`drag_out_as_link`] offers.
+fn link_drag_allows(shift: bool) -> DROPEFFECT {
+    let safe = DROPEFFECT_COPY | DROPEFFECT_LINK;
+    if shift { safe | DROPEFFECT_MOVE } else { safe }
+}
+
+/// Writes into `data` that its source would like a link (`Preferred DropEffect`, which the shell's own drop targets read).
+fn prefer_link(data: &IDataObject) -> anyhow::Result<()> {
+    use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
+    use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
+    use windows::Win32::System::Ole::ReleaseStgMedium;
+    unsafe {
+        let format = RegisterClipboardFormatW(windows::core::w!("Preferred DropEffect"));
+        anyhow::ensure!(format != 0, "could not register Preferred DropEffect");
+        let format = FORMATETC { cfFormat: format as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+        let mut medium = hglobal_medium(&DROPEFFECT_LINK.0.to_le_bytes())?;
+        // (a medium that was taken belongs to the data)
+        if let Err(e) = data.SetData(&format, &medium, true) {
+            ReleaseStgMedium(&mut medium);
+            return Err(e.into());
+        }
+    }
+    Ok(())
 }
 
 /// Capture the physical button so a later press on the other button cannot start a delayed drag.
@@ -485,7 +538,11 @@ const DRAG_LIMIT: Duration = Duration::from_secs(600);
 const AFTER_DRAG: Duration = Duration::from_secs(5);
 
 /// Paths of drags that must never be moved, each with the time its mark ends.
-static COPY_ONLY: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
+static COPY_ONLY: Marks = Mutex::new(Vec::new());
+/// Folders dragged by their name in the address bar ([`drag_out_as_link`]), each with the time its mark ends.
+static LINKED: Marks = Mutex::new(Vec::new());
+
+type Marks = Mutex<Vec<(String, Instant)>>;
 
 fn key(p: &Path) -> String {
     p.to_string_lossy().to_lowercase()
@@ -493,8 +550,12 @@ fn key(p: &Path) -> String {
 
 /// Marks `items` as the subject of a copy-only drag for `for_how_long` (replacing an earlier mark of the same path).
 pub fn mark_copy_only(items: &[PathBuf], for_how_long: Duration) {
+    mark(&COPY_ONLY, items, for_how_long);
+}
+
+fn mark(marks: &Marks, items: &[PathBuf], for_how_long: Duration) {
     let now = Instant::now();
-    let Ok(mut marks) = COPY_ONLY.lock() else { return };
+    let Ok(mut marks) = marks.lock() else { return };
     marks.retain(|(_, until)| *until > now);
     for p in items {
         let k = key(p);
@@ -505,7 +566,16 @@ pub fn mark_copy_only(items: &[PathBuf], for_how_long: Duration) {
 
 /// Whether every one of `sources` belongs to a copy-only drag that is going on or has just ended at `now`.
 fn copy_only_at(sources: &[PathBuf], now: Instant) -> bool {
-    let Ok(marks) = COPY_ONLY.lock() else { return false };
+    marked_at(&COPY_ONLY, sources, now)
+}
+
+/// Whether `sources` is a folder dragged by its name in the address bar: a drop without a key held makes a shortcut to it.
+pub fn links_by_default(sources: &[PathBuf]) -> bool {
+    marked_at(&LINKED, sources, Instant::now())
+}
+
+fn marked_at(marks: &Marks, sources: &[PathBuf], now: Instant) -> bool {
+    let Ok(marks) = marks.lock() else { return false };
     !sources.is_empty() && sources.iter().all(|s| marks.iter().any(|(m, until)| *until > now && *m == key(s)))
 }
 
@@ -567,7 +637,7 @@ pub(crate) fn drag_data(owner: HWND, ui_thread: u32, data: IDataObject, allowed:
 static SAID_KEY_STATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn buttons_into_key_state() {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardState, SetKeyboardState, VK_CONTROL, VK_MENU, VK_SHIFT};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardState, SetKeyboardState, VK_CONTROL, VK_MENU};
     let mut state = [0u8; 256];
     unsafe {
         if GetKeyboardState(&mut state).is_err() {
@@ -949,6 +1019,10 @@ fn transfer_with(sources: &[PathBuf], dest_dir: &Path, ctrl: bool, shift: bool, 
     if shift {
         return Transfer::Move;
     }
+    // (the folder the user stands in: whatever the drive and the setting say, only Shift moves it)
+    if links_by_default(sources) {
+        return Transfer::Copy;
+    }
     match plain {
         1 => return Transfer::Move,
         2 => return Transfer::Copy,
@@ -997,6 +1071,12 @@ mod tests {
             let mut got = data.GetData(&format).unwrap();
             let p = GlobalLock(got.u.hGlobal) as *const u8;
             assert_eq!(std::slice::from_raw_parts(p as *const i32, 4), &[40, 48, 7, 9]);
+            let _ = GlobalUnlock(got.u.hGlobal);
+            windows::Win32::System::Ole::ReleaseStgMedium(&mut got);
+            // (what the drop would do is written beside it: the flag goes with the data to whoever draws the drag)
+            let flags = FORMATETC { cfFormat: RegisterClipboardFormatW(windows::core::w!("DragSourceHelperFlags")) as u16, ..format };
+            let mut got = data.GetData(&flags).expect("the flags are in the data");
+            assert_eq!(*(GlobalLock(got.u.hGlobal) as *const i32), DSH_ALLOWDROPDESCRIPTIONTEXT.0);
             let _ = GlobalUnlock(got.u.hGlobal);
             windows::Win32::System::Ole::ReleaseStgMedium(&mut got);
         }
@@ -1092,6 +1172,65 @@ mod tests {
         assert!(!copy_only_at(std::slice::from_ref(&mine), Instant::now() + Duration::from_secs(61)));
         mark_copy_only(std::slice::from_ref(&mine), Duration::ZERO);
         assert_eq!(one(&mine, false), Transfer::Move);
+    }
+
+    /// The folder dragged by its name in the address bar is the one the user stands in: nothing but Shift may move it.
+    #[test]
+    fn a_folder_dragged_from_the_address_bar_moves_only_with_shift() {
+        let mine = [PathBuf::from("C:/rf-address-drag-test/mine")];
+        let there = Path::new("C:/rf-address-drag-dest");
+        assert!(!links_by_default(&mine));
+        assert_eq!(default_transfer(&mine, there, false, false), Transfer::Move, "a folder from the list");
+        mark(&LINKED, &mine, Duration::from_secs(60));
+        assert!(links_by_default(&mine));
+        for plain in 0..=2 {
+            assert_eq!(transfer_with(&mine, there, false, false, plain), Transfer::Copy, "no key held, plain drag setting {plain}");
+        }
+        assert_eq!(default_transfer(&mine, there, true, false), Transfer::Copy);
+        assert_eq!(default_transfer(&mine, there, false, true), Transfer::Move);
+        assert!(!links_by_default(&[mine[0].clone(), PathBuf::from("C:/rf-address-drag-test/other")]));
+        assert!(!links_by_default(&[]));
+        assert_eq!(link_drag_allows(false).0 & DROPEFFECT_MOVE.0, 0, "other programs are not offered a move");
+        assert_ne!(link_drag_allows(true).0 & DROPEFFECT_MOVE.0, 0);
+        mark(&LINKED, &mine, Duration::ZERO);
+        assert!(!links_by_default(&mine));
+    }
+
+    /// The same asked of Windows itself: a folder of the shell (what File Explorer and the desktop drop on) says what it would do with
+    /// the folder, on the same drive.
+    #[test]
+    fn explorer_makes_a_shortcut_of_a_folder_dragged_from_the_address_bar() {
+        use windows::Win32::Foundation::POINTL;
+        use windows::Win32::System::Ole::{IDropTarget, OleInitialize, OleUninitialize};
+        use windows::Win32::System::SystemServices::{MK_CONTROL, MK_LBUTTON, MK_SHIFT, MODIFIERKEYS_FLAGS};
+        use windows::Win32::UI::Shell::{BHID_SFViewObject, IShellItem, SHCreateItemFromParsingName};
+        let root = std::env::temp_dir().join(format!("rf-address-drag-{}", std::process::id()));
+        let (folder, dest) = (root.join("folder"), root.join("dest"));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        unsafe { OleInitialize(None) }.unwrap();
+        let says = |keys: MODIFIERKEYS_FLAGS, allowed: DROPEFFECT, prefer: bool| unsafe {
+            let data = data_object(std::slice::from_ref(&folder)).unwrap();
+            if prefer {
+                prefer_link(&data).unwrap();
+            }
+            let name = crate::wide::wide(&dest).into_iter().chain(Some(0)).collect::<Vec<u16>>();
+            let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(name.as_ptr()), None).unwrap();
+            let target: IDropTarget = item.BindToHandler(None, &BHID_SFViewObject).unwrap();
+            let mut effect = allowed;
+            target.DragEnter(&data, MODIFIERKEYS_FLAGS(MK_LBUTTON.0 | keys.0), POINTL::default(), &mut effect).unwrap();
+            let _ = target.DragLeave();
+            effect
+        };
+        let none = MODIFIERKEYS_FLAGS(0);
+        assert_eq!(says(none, link_drag_allows(true), false), DROPEFFECT_MOVE, "a folder dragged from the list is moved");
+        assert_eq!(says(none, link_drag_allows(false), true), DROPEFFECT_LINK);
+        assert_eq!(says(none, link_drag_allows(true), true), DROPEFFECT_LINK, "Shift let go before the drop");
+        assert_eq!(says(MK_CONTROL, link_drag_allows(false), true), DROPEFFECT_COPY);
+        assert_eq!(says(MK_SHIFT, link_drag_allows(true), true), DROPEFFECT_MOVE);
+        assert_ne!(says(MK_SHIFT, link_drag_allows(false), true), DROPEFFECT_MOVE);
+        unsafe { OleUninitialize() };
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
