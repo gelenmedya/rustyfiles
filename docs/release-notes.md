@@ -101,6 +101,10 @@ the list: at most eight cards, each one change in one or two sentences, with `ac
 in English and Turkish. Another language is optional: its locale code (`fr-FR = "..."`) beside `en` and `tr`, in every text of the
 file or in none. Where it is missing, the page is in English.
 
+A card can link to its pull requests: one `[[card.pull]]` for each merged one, at most three, the main ones, with its `number`, its
+author's login in `by` and its `title` as on GitHub. The numbers stand small beside the card's title; the pull request's title and
+author are in the hint. Take all three from GitHub, not from memory.
+
 ## In a pull request
 
 If people will notice the change, its text ends with one line for the notes, in the words above, so nobody has to work it out from

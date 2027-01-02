@@ -3563,6 +3563,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Bu ayarı aç", "Open this setting"),
     ("Aradaki sürümlerde de", "Also in the versions in between"),
     ("Tüm sürüm notlarını GitHub'da oku", "Read the full release notes on GitHub"),
+    ("Yapan: {by}", "by {by}"),
     ("Kararlı (Stable)", "Stable"),
     ("Bu kopya bir test sürümüdür: kanal Kararlı olsa da kendi kanalının sonraki sürümlerini alır, kararlı sürüm çıkınca ona geçer.", "This copy is a test build: even with the channel at Stable it takes the next builds of its own channel, then the stable release when it comes."),
     ("Kararlı yalnızca yayınlanan sürümleri alır, Canary betaları da, Nightly günlük yapıları da (bozulabilirler). Kararlı'ya dönünce, bir sonraki kararlı sürüm çıkana kadar şimdiki kanalın güncellemeleri gelmeye devam eder.", "Stable gets released versions only, Canary also the betas, Nightly also daily builds (they can break). While this copy is a test build, going back to Stable does not put an older version back: updates of its own channel keep coming until the next stable version is out."),
