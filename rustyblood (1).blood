@@ -1,0 +1,116 @@
+namespace ui.rustyblood
+
+// Core of a file manager: tabs, folder browsing, up, hidden files.
+// Read-only: nothing here changes the disk.
+
+@derive(Copy, Eq) pub enum Msg {
+    OpenDir(u64), Up, Hidden, NewTab, CloseTab, Tab(u64), Refresh,
+}
+
+pub struct State {
+    pub tabs: Vec<str>
+    pub active: u64 = 0
+    pub dirs: Vec<str>
+    pub files: Vec<str>
+    pub hidden: bool = false
+    pub error: str
+}
+
+fn load(mut s: State) needs { std.sys.Fs } {
+    s.dirs.clear()
+    s.files.clear()
+    s.error = ""
+    let path = s.tabs[s.active].clone()
+    try {
+        for e in std.sys.Fs.list(path)? {
+            if e.name.starts_with(".") && !s.hidden { continue }
+            if e.kind is .Dir {
+                s.dirs.push(e.name.clone())
+            } else {
+                s.files.push(e.name.clone())
+            }
+        }
+    } catch {
+        _ => { s.error = "Can't open this folder" }
+    }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(12.0) })
+    let muted = v.style(ui.Style { color: .Some(t.muted) })
+    let plain = v.style(ui.Style {})
+    let tool = ui.kit.ButtonStyle {
+        kind: .Secondary, size: .Sm, radius: 6.0, fill: false, disabled: false
+    }
+    let row = ui.kit.ButtonStyle {
+        kind: .Ghost, size: .Sm, radius: 6.0, fill: true, disabled: false
+    }
+
+    v.col("root", ui.Box { h: .Fill, gap: 8.0, style: root }) { mut v =>
+        v.row("tabs", ui.Box { gap: 4.0 }) { mut v =>
+            for i in 0..s.tabs.len() {
+                let style = if i == s.active { tool } else { row }
+                ui.kit.button(mut v, "tab${i}", "Tab ${i + 1}", style, .Dark, .Tab(i))
+            }
+            ui.kit.button(mut v, "new", "+", tool, .Dark, .NewTab)
+            ui.kit.button(mut v, "close", "×", tool, .Dark, .CloseTab)
+        }
+        v.row("bar", ui.Box { gap: 6.0 }) { mut v =>
+            ui.kit.button(mut v, "up", "Up", tool, .Dark, .Up)
+            ui.kit.button(mut v, "refresh", "Refresh", tool, .Dark, .Refresh)
+            ui.kit.button(mut v, "hidden", "Hidden", tool, .Dark, .Hidden)
+        }
+        v.text("path", s.tabs[s.active], muted)
+        v.text("error", s.error, muted)
+        v.scroll("list", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
+            for i in 0..s.dirs.len() {
+                let label = "▸ ${s.dirs[i]}"
+                ui.kit.button(mut v, "d${i}", label, row, .Dark, .OpenDir(i))
+            }
+            for i in 0..s.files.len() {
+                v.text("f${i}", s.files[i], plain)
+            }
+        }
+    }
+}
+
+pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Fs } {
+    match msg {
+        .OpenDir(i) => {
+            if i < s.dirs.len() {
+                let next = std.path.join(s.tabs[s.active], s.dirs[i])
+                s.tabs[s.active] = next
+            }
+        }
+        .Up => {
+            let next = std.path.parent(s.tabs[s.active]) ?? s.tabs[s.active].clone()
+            s.tabs[s.active] = next
+        }
+        .Hidden => s.hidden = !s.hidden
+        .NewTab => {
+            let path = s.tabs[s.active].clone()
+            s.tabs.push(path)
+            s.active = s.tabs.len() - 1
+        }
+        .CloseTab => {
+            if s.tabs.len() > 1 {
+                try { let _ = s.tabs.remove(s.active)? } catch { _ => () }
+                if s.active >= s.tabs.len() { s.active -= 1 }
+            }
+        }
+        .Tab(i) => s.active = i
+        .Refresh => ()
+    }
+    load(mut s)
+    move cmds
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, ui.WindowHost } {
+        let start = std.sys.Fs.resolve(".") catch { _ => "." }
+        let state = State { tabs: [start], dirs: [], files: [], error: "" }
+        load(mut state)
+        ui.run("rustyblood", 700.0, 600.0, move state, draw, on)
+    }
+}
