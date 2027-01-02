@@ -269,6 +269,9 @@ fn cursor() -> (i32, i32) {
 impl FolderView {
     /// Opens our context menu for the selection (or the folder background) at the mouse.
     pub fn show_context_menu(&mut self, background: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // (Linux: files another program copied make Paste available)
+        #[cfg(target_os = "linux")]
+        crate::linux_clipboard::pull(cx);
         if self.location().cloud_address().is_some() {
             if self.loading || self.error.is_some() { return }
             // Never ask a shell extension for verbs on a cloud address.

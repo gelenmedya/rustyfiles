@@ -173,6 +173,8 @@ impl QuickSearch {
             }
             (Copy, Target::Path { path, .. }) => {
                 let p = path.clone();
+                #[cfg(target_os = "linux")]
+                crate::linux_clipboard::publish(std::slice::from_ref(&p), cx);
                 let guard = LaunchGuard::new();
                 rf_win::sta::run_clipboard(move |owner| {
                     let _guard = guard;
