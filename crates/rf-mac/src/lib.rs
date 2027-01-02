@@ -12,7 +12,7 @@ use std::sync::{Arc, RwLock};
 
 use rayon::prelude::*;
 use rf_core::entry::{Entry, EntryKind, attrs};
-use rf_core::sort::{SortDir, SortKey, SortSpec};
+use rf_core::sort::{SortDir, SortKey, SortSpec, natural_cmp};
 
 uniffi::setup_scaffolding!();
 
@@ -343,7 +343,20 @@ impl Folder {
                     (None, Some(_)) => std::cmp::Ordering::Greater,
                     (None, None) => std::cmp::Ordering::Equal,
                 };
-                return o.then_with(|| ea.name.to_lowercase().cmp(&eb.name.to_lowercase()));
+                if o != std::cmp::Ordering::Equal {
+                    return o;
+                }
+                // Equal sizes break the tie the way the file branch does (issue 9034):
+                // the grouped column when there is one and otherwise the name in the
+                // direction of the sort. Plain name order here made the comparison
+                // contradict itself once a folder stood between two files.
+                return match &then {
+                    Some(t) => t.compare(ea, eb),
+                    None => {
+                        let by_name = natural_cmp(ea.shown(), eb.shown());
+                        if ascending { by_name } else { by_name.reverse() }
+                    }
+                };
             }
             match &then {
                 Some(t) => spec.compare_key(ea, eb).then_with(|| t.compare(ea, eb)),
@@ -690,6 +703,34 @@ mod typeahead_tests {
         assert_eq!(f.typeahead_row("".into(), None), None);
         assert_eq!(f.typeahead_row("\u{1b}".into(), None), None);
         assert_eq!(f.typeahead_row("\n".into(), None), None);
+    }
+}
+
+#[cfg(test)]
+mod size_sort_tests {
+    use super::{Folder, SortColumn};
+    use rf_core::entry::{Entry, EntryKind};
+    use std::path::PathBuf;
+
+    #[test]
+    fn equal_sizes_order_a_folder_with_the_files_around_it() {
+        // Issue 9034: files a and c and folder b all have size 0. Sorting by size
+        // descending with folders not first must give one steady order.
+        let entries = vec![
+            Entry::new("a", EntryKind::File, 0, 0, 0, 0),
+            Entry::new("b", EntryKind::Dir, 0, 0, 0, 0),
+            Entry::new("c", EntryKind::File, 0, 0, 0, 0),
+        ];
+        let f = Folder::from_entries(PathBuf::from("/tmp"), entries);
+        f.set_dir_sizes([("b".to_string(), 0)].into_iter().collect());
+        f.arrange(SortColumn::Size, false, false, true, String::new(), None, true);
+        assert_eq!(f.row_of("c".into()), Some(0));
+        assert_eq!(f.row_of("b".into()), Some(1));
+        assert_eq!(f.row_of("a".into()), Some(2));
+        f.arrange(SortColumn::Size, true, false, true, String::new(), None, true);
+        assert_eq!(f.row_of("a".into()), Some(0));
+        assert_eq!(f.row_of("b".into()), Some(1));
+        assert_eq!(f.row_of("c".into()), Some(2));
     }
 }
 
