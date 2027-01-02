@@ -629,7 +629,10 @@ fn copy_tree(src: &Path, dst: &Path, run: &mut Run, mut copied: Option<&mut Vec<
             let times = std::fs::FileTimes::new().set_accessed(a).set_modified(m);
             let _ = std::fs::File::open(dst).and_then(|f| f.set_times(times));
         }
-        let _ = std::fs::set_permissions(dst, std::fs::Permissions::from_mode(md.mode() & 0o7777));
+        // A folder we merged into keeps its own permissions. A share may refuse to set them on a new one.
+        if !merging && let Err(e) = std::fs::set_permissions(dst, std::fs::Permissions::from_mode(md.mode() & 0o7777)) {
+            log::warn!("could not set permissions on {}: {e}", dst.display());
+        }
     } else {
         match copy_file(src, dst, run) {
             Ok(true) => run.step(src),
@@ -1968,6 +1971,52 @@ mod tests {
         assert!(transfer(Transfer::Move, &[d.join("src")], &d.join("out"), &tracker()).unwrap());
         assert_eq!(std::fs::read(d.join("out/src/a")).unwrap(), b"new");
         assert_eq!(std::fs::read(d.join("out/src/b")).unwrap(), b"other");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_merge_keeps_the_existing_permissions_even_when_every_file_is_skipped() {
+        let d = scratch("merge-permissions");
+        let (from, to) = (d.join("src"), d.join("out/src"));
+        std::fs::create_dir(&from).unwrap();
+        std::fs::create_dir_all(&to).unwrap();
+        std::fs::write(from.join("a"), b"source").unwrap();
+        std::fs::File::open(from.join("a")).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1000)).unwrap();
+        std::fs::set_permissions(&from, std::fs::Permissions::from_mode(0o555)).unwrap();
+        std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let copy = |t: &Tracker| transfer(Transfer::Copy, std::slice::from_ref(&from), &d.join("out"), t).unwrap();
+        assert!(copy(&tracker()));
+        assert_eq!(std::fs::read(to.join("a")).unwrap(), b"source");
+        assert_eq!(std::fs::metadata(&to).unwrap().mode() & 0o777, 0o755);
+
+        std::fs::write(to.join("a"), b"keep").unwrap();
+        std::fs::File::open(to.join("a")).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(2000)).unwrap();
+        let mut t = tracker();
+        t.ask = Some(Box::new(|c| Some(vec![Resolve::Newer; c.len()])));
+        assert!(copy(&t));
+        assert_eq!(std::fs::read(to.join("a")).unwrap(), b"keep");
+        assert_eq!(std::fs::metadata(&to).unwrap().mode() & 0o777, 0o755);
+        std::fs::set_permissions(&from, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_folder_becomes_read_only_after_its_files_arrive() {
+        let d = scratch("new-permissions");
+        let (from, to) = (d.join("src"), d.join("out/src"));
+        std::fs::create_dir(&from).unwrap();
+        std::fs::create_dir(d.join("out")).unwrap();
+        std::fs::write(from.join("a"), b"source").unwrap();
+        std::fs::set_permissions(&from, std::fs::Permissions::from_mode(0o555)).unwrap();
+        assert!(transfer(Transfer::Copy, std::slice::from_ref(&from), &d.join("out"), &tracker()).unwrap());
+        assert_eq!(std::fs::read(to.join("a")).unwrap(), b"source");
+        assert_eq!(std::fs::metadata(&to).unwrap().mode() & 0o777, 0o555);
+        for dir in [from, to] {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         std::fs::remove_dir_all(d).unwrap();
     }
 
