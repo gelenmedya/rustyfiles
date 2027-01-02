@@ -21,6 +21,10 @@ const CHUNK: usize = 1 << 20;
 const BLOCK: usize = 4 << 20;
 /// How long the other side may take to say yes to an offer or a pairing code.
 const DECISION: Duration = Duration::from_secs(180);
+/// How long a sender may make no progress at all before the transfer is given up on. A slow
+/// transfer keeps making progress and is never cut off by this; a stalled or trickling peer that
+/// sends nothing holds the transfer, its staging files and a receiving place until it does.
+const STALLED: Duration = Duration::from_secs(180);
 const CONNECT: Duration = Duration::from_secs(6);
 /// The suffix of a file being received: renamed away only once its BLAKE3 matches.
 pub const PART: &str = ".ferrying";
@@ -422,12 +426,34 @@ async fn receive(
     let mut tasks = Vec::new();
     for _ in 0..files {
         let place = room.clone().acquire_owned().await?;
-        let mut stream = conn.accept_uni().await?;
+        // the next stream can legitimately wait for a big file ahead of it, so this bounds only
+        // a wait with no bytes arriving on any stream either
+        let mut stream = {
+            let mut seen = done.load(Ordering::Relaxed);
+            let mut stalled_since = std::time::Instant::now();
+            loop {
+                match tokio::time::timeout(Duration::from_secs(30), conn.accept_uni()).await {
+                    Ok(stream) => break stream?,
+                    Err(_) => {
+                        let now = done.load(Ordering::Relaxed);
+                        if now != seen {
+                            seen = now;
+                            stalled_since = std::time::Instant::now();
+                        } else if stalled_since.elapsed() >= STALLED {
+                            bail!("the device stopped sending");
+                        }
+                    }
+                }
+            }
+        };
         let is_file = is_file.clone();
         let (stages, sizes, resume, done) = (stages.clone(), sizes.clone(), resume.clone(), done.clone());
         tasks.push(tokio::spawn(async move {
             let _place = place;
-            let header: FileHeader = proto::read_frame(&mut stream).await?;
+            // the header is written before the sender reads any of the file, so it comes at once
+            let header: FileHeader = tokio::time::timeout(Duration::from_secs(30), proto::read_frame(&mut stream))
+                .await
+                .map_err(|_| anyhow!("the device stopped sending"))??;
             let index = header.index as usize;
             anyhow::ensure!(is_file.get(index) == Some(&true), "item {index} is no file");
             let stage = stages.get(index).ok_or_else(|| anyhow!("no item {index}"))?;
@@ -490,7 +516,10 @@ async fn receive(
         anyhow::ensure!(got_hashes.insert(index, received).is_none(), "duplicate file index {index}");
     }
     ticker.store(true, Ordering::Relaxed);
-    let Done { hashes } = proto::read_frame(ctl_recv).await?;
+    // every file stream has finished, so the hashes follow at once
+    let Done { hashes } = tokio::time::timeout(Duration::from_secs(30), proto::read_frame(ctl_recv))
+        .await
+        .map_err(|_| anyhow!("the device did not finish"))??;
     anyhow::ensure!(hashes.len() == items.len(), "hash count mismatch");
     // every file is checked; a damaged one is thrown away, so the next attempt sends it again instead of going on from its end
     let mut failure = None;
