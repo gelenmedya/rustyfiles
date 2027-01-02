@@ -227,19 +227,32 @@ fn tab_bar_snap_hit(cursor: (i32, i32), win_rect: [i32; 4], scale: f32, already_
     }
 }
 
-/// Whether `cursor` (device px) is over the column of tabs, `column_w` logical px wide, down the left of a window that draws its
-/// tabs there (issue 1790): such a window has no tabs along its top, so a tab dragged from another window snaps in over the column
-/// (issue 4285; before, only its top band took the tab).
-/// `already_snapped` adds hysteresis as [`tab_bar_snap_hit`] does: 16 px around, and 20 px more into the window, as the strip's
-/// band reaches 20 px further down, so the tab tears back out once the pointer is over the file list.
-fn tab_column_snap_hit(cursor: (i32, i32), win_rect: [i32; 4], scale: f32, column_w: f32, already_snapped: bool) -> bool {
-    let right = win_rect[0] + (column_w * scale).round() as i32;
-    if already_snapped {
-        let pad = (16.0 * scale).round() as i32;
-        let pad_in = (20.0 * scale).round() as i32;
-        cursor.0 >= win_rect[0] - pad && cursor.0 < right + pad_in && cursor.1 >= win_rect[1] - pad && cursor.1 < win_rect[3] + pad
-    } else {
-        cursor.0 >= win_rect[0] && cursor.0 < right && cursor.1 >= win_rect[1] && cursor.1 < win_rect[3]
+/// Keep drag targets and row offsets in sync with the column below the window buttons.
+#[derive(Clone, Copy)]
+struct TabColumn {
+    width: f32,
+    right: bool,
+    top: f32,
+}
+
+impl TabColumn {
+    // GPUI mirrors rows, but the setting and the pointer use physical sides.
+    fn new(width: f32, right: bool, rtl: bool, titlebar_h: f32) -> Self {
+        Self { width, right, top: if right != rtl { titlebar_h } else { 0. } }
+    }
+
+    /// A snapped tab can move 20 px into the list or 16 px outside the window before it comes loose (issue 4285).
+    fn hit(self, cursor: (i32, i32), rect: [i32; 4], scale: f32, snapped: bool) -> bool {
+        let width = (self.width * scale).round() as i32;
+        let top = rect[1] + (self.top * scale).round() as i32;
+        let pad = if snapped { (16.0 * scale).round() as i32 } else { 0 };
+        let inside = if snapped { (20.0 * scale).round() as i32 } else { 0 };
+        let (left, right) = if self.right {
+            (rect[2] - width - inside, rect[2] + pad)
+        } else {
+            (rect[0] - pad, rect[0] + width + inside)
+        };
+        cursor.0 >= left && cursor.0 < right && cursor.1 >= top - pad && cursor.1 < rect[3] + pad
     }
 }
 
@@ -313,8 +326,8 @@ fn reorder_snapped_tab(snap: &mut SnappedTab, cursor: (i32, i32), cx: &mut App) 
         ws.update(cx, |ws, cx| {
             let pinned = ws.tabs.iter().take_while(|t| t.pinned).count();
             let scroll = ws.tab_scroll.offset();
-            let slot = match ws.tab_column_w(cx) {
-                Some(_) => vtab_snap_slot(rel_y, f32::from(theme::titlebar_h()), ws.tabs.len(), Some(snap.tab_ix), pinned, f32::from(scroll.y)),
+            let slot = match ws.tab_column(cx) {
+                Some(column) => vtab_snap_slot(rel_y - column.top, f32::from(theme::titlebar_h()), ws.tabs.len(), Some(snap.tab_ix), pinned, f32::from(scroll.y)),
                 None => tab_snap_slot_from_widths(rel_x - ws.tall_side_w, &ws.tab_widths, Some(snap.tab_ix), pinned, f32::from(scroll.x)),
             };
             if slot != snap.tab_ix && snap.tab_ix < ws.tabs.len() && slot < ws.tabs.len() {
@@ -577,8 +590,8 @@ fn show_tab_drag_popup(
                 if let Some(mut snap) = cx.global_mut::<TabDragPopupHost>().snapped.take() {
                     if let Some(r) = snapped_rect
                         && let Some(t_ws) = snap.ws.upgrade()
-                        && match t_ws.read(cx).tab_column_w(cx) {
-                            Some(column_w) => tab_column_snap_hit(c, r, snap.scale, column_w, true),
+                        && match t_ws.read(cx).tab_column(cx) {
+                            Some(column) => column.hit(c, r, snap.scale, true),
                             None => tab_bar_snap_hit(c, r, snap.scale, true),
                         }
                     {
@@ -614,9 +627,9 @@ fn show_tab_drag_popup(
                         (t_hwnd == under).then_some((t_handle, t_ws, up, t_scale))
                     });
                     if let Some((t_handle, t_ws_weak, t_ws, t_scale)) = target {
-                        let column_w = t_ws.read(cx).tab_column_w(cx);
-                        let over_tabs = match column_w {
-                            Some(w) => tab_column_snap_hit(c, r, t_scale, w, false),
+                        let column = t_ws.read(cx).tab_column(cx);
+                        let over_tabs = match column {
+                            Some(column) => column.hit(c, r, t_scale, false),
                             None => tab_bar_snap_hit(c, r, t_scale, false),
                         };
                         if over_tabs {
@@ -630,8 +643,8 @@ fn show_tab_drag_popup(
                                         let before = ws.tabs.len();
                                         let pinned_cnt = ws.tabs.iter().take_while(|t| t.pinned).count();
                                         let scroll = ws.tab_scroll.offset();
-                                        let want_slot = match column_w {
-                                            Some(_) => vtab_snap_slot(rel_y, f32::from(theme::titlebar_h()), before, None, pinned_cnt, f32::from(scroll.y)),
+                                        let want_slot = match column {
+                                            Some(column) => vtab_snap_slot(rel_y - column.top, f32::from(theme::titlebar_h()), before, None, pinned_cnt, f32::from(scroll.y)),
                                             None => tab_snap_slot_from_widths(rel_x - ws.tall_side_w, &ws.tab_widths, None, pinned_cnt, f32::from(scroll.x)),
                                         };
                                         ws.open_tab(loc_clone, w, cx);
@@ -8569,15 +8582,10 @@ impl Workspace {
         (tabs.into_any_element(), new_tab)
     }
 
-    fn render_titlebar(&mut self, p: &Palette, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_titlebar(&mut self, column: Option<TabColumn>, p: &Palette, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let popups_open = self.popups_open(cx);
-        let vertical_tabs = cx.global::<crate::settings::Settings>().vertical_tabs && self.compact.is_none();
-        let vtab_w = if vertical_tabs {
-            let s = cx.global::<crate::settings::Settings>();
-            vertical_tabs_layout(s.vertical_tabs_width, s.vertical_tabs_collapsed, self.viewport_w).0
-        } else {
-            0.
-        };
+        let vertical_tabs = column.is_some();
+        let vtab_w = column.filter(|c| c.top == 0.).map_or(0., |c| c.width);
         // (beside a sidebar as high as the window the bar is that much shorter, issue 3576)
         let bar_w = self.viewport_w - self.tall_side_w;
         let session_label_name = self
@@ -8713,19 +8721,16 @@ impl Workspace {
         )
     }
 
-    /// How wide the column of tabs stood in this window's last frame (issue 1790), or `None` when its tabs are on the strip at the
-    /// top: a tab dragged from another window snaps in where this window's tabs are (`show_tab_drag_popup`).
-    fn tab_column_w(&self, cx: &App) -> Option<f32> {
+    fn tab_column(&self, cx: &App) -> Option<TabColumn> {
         self.tabs_vertical.then(|| {
             let s = cx.global::<crate::settings::Settings>();
-            vertical_tabs_layout(s.vertical_tabs_width, s.vertical_tabs_collapsed, self.viewport_w).0
+            let width = vertical_tabs_layout(s.vertical_tabs_width, s.vertical_tabs_collapsed, self.viewport_w).0;
+            TabColumn::new(width, s.vertical_tabs_right, gpui::layout_rtl(), f32::from(theme::titlebar_h()))
         })
     }
 
-    /// The tabs in a column down the left of the window (issue 1790, "vertical tabs"), as browsers' vertical tabs: a header with
-    /// the tab search and the collapse button, the "+" that opens a tab, then the tabs, each a row of the column's width. Its
-    /// edge is dragged to widen it; collapsed, it is a narrow strip of icons.
-    fn render_vertical_tabs(&mut self, p: &Palette, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    /// Both sides share the header, new tab button and list (issue 1790).
+    fn render_vertical_tabs(&mut self, right: bool, p: &Palette, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let popups_open = self.popups_open(cx);
         let (setting_w, setting_collapsed) = {
             let s = cx.global::<crate::settings::Settings>();
@@ -8774,7 +8779,7 @@ impl Workspace {
         if let Some((title, t)) = landing {
             list = list.child(tab_split::landing_slot(title, collapsed, p).w_full().h(px(VTAB_ROW_H * t)).opacity(t));
         }
-        let icon_button = |id: &'static str, icon: L, label: &'static str| {
+        let icon_button = |id: &'static str, icon: Icon, label: &'static str| {
             div()
                 .id(id)
                 .role(Role::Button)
@@ -8788,15 +8793,16 @@ impl Workspace {
                 .text_color(p.text_secondary)
                 .hover(|s| s.bg(p.hover))
                 .when(!popups_open, |d| d.tooltip(move |_, cx| rf_ui::tooltip::label(label, cx)))
-                .child(Icon::new(icon).size(icon::SM))
+                .child(icon.size(icon::SM))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         };
-        let search = icon_button("vtab-search", L::Search, t!("Sekmelerde ara"))
+        let search = icon_button("vtab-search", Icon::new(L::Search), t!("Sekmelerde ara"))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_palette(crate::command_palette::PaletteMode::Tabs, window, cx)));
         let collapse = room_for_full.then(|| {
             icon_button(
                 "vtab-collapse",
-                if collapsed { L::PanelLeftOpen } else { L::PanelLeftClose },
+                Icon::new(if collapsed { L::PanelLeftOpen } else { L::PanelLeftClose })
+                    .rotate(radians(if right { std::f32::consts::PI } else { 0. })),
                 if collapsed { t!("Sekme sütununu aç") } else { t!("Sekme sütununu daralt") },
             )
             .on_click(cx.listener(move |_, _, _, cx| {
@@ -8860,13 +8866,13 @@ impl Workspace {
             .flex()
             .flex_col()
             .bg(p.titlebar_bg)
-            .border_r_1()
+            .map(|d| if right { d.border_l_1() } else { d.border_r_1() })
             .border_color(p.divider)
             .child(header)
             .child(new_tab)
             .child(list)
             .when(self.viewport_w >= VTAB_MIN_W + rf_core::previewpane::LIST_MIN_W, |d| {
-                d.child(resize_handle("vtab-resize", ResizeVtabs, false, gpui::layout_rtl()))
+                d.child(resize_handle("vtab-resize", ResizeVtabs, false, right))
             })
             .into_any_element()
     }
@@ -16621,7 +16627,7 @@ impl Render for Workspace {
         self.tab_lens = glass_on;
         self.tab_lens_claimed = false;
         self.plus_lens_claimed = false;
-        // The tabs stand in the column at the left (issue 1790): not in the small compact window. The Open / Save dialog follows
+        // Compact windows always use the top strip (issue 1790). The Open / Save dialog follows
         // the same setting, so the folders it carries come up in the column instead of the strip at the top. The other strip
         // starts at the top of its list when the place changes.
         let vertical_tabs = cx.global::<crate::settings::Settings>().vertical_tabs && self.compact.is_none();
@@ -16630,12 +16636,8 @@ impl Render for Workspace {
             self.tab_scrolled_to = None;
             self.tab_scroll = ScrollHandle::new();
         }
-        let vtab_w = if vertical_tabs {
-            let s = cx.global::<crate::settings::Settings>();
-            vertical_tabs_layout(s.vertical_tabs_width, s.vertical_tabs_collapsed, self.viewport_w).0
-        } else {
-            0.
-        };
+        let column = self.tab_column(cx);
+        let vtab_w = column.map_or(0., |c| c.width);
         // a sidebar as high as the window (issue 3576): the bars above the list are beside it and as wide as the list
         let side_w = if self.sidebar_rail { RAIL_W } else { self.sidebar_w };
         let show_sidebar = main_sidebar_visible(self.sidebar_open, self.compact.is_some(), self.viewport_w, side_w, vtab_w);
@@ -16648,7 +16650,7 @@ impl Render for Workspace {
             if cx.global::<crate::settings::Settings>().accent_active_tab {
                 hp.tab_active = theme::wash(p.tab_active, p.accent, theme::accent_wash_amount(&p) * 2.);
             }
-            self.render_titlebar(&hp, window, cx)
+            self.render_titlebar(column, &hp, window, cx)
         };
         self.tab_lens = false;
         let strip_frame = crate::glass::StripFrame {
@@ -17309,8 +17311,7 @@ impl Render for Workspace {
                 .border_color(p.divider)
                 .child(self.shelf.clone())
         });
-        // the tabs in their column at the left (issue 1790), beside the toolbar and the file list
-        let vertical_rail = vertical_tabs.then(|| self.render_vertical_tabs(&p, window, cx));
+        let vertical_rail = column.map(|c| self.render_vertical_tabs(c.right, &p, window, cx));
         // (the toolbar is drawn before this: a change of room draws once more, so its button follows)
         if self.preview_no_room == has_room {
             self.preview_no_room = !has_room;
@@ -17834,8 +17835,6 @@ impl Render for Workspace {
                 });
                 // as high as the window it stands beside the bars, else under them, beside the list (issue 3576)
                 let (tall_slot, low_slot) = if tall_sidebar { (sidebar_slot, None) } else { (None, sidebar_slot) };
-                // The column of tabs (issue 1790) stands beside the toolbar and the file list, from the top of the window: a
-                // browser's vertical tabs. With the strip at the top it is the window it always was.
                 let content_area = h_flex()
                     .relative()
                     .flex_1()
@@ -17969,17 +17968,26 @@ impl Render for Workspace {
                     })
                     .children(narrow_drawer)
                 ;
-                let right = v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .child(titlebar)
+                // On the side with the window buttons, keep the title bar above the column.
+                let below = column.is_some_and(|c| c.top > 0.);
+                let tabs_row = |first: AnyElement, second: AnyElement| {
+                    h_flex().flex_1().min_w_0().min_h_0().items_stretch()
+                        .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ResizeVtabs>, _, cx| {
+                            let right = cx.global::<crate::settings::Settings>().vertical_tabs_right;
+                            let w = pane_drag_width(f32::from(e.event.position.x), f32::from(e.bounds.left()), f32::from(e.bounds.right()), right);
+                            this.set_vertical_tabs_width(w, cx);
+                        }))
+                        .child(first).child(second).into_any_element()
+                };
+                let frame = || v_flex().flex_1().min_w_0().min_h_0();
+                let body = |base: Div| base
                     .children(toolbar)
                     .children(bookmarks_bar)
                     .children(top_commandbar)
                     .child(content_area)
-                    .when(!windows_theme && !compact, |d| d.child(div().h(px(8.))));
-                let right = match tall_slot {
+                    .when(!windows_theme && !compact, |d| d.child(div().h(px(8.))))
+                    .into_any_element();
+                let with_sidebar = |content: AnyElement| match tall_slot {
                     Some(slot) => h_flex()
                         .flex_1()
                         .min_w_0()
@@ -17987,25 +17995,22 @@ impl Render for Workspace {
                         .items_stretch()
                         .on_drag_move(cx.listener(Self::sidebar_edge_dragged))
                         .child(slot)
-                        .child(right)
+                        .child(content)
                         .into_any_element(),
-                    None => right.into_any_element(),
+                    None => content,
                 };
                 match vertical_rail {
-                    Some(rail) => h_flex()
-                        .flex_1()
-                        .min_h_0()
-                        .min_w_0()
-                        // (h_flex centers its children; the column of bars and the file list must take the row's height)
-                        .items_stretch()
-                        .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ResizeVtabs>, _, cx| {
-                            let w = pane_drag_width(f32::from(e.event.position.x), f32::from(e.bounds.left()), f32::from(e.bounds.right()), gpui::layout_rtl());
-                            this.set_vertical_tabs_width(w, cx);
-                        }))
-                        .child(rail)
-                        .child(right)
-                        .into_any_element(),
-                    None => right,
+                    Some(rail) if below => {
+                        let row = tabs_row(body(frame()), rail);
+                        with_sidebar(frame().child(titlebar).child(row).into_any_element())
+                    }
+                    rail => {
+                        let content = with_sidebar(body(frame().child(titlebar)));
+                        match rail {
+                            Some(rail) => tabs_row(rail, content),
+                            None => content,
+                        }
+                    }
                 }
             })
             // Last children = painted on top.
@@ -20144,18 +20149,36 @@ mod picker_single_pane_tests {
 
     #[test]
     fn a_tab_snaps_into_a_column_of_tabs_where_the_pointer_is_along_it() {
-        use super::{VTAB_ROW_H, tab_column_snap_hit, vtab_snap_slot};
+        use super::{TabColumn, VTAB_ROW_H, vtab_snap_slot};
+
+        let column = TabColumn::new(200., false, false, 40.);
 
         let r = [100, 50, 900, 650];
         // Entering: anywhere down a 200 px column; not right of it, and not the top band, which has no tabs in such a window.
-        assert!(tab_column_snap_hit((150, 600), r, 1.0, 200.0, false));
-        assert!(!tab_column_snap_hit((310, 100), r, 1.0, 200.0, false));
-        assert!(!tab_column_snap_hit((600, 60), r, 1.0, 200.0, false));
+        assert!(column.hit((150, 600), r, 1.0, false));
+        assert!(!column.hit((310, 100), r, 1.0, false));
+        assert!(!column.hit((600, 60), r, 1.0, false));
         // Already snapped: kept 10 px into the file list, torn out at 30 px.
-        assert!(tab_column_snap_hit((310, 100), r, 1.0, 200.0, true));
-        assert!(!tab_column_snap_hit((330, 100), r, 1.0, 200.0, true));
+        assert!(column.hit((310, 100), r, 1.0, true));
+        assert!(!column.hit((330, 100), r, 1.0, true));
         // At 150 % the column is 300 device px wide.
-        assert!(tab_column_snap_hit((390, 100), r, 1.5, 200.0, false));
+        assert!(column.hit((390, 100), r, 1.5, false));
+
+        let right = TabColumn::new(200., true, false, 40.);
+        assert!(!right.hit((150, 600), r, 1., false));
+        assert!(!right.hit((900, 120), r, 1., false));
+        assert!(!right.hit((850, 89), r, 1., false));
+        assert!(right.hit((700, 90), r, 1., false));
+        assert!(!right.hit((699, 120), r, 1., false));
+        assert!(right.hit((680, 120), r, 1., true));
+        assert!(!right.hit((679, 120), r, 1., true));
+        assert!(right.hit((600, 110), r, 1.5, false));
+        assert!(!right.hit((600, 109), r, 1.5, false));
+        let collapsed = TabColumn::new(56., true, false, 40.);
+        assert!(collapsed.hit((844, 120), r, 1., false));
+        assert!(!collapsed.hit((843, 120), r, 1., false));
+        assert_eq!(TabColumn::new(56., true, true, 40.).top, 0.);
+        assert_eq!(TabColumn::new(56., false, true, 40.).top, 40.);
 
         // A 40 px header and the "+" row (32 and a 4 px margin): the first row's middle is at 92, the next ones 36 px apart.
         let mid = |i: f32| 40.0 + VTAB_ROW_H + 4.0 + i * (VTAB_ROW_H + 4.0) + VTAB_ROW_H / 2.0;

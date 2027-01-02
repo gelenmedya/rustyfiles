@@ -5427,24 +5427,37 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 |s, v| s.inactive_tab_style = v,
             ),
         )),
-        // (the collapsed column's row was left out, at the end of the group, while vertical tabs were off)
         (ag(AppearanceGroup::Tabs), {
-            let (pp, collapsed) = (*p, s.vertical_tabs_collapsed);
+            let (pp, right, collapsed) = (*p, s.vertical_tabs_right, s.vertical_tabs_collapsed);
             toggle_expander(
                 "vertical-tabs",
                 p,
                 L::PanelLeft,
                 t!("Dikey sekmeler"),
-                Some(t!("Sekmeler, tarayıcılardaki dikey sekmeler gibi pencerenin solunda bir sütunda durur; üstte bir şeritte değil.")),
+                None,
                 s.vertical_tabs,
                 |s, v| s.vertical_tabs = v,
                 move || {
-                    vec![Kid::of(sub(
-                        &pp,
-                        t!("Daraltılmış sekme sütunu"),
-                        Some(t!("Soldaki sekme sütunu ince bir simge şeridi olur; üstündeki düğmeyle yeniden açılır.")),
-                        switch("vertical-tabs-collapsed", &pp, collapsed, move |_, cx| settings::update(cx, |s| s.vertical_tabs_collapsed = !collapsed)),
-                    ))]
+                    vec![
+                        Kid::of(sub(
+                            &pp,
+                            t!("Konum"),
+                            None,
+                            dropdown(
+                                "vertical-tabs-position",
+                                &pp,
+                                right,
+                                vec![(false, t!("Sol kenar").into()), (true, t!("Sağ kenar").into())],
+                                |s, v| s.vertical_tabs_right = v,
+                            ),
+                        )),
+                        Kid::of(sub(
+                            &pp,
+                            t!("Daraltılmış sekme sütunu"),
+                            None,
+                            sw("vertical-tabs-collapsed", &pp, collapsed, |s, v| s.vertical_tabs_collapsed = v),
+                        )),
+                    ]
                 },
                 cx,
             )

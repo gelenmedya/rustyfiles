@@ -2146,13 +2146,15 @@ pub struct Settings {
     pub tabs_fit_names: bool,
     /// Visual separation between inactive tabs in the tab bar (off by default).
     pub inactive_tab_style: InactiveTabStyle,
-    /// The tabs stand in a column down the left of the window instead of a strip across the top, as browsers' vertical tabs
+    /// The tabs stand in a column beside the file list instead of a strip across the top, as browsers' vertical tabs
     /// (issue 1790). Off by default.
     pub vertical_tabs: bool,
+    /// Keep the column on the right, independently of the navigation sidebar.
+    pub vertical_tabs_right: bool,
     /// How wide that column is while it is out (issue 1790): its edge is dragged, and the width is kept here (200 px by
     /// default). A collapsed column is `VTAB_COLLAPSED_W` wide whatever this says.
     pub vertical_tabs_width: f32,
-    /// The column at the left is collapsed to a narrow strip of icons, as a browser's vertical tabs (issue 1790). Off by default.
+    /// The tab column is collapsed to a narrow strip of icons, as a browser's vertical tabs (issue 1790). Off by default.
     pub vertical_tabs_collapsed: bool,
     /// The List layout fills each column from top to bottom and scrolls sideways, as Explorer's List does (issue 170).
     pub list_columns_first: bool,
@@ -3548,6 +3550,7 @@ impl Default for Settings {
             tabs_fit_names: false,
             inactive_tab_style: InactiveTabStyle::Off,
             vertical_tabs: false,
+            vertical_tabs_right: false,
             vertical_tabs_width: 200.0,
             vertical_tabs_collapsed: false,
             list_columns_first: false,

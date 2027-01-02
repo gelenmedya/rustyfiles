@@ -2080,14 +2080,16 @@ dock_own_notifications = 3
     #[test]
     fn vertical_tabs_default_off_and_round_trip() {
         assert!(!Settings::default().vertical_tabs);
+        assert!(!Settings::parse_lenient("vertical_tabs = true").unwrap().vertical_tabs_right);
         assert_eq!(Settings::default().vertical_tabs_width, 200.0);
         assert!(!Settings::default().vertical_tabs_collapsed);
         assert!(!Settings::parse_lenient("theme = \"dark\"\n").unwrap().vertical_tabs);
 
-        let custom = Settings { vertical_tabs: true, vertical_tabs_width: 240.0, vertical_tabs_collapsed: true, ..Default::default() };
+        let custom = Settings { vertical_tabs: true, vertical_tabs_right: true, vertical_tabs_width: 240.0, vertical_tabs_collapsed: true, ..Default::default() };
         let text = toml::to_string_pretty(&custom).unwrap();
         let parsed = Settings::parse_lenient(&text).unwrap();
         assert!(parsed.vertical_tabs);
+        assert!(parsed.vertical_tabs_right);
         assert_eq!(parsed.vertical_tabs_width, 240.0);
         assert!(parsed.vertical_tabs_collapsed);
     }
