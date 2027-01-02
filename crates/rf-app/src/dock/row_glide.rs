@@ -2,7 +2,8 @@
 //! fades in at its place, one that is gone fades out where it stood, one that changes places glides there, and the list's height
 //! follows, which is what moves the rows under it. Everything runs on the spring the panel's details open with, shorter.
 //!
-//! Pure: the time is the caller's, in ms, and places are counted in rows. At rest it holds nothing but the rows.
+//! Pure: the time is the caller's, in ms, and places are counted in rows of one line (a row with a second line is more than one:
+//! [`RowGlide::set_sized`]). At rest it holds nothing but the rows.
 
 use super::cc_model::UNFOLD_BOUNCE;
 use rf_win::dock::spring::Spring;
@@ -17,6 +18,11 @@ const EPS: f32 = 0.002;
 pub fn row_height(h: f32, scale: f32) -> f32 {
     let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
     (h * scale - 0.5).ceil() / scale
+}
+
+/// How much of its second line a row `h` rows tall has room for (0 to 1), where one with both lines is `two` rows tall.
+pub fn second_line(h: f32, two: f32) -> f32 {
+    if two > 1.0 { ((h - 1.0) / (two - 1.0)).clamp(0.0, 1.0) } else { 1.0 }
 }
 
 /// One number on its way: turned round in mid flight it goes on from where it is, as fast as it is.
@@ -60,15 +66,17 @@ impl Track {
 struct Item<R> {
     row: R,
     y: Track,
+    h: Track,
     seen: Track,
     gone: bool,
 }
 
-/// A row as it is drawn now: its top edge (in rows, from the list's top) and how much of it is seen (0 to 1).
+/// A row as it is drawn now: its top edge and its height (in rows, from the list's top) and how much of it is seen (0 to 1).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Drawn<'a, R> {
     pub row: &'a R,
     pub y: f32,
+    pub h: f32,
     pub opacity: f32,
     /// Its place in the list; `None` for a row that is gone and only fading: it is no choice any more.
     pub index: Option<usize>,
@@ -94,24 +102,38 @@ impl<R> RowGlide<R> {
     /// The rows to show from now on, in their order; `key` says which are the same as before. The same rows again start nothing
     /// (their words may have changed). Without `animate`, and the first time, they are there at once.
     pub fn set<K: PartialEq>(&mut self, rows: Vec<R>, key: impl Fn(&R) -> K, now_ms: u64, animate: bool) {
-        let end = rows.len() as f32;
+        self.set_sized(rows.into_iter().map(|row| (row, 1.0)).collect(), key, now_ms, animate);
+    }
+
+    /// [`Self::set`] for rows that are not all as tall: each with its height. A row that grows moves the ones under it.
+    pub fn set_sized<K: PartialEq>(&mut self, rows: Vec<(R, f32)>, key: impl Fn(&R) -> K, now_ms: u64, animate: bool) {
+        let mut end = 0.0;
+        let rows: Vec<(R, f32, f32)> = rows
+            .into_iter()
+            .map(|(row, h)| {
+                let y = end;
+                end += h;
+                (row, y, h)
+            })
+            .collect();
         let Some(height) = self.height.as_mut().filter(|_| animate) else {
             self.height = Some(Track::at(end));
-            self.items = rows.into_iter().enumerate().map(|(i, row)| Item { row, y: Track::at(i as f32), seen: Track::at(1.0), gone: false }).collect();
+            self.items = rows.into_iter().map(|(row, y, h)| Item { row, y: Track::at(y), h: Track::at(h), seen: Track::at(1.0), gone: false }).collect();
             return;
         };
         height.go(end, now_ms);
         let mut old = std::mem::take(&mut self.items);
         old.retain(|it| !(it.gone && it.seen.settled(now_ms)));
-        for (i, row) in rows.into_iter().enumerate() {
+        for (row, y, h) in rows {
             let k = key(&row);
             // (one that was fading out and is back comes back from where it is)
             let mut item = match old.iter().position(|it| key(&it.row) == k) {
                 Some(at) => Item { row, ..old.remove(at) },
-                None => Item { row, y: Track::at(i as f32), seen: Track::at(0.0), gone: false },
+                None => Item { row, y: Track::at(y), h: Track::at(h), seen: Track::at(0.0), gone: false },
             };
             item.gone = false;
-            item.y.go(i as f32, now_ms);
+            item.y.go(y, now_ms);
+            item.h.go(h, now_ms);
             item.seen.go(1.0, now_ms);
             self.items.push(item);
         }
@@ -124,7 +146,7 @@ impl<R> RowGlide<R> {
 
     /// Nothing moves: the rows can be laid out one under the other, and no frame is needed.
     pub fn settled(&self, now_ms: u64) -> bool {
-        self.height.is_none_or(|h| h.settled(now_ms)) && self.items.iter().all(|it| it.y.settled(now_ms) && it.seen.settled(now_ms))
+        self.height.is_none_or(|h| h.settled(now_ms)) && self.items.iter().all(|it| it.y.settled(now_ms) && it.h.settled(now_ms) && it.seen.settled(now_ms))
     }
 
     /// The list's height, in rows.
@@ -138,7 +160,7 @@ impl<R> RowGlide<R> {
         let there = self.items.iter().take_while(|it| !it.gone).count();
         let gone = self.items[there..].iter().filter(|it| !it.seen.settled(now_ms)).map(|it| (it, None));
         gone.chain(self.items[..there].iter().enumerate().map(|(i, it)| (it, Some(i))))
-            .map(|(it, index)| Drawn { row: &it.row, y: it.y.state(now_ms).0, opacity: it.seen.state(now_ms).0.clamp(0.0, 1.0), index })
+            .map(|(it, index)| Drawn { row: &it.row, y: it.y.state(now_ms).0, h: it.h.state(now_ms).0.max(0.0), opacity: it.seen.state(now_ms).0.clamp(0.0, 1.0), index })
             .collect()
     }
 }
@@ -244,6 +266,50 @@ mod tests {
         assert!((g.height(71) - h).abs() < 0.05);
         assert!(g.settled(2_000));
         assert_eq!((g.height(2_000), g.drawn(2_000).len()), (3.0, 3));
+    }
+
+    #[test]
+    fn a_row_that_gets_a_second_line_moves_the_ones_under_it() {
+        let tall = 1.4;
+        let mut g = RowGlide::new();
+        g.set_sized(vec![("a", 1.0), ("b", 1.0), ("c", 1.0)], |r| *r, 0, true);
+        g.set_sized(vec![("a", 1.0), ("b", tall), ("c", 1.0)], |r| *r, 100, true);
+        assert!(!g.settled(100));
+        for t in [100, 130, 180, 250, 2_000] {
+            let rows = g.drawn(t);
+            // each row ends where the next one begins, and the last one where the list ends
+            for (row, next) in rows.iter().zip(rows[1..].iter().map(|d| d.y).chain([g.height(t)])) {
+                assert!((row.y + row.h - next).abs() < 0.01, "at {t}: {} ends at {}, not at {next}", row.row, row.y + row.h);
+            }
+        }
+        assert!(g.settled(2_000));
+        assert_eq!(g.drawn(2_000).iter().map(|d| (d.y, d.h)).collect::<Vec<_>>(), [(0.0, 1.0), (1.0, tall), (1.0 + tall, 1.0)]);
+        // the same rows again start nothing
+        g.set_sized(vec![("a", 1.0), ("b", tall), ("c", 1.0)], |r| *r, 3_000, true);
+        assert!(g.settled(3_000));
+    }
+
+    /// At both ends the row looks as it does at rest, on the way its second line comes and goes with the height, and the swing past
+    /// the end adds nothing.
+    #[test]
+    fn the_second_line_comes_and_goes_with_the_height() {
+        for two in [52.0 / 37.0, 1.4, 63.0 / 45.0] {
+            let share = |g: &RowGlide<&str>, t| second_line(g.drawn(t)[0].h, two);
+            let mut g = RowGlide::new();
+            g.set_sized(vec![("a", 1.0)], |r| *r, 0, true);
+            assert_eq!(share(&g, 0), 0.0);
+            for (from, tall, end) in [(0, two, 1.0), (2_000, 1.0, 0.0)] {
+                g.set_sized(vec![("a", tall)], |r| *r, from, true);
+                let mut last = 1.0 - end;
+                assert!((share(&g, from) - last).abs() < 1e-4, "nothing jumps");
+                for t in (from..from + 170).step_by(8) {
+                    let now = share(&g, t);
+                    assert!((now - last) * (2.0 * end - 1.0) >= -1e-4 && (now - last).abs() < 0.2, "at {t}: {last} to {now}");
+                    last = now;
+                }
+                assert_eq!(share(&g, from + 1_900), end);
+            }
+        }
     }
 
     #[test]

@@ -91,7 +91,7 @@ use super::cc_model::{self, Area, Detail, Part, Quick, QuickState, Section, Show
 use super::icons::{self, IconCache};
 use super::look::{Env, Palette};
 use super::list_turn::ListTurn;
-use super::row_glide::{RowGlide, row_height};
+use super::row_glide::{RowGlide, row_height, second_line};
 use super::sysstate::{self, SysState};
 use crate::glass_watch::{self, PopupGlass};
 use crate::t;
@@ -212,21 +212,99 @@ impl Render for Ghost {
     }
 }
 
-/// A row of the Wi-Fi list: a network, or the line that says they are being looked for.
+/// A row of the Wi-Fi list: a network, or the line that says they are being looked for; under the network whose password is asked
+/// for, the field and "Connect automatically". All of them are `cc_model::DETAIL_ROW_H` tall.
 #[derive(Clone)]
 enum WifiRow {
     Searching,
-    Network { ssid: String, icon: L, note: Option<&'static str>, mark: Option<L> },
+    /// `at`: its place among the networks alone, which the rows of the field do not change.
+    Network { at: usize, ssid: String, icon: L, note: Option<&'static str>, mark: Option<L> },
+    Password,
+    Auto,
 }
 
 impl WifiRow {
-    fn ssid(&self) -> Option<String> {
+    /// Which row it is. (The field is the same one under whatever network it stands: asked for another one's password, it goes there.)
+    fn key(&self) -> (u8, Option<String>) {
         match self {
-            WifiRow::Searching => None,
-            WifiRow::Network { ssid, .. } => Some(ssid.clone()),
+            WifiRow::Searching => (0, None),
+            WifiRow::Network { ssid, .. } => (1, Some(ssid.clone())),
+            WifiRow::Password => (2, None),
+            WifiRow::Auto => (3, None),
         }
     }
 }
+
+/// The networks with the field's two rows under `asking`, the one whose password is asked for.
+fn with_password_rows(networks: Vec<WifiRow>, asking: Option<&str>) -> Vec<WifiRow> {
+    let under = asking.and_then(|a| networks.iter().position(|r| matches!(r, WifiRow::Network { ssid, .. } if ssid == a)));
+    let mut rows = networks;
+    if let Some(i) = under {
+        rows.splice(i + 1..i + 1, [WifiRow::Password, WifiRow::Auto]);
+    }
+    rows
+}
+
+/// A row of the Bluetooth list: a paired device, or the line that says there is none.
+#[derive(Clone)]
+enum BtRow {
+    None,
+    /// The device, and what it says under its name. (One that says nothing any more keeps its last words: they fade while the row
+    /// gets lower.)
+    Device(bluetooth::Device, Option<&'static str>),
+}
+
+impl BtRow {
+    fn key(&self) -> Option<(Option<String>, String)> {
+        match self {
+            BtRow::None => None,
+            // (what a device calls itself can change, its address does not)
+            BtRow::Device(d, _) => Some(d.address.clone().map_or_else(|| (None, d.name.clone()), |a| (Some(a), String::new()))),
+        }
+    }
+}
+
+/// A row of the lists above the sound card: a device to choose, or one of the mixer's (`slot`: its slider, `cc_model::mixer_slot`).
+#[derive(Clone)]
+enum SoundRow {
+    Device(audio::Device),
+    Quiet,
+    Head(MixerDevice),
+    Master { slot: usize, dev: MixerDevice },
+    App { slot: usize, dev: MixerDevice, app: MixerApp },
+}
+
+impl SoundRow {
+    fn key(&self) -> (u8, String, String) {
+        match self {
+            SoundRow::Device(d) => (0, d.id.clone(), String::new()),
+            SoundRow::Quiet => (1, String::new(), String::new()),
+            SoundRow::Head(d) => (2, d.id.clone(), String::new()),
+            SoundRow::Master { dev, .. } => (3, dev.id.clone(), String::new()),
+            SoundRow::App { dev, app, .. } => (4, dev.id.clone(), app.name.clone()),
+        }
+    }
+}
+
+/// The mixer's rows, from the top: each device's name, its own slider, and the programs that play on it.
+fn mixer_list(mixer: &[MixerDevice]) -> Vec<SoundRow> {
+    if mixer.is_empty() {
+        return vec![SoundRow::Quiet];
+    }
+    let mut slots = 0..;
+    let mut rows = Vec::new();
+    for d in mixer {
+        // (the row draws its device's name and level: the programs have rows of their own)
+        let dev = MixerDevice { apps: Vec::new(), ..d.clone() };
+        rows.push(SoundRow::Head(dev.clone()));
+        rows.extend(slots.next().map(|slot| SoundRow::Master { slot, dev: dev.clone() }));
+        rows.extend(d.apps.iter().zip(slots.by_ref()).map(|(app, slot)| SoundRow::App { slot, dev: dev.clone(), app: app.clone() }));
+    }
+    rows
+}
+
+/// A slider of the mixer that is gone and only fading has no slot any more: it is drawn under a number no slider has.
+const GONE_SLOT: usize = 100_000;
 
 pub struct CcView {
     hwnd: isize,
@@ -302,8 +380,14 @@ pub struct CcView {
     list_shown: ListTurn<Detail>,
     /// The rows of the Wi-Fi list, moving while networks come and go.
     wifi_rows: RowGlide<WifiRow>,
-    /// How tall one of them is on this screen (`row_height`), for their places while they move.
-    wifi_row_h: f32,
+    /// The Bluetooth list's, and those of the list above the sound card (which one they are of): the same.
+    bt_rows: RowGlide<BtRow>,
+    sound_rows: RowGlide<SoundRow>,
+    sound_rows_of: Option<Detail>,
+    /// How tall a row is on this screen (`row_height`), for their places while they move.
+    row_h: f32,
+    /// The same for a row with a second line.
+    row_two: f32,
     wifi_input: Option<Entity<InputState>>,
     wifi_bad: bool,
     /// The "Connect automatically" row under the field: ticked each time a password is asked for.
@@ -416,7 +500,11 @@ impl CcView {
             wifi_asking: None,
             list_shown: ListTurn::new(),
             wifi_rows: RowGlide::new(),
-            wifi_row_h: cc_model::DETAIL_ROW_H,
+            bt_rows: RowGlide::new(),
+            sound_rows: RowGlide::new(),
+            sound_rows_of: None,
+            row_h: cc_model::DETAIL_ROW_H,
+            row_two: cc_model::DETAIL_TWO_LINE_ROW_H,
             wifi_input: None,
             wifi_bad: false,
             wifi_auto: true,
@@ -2027,13 +2115,12 @@ impl CcView {
 
     /// The input devices: as the outputs (`detail_outputs`), for the microphone.
     fn detail_inputs(&self, look: &Look, cx: &mut Context<Self>) -> (AnyElement, Vec<AnyElement>) {
-        let devices = self.mic.as_ref().map(|a| a.devices.clone()).unwrap_or_default();
-        let mut rows = Vec::new();
-        for (i, d) in devices.iter().enumerate() {
+        let mut rows = self.glided(&self.sound_rows, |row, i, _| {
+            let SoundRow::Device(d) = row else { return div().into_any_element() };
             let id = d.id.clone();
-            let click: Option<RowClick> = (!d.default).then(|| Rc::new(move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| this.choose_input(&id, window, cx)) as RowClick);
-            rows.push(self.detail_row(("cc-input", i), d.default.then_some(L::Check), d.name.clone(), None, None, look, click, cx));
-        }
+            let click: Option<RowClick> = (!d.default && i.is_some()).then(|| Rc::new(move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| this.choose_input(&id, window, cx)) as RowClick);
+            self.detail_row(i.map_or(("cc-input-gone", 0), |i| ("cc-input", i)), d.default.then_some(L::Check), d.name.clone(), None, None, look, click, cx)
+        });
         rows.push(self.detail_link("cc-mic-settings", t!("Ses ayarları"), "ms-settings:sound", look, cx));
         (self.detail_head(t!("Giriş aygıtları").to_string(), None, look, cx), rows)
     }
@@ -2148,13 +2235,12 @@ impl CcView {
     /// The output devices: the one Windows plays to now with a check mark (a line to read), every other as a choice (a click makes
     /// it the default output), then Windows' own sound page.
     fn detail_outputs(&self, look: &Look, cx: &mut Context<Self>) -> (AnyElement, Vec<AnyElement>) {
-        let devices = sysstate::audio(cx).map(|a| a.devices).unwrap_or_default();
-        let mut rows = Vec::new();
-        for (i, d) in devices.iter().enumerate() {
+        let mut rows = self.glided(&self.sound_rows, |row, i, _| {
+            let SoundRow::Device(d) = row else { return div().into_any_element() };
             let id = d.id.clone();
-            let click: Option<RowClick> = (!d.default).then(|| Rc::new(move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| this.choose_output(&id, window, cx)) as RowClick);
-            rows.push(self.detail_row(("cc-device", i), d.default.then_some(L::Check), d.name.clone(), None, None, look, click, cx));
-        }
+            let click: Option<RowClick> = (!d.default && i.is_some()).then(|| Rc::new(move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| this.choose_output(&id, window, cx)) as RowClick);
+            self.detail_row(i.map_or(("cc-device-gone", 0), |i| ("cc-device", i)), d.default.then_some(L::Check), d.name.clone(), None, None, look, click, cx)
+        });
         rows.push(self.detail_link("cc-sound-settings", t!("Ses ayarları"), "ms-settings:sound", look, cx));
         (self.detail_head(t!("Çıkış aygıtları").to_string(), None, look, cx), rows)
     }
@@ -2169,44 +2255,42 @@ impl CcView {
         look: &Look,
         cx: &mut Context<Self>,
     ) -> (AnyElement, Vec<AnyElement>) {
-        let mut rows = Vec::new();
         let slider_width = mixer_slider_width(panel_width);
-        if self.mixer.is_empty() {
-            rows.push(self.detail_line(t!("Şu an ses çalan uygulama yok"), look));
-        }
-        let secondary = look.pal.text_secondary().hsla();
-        let mut slot = 0;
-        for (i, dev) in self.mixer.iter().enumerate() {
+        let mut rows = self.glided(&self.sound_rows, |row, i, _| self.sound_mixer_row(row, i.is_none(), slider_width, look, cx));
+        rows.push(self.detail_link("cc-mixer-settings", t!("Ses ayarları"), "ms-settings:apps-volume", look, cx));
+        (self.detail_head(t!("Uygulama sesleri").to_string(), None, look, cx), rows)
+    }
+
+    /// One row of the mixer; one that is `gone` is only fading, and its slider is nobody's.
+    fn sound_mixer_row(&self, row: &SoundRow, gone: bool, slider_width: f32, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let past = if gone { GONE_SLOT } else { 0 };
+        match row {
             // the section's head: the device's name, and which one Windows plays to
-            rows.push(
-                h_flex()
-                    .h(px(cc_model::DETAIL_ROW_H))
-                    .flex_shrink_0()
-                    .px(px(MIXER_ROW_PAD))
-                    .gap(px(MIXER_ROW_GAP))
-                    .items_center()
-                    .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).child(dev.name.clone()))
-                    .children(dev.default.then(|| div().flex_shrink_0().text_xs().text_color(secondary).child(t!("Varsayılan"))))
-                    .into_any_element(),
-            );
+            SoundRow::Head(dev) => h_flex()
+                .h(px(cc_model::DETAIL_ROW_H))
+                .flex_shrink_0()
+                .px(px(MIXER_ROW_PAD))
+                .gap(px(MIXER_ROW_GAP))
+                .items_center()
+                .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).child(dev.name.clone()))
+                .children(dev.default.then(|| div().flex_shrink_0().text_xs().text_color(look.pal.text_secondary().hsla()).child(t!("Varsayılan"))))
+                .into_any_element(),
             // its own level, by a speaker that shows it
-            let (frac, muted) = (self.mixer_level(dev, None, cx), self.mixer_muted(dev, None, cx));
-            let glyph = audio::glyph(&audio::AudioSnapshot { available: true, volume: frac, muted, ..Default::default() });
-            let speaker = Icon::new(cc_model::volume_icon(glyph)).size(px(MIXER_ICON * 0.85)).text_color(look.pal.text().hsla());
-            let tip: SharedString = dev.name.clone().into();
-            rows.push(self.mixer_row(slot, ("cc-mixer-device", i), speaker.into_any_element(), tip, frac, muted, slider_width, look, cx));
-            slot += 1;
+            SoundRow::Master { slot, dev } => {
+                let (frac, muted) = (self.mixer_level(dev, None, cx), self.mixer_muted(dev, None, cx));
+                let glyph = audio::glyph(&audio::AudioSnapshot { available: true, volume: frac, muted, ..Default::default() });
+                let speaker = Icon::new(cc_model::volume_icon(glyph)).size(px(MIXER_ICON * 0.85)).text_color(look.pal.text().hsla());
+                self.mixer_row(slot + past, ("cc-mixer-device", slot + past), speaker.into_any_element(), dev.name.clone().into(), frac, muted, slider_width, look, cx)
+            }
             // then every program that plays on it
-            for app in &dev.apps {
+            SoundRow::App { slot, dev, app } => {
                 let (frac, muted) = (self.mixer_level(dev, Some(app), cx), self.mixer_muted(dev, Some(app), cx));
                 let tip: SharedString = if app.system { t!("Sistem sesleri").into() } else { app.name.clone().into() };
                 let picture = self.mixer_picture(app, look, cx);
-                rows.push(self.mixer_row(slot, ("cc-mixer-app", slot), picture, tip, frac, muted, slider_width, look, cx));
-                slot += 1;
+                self.mixer_row(slot + past, ("cc-mixer-app", slot + past), picture, tip, frac, muted, slider_width, look, cx)
             }
+            SoundRow::Quiet | SoundRow::Device(_) => self.detail_line(t!("Şu an ses çalan uygulama yok"), look),
         }
-        rows.push(self.detail_link("cc-mixer-settings", t!("Ses ayarları"), "ms-settings:apps-volume", look, cx));
-        (self.detail_head(t!("Uygulama sesleri").to_string(), None, look, cx), rows)
     }
 
     /// One slider's row of the mixer: its picture (named by its tooltip), the slider, the level in per cent (a crossed speaker while
@@ -2294,7 +2378,7 @@ impl CcView {
         }
         let sign_in = wants_sign_in(cx);
         let connected_icon = cc_model::wifi_icon(&w, cx.try_global::<SysState>().and_then(|s| s.network.as_ref()));
-        let row = |n: &wifi::Network| {
+        let row = |(at, n): (usize, &wifi::Network)| {
             let joining = self.joining.as_ref().is_some_and(|(s, at)| *s == n.ssid && at.elapsed() < JOIN_WAIT);
             let portal = n.connected && sign_in;
             let note = if portal {
@@ -2311,30 +2395,86 @@ impl CcView {
             // (the mark at the right: a way out to the browser for a network that wants a sign-in, else the lock of one with a password)
             let mark = if portal { Some(L::ExternalLink) } else { n.needs_password().then_some(L::Lock) };
             let icon = if n.connected { connected_icon } else { cc_model::signal_icon(n.bars) };
-            WifiRow::Network { ssid: n.ssid.clone(), icon, note, mark }
+            WifiRow::Network { at, ssid: n.ssid.clone(), icon, note, mark }
         };
-        Some(w.networks.iter().map(row).collect())
+        Some(with_password_rows(w.networks.iter().enumerate().map(row).collect(), self.wifi_asking.as_deref()))
     }
 
-    /// Gives the list's motion the rows of this frame. While a password is asked for the field stands between the rows: they
-    /// change at once then, as they do without animations.
-    fn sync_wifi_rows(&mut self, now: u64, cx: &App) {
-        let seen = self.detail_now() == Some(Detail::Wifi) || self.list_shown.seen(now).is_some_and(|(d, _)| d == Detail::Wifi);
-        let rows = if seen { self.wifi_rows_now(cx) } else { None };
-        match rows {
-            Some(rows) => self.wifi_rows.set(rows, WifiRow::ssid, now, crate::settings::animations() && self.wifi_asking.is_none()),
+    /// Gives the lists' motions the rows of this frame; a list that is not seen starts from nothing the next time.
+    fn sync_rows(&mut self, now: u64, cx: &App) {
+        let animate = crate::settings::animations();
+        let detail = self.detail_now();
+        let seen = |d| detail == Some(d) || self.list_shown.seen(now).is_some_and(|(s, _)| s == d);
+        let (wifi, bt) = (seen(Detail::Wifi), seen(Detail::Bluetooth));
+        match if wifi { self.wifi_rows_now(cx) } else { None } {
+            Some(rows) => self.wifi_rows.set(rows, WifiRow::key, now, animate),
             None => self.wifi_rows.clear(),
         }
+        match self.bt_now().filter(|b| bt && b.power == RadioPower::On) {
+            Some(b) if b.devices.is_empty() => self.bt_rows.set(vec![BtRow::None], BtRow::key, now, animate),
+            Some(b) => {
+                // (a device that says something under its name is a taller row)
+                let before: Vec<BtRow> = self.bt_rows.drawn(now).into_iter().map(|d| d.row.clone()).collect();
+                let row = |d: bluetooth::Device| {
+                    let says = self.bt_says(&d);
+                    let height = if says.is_some() { self.row_two / self.row_h } else { 1.0 };
+                    let mut row = BtRow::Device(d, says);
+                    let said = before.iter().find(|b| b.key() == row.key());
+                    if let (BtRow::Device(_, says @ None), Some(BtRow::Device(_, said))) = (&mut row, said) {
+                        *says = *said;
+                    }
+                    (row, height)
+                };
+                let rows = b.devices.into_iter().map(row).collect();
+                self.bt_rows.set_sized(rows, BtRow::key, now, animate);
+            }
+            None => self.bt_rows.clear(),
+        }
+        let sound = match detail {
+            Some(Detail::Outputs) => Some(sysstate::audio(cx).map(|a| a.devices).unwrap_or_default().into_iter().map(SoundRow::Device).collect()),
+            Some(Detail::Inputs) => Some(self.mic.as_ref().map(|a| a.devices.clone()).unwrap_or_default().into_iter().map(SoundRow::Device).collect()),
+            Some(Detail::Mixer) => Some(mixer_list(&self.mixer)),
+            _ => None,
+        };
+        // (another list above the sound card: its rows do not come from those of the one before)
+        if sound.is_none() || self.sound_rows_of != detail {
+            self.sound_rows.clear();
+        }
+        self.sound_rows_of = detail.filter(|_| sound.is_some());
+        if let Some(rows) = sound {
+            self.sound_rows.set(rows, SoundRow::key, now, animate);
+        }
+    }
+
+    /// The rows of a list as they stand now. `draw` makes one: its place in the list, `None` for one that is gone and only fading, and
+    /// its height, in rows of one line.
+    fn glided<R>(&self, list: &RowGlide<R>, mut draw: impl FnMut(&R, Option<usize>, f32) -> AnyElement) -> Vec<AnyElement> {
+        let now = self.now_ms();
+        if list.settled(now) {
+            return list.drawn(now).into_iter().map(|d| draw(d.row, d.index, d.h)).collect();
+        }
+        // (every row at its own place, cut off where the list ends now: the rows under it stand there and never lie over one; a row
+        // that gets its second line, or loses it, is cut off where it ends now too)
+        let mut card = div().relative().w_full().h(px(list.height(now) * self.row_h)).flex_shrink_0().overflow_hidden();
+        for d in list.drawn(now) {
+            // (a row that is gone takes no click any more: the password's field must not get the keyboard back)
+            let gone = d.index.is_none().then(|| div().absolute().inset_0().occlude());
+            card = card.child(div().absolute().left_0().right_0().top(px(d.y * self.row_h)).h(px(d.h * self.row_h)).overflow_hidden().opacity(d.opacity).child(draw(d.row, d.index, d.h)).children(gone));
+        }
+        vec![card.into_any_element()]
     }
 
     /// One row of the Wi-Fi list, at place `i`; without a place it is gone and only fading, and a click does nothing.
     fn wifi_row(&self, row: &WifiRow, i: Option<usize>, look: &Look, cx: &mut Context<Self>) -> AnyElement {
-        let WifiRow::Network { ssid, icon, note, mark } = row else {
-            return self.detail_line(t!("Ağlar aranıyor…"), look);
+        let (at, ssid, icon, note, mark) = match row {
+            WifiRow::Searching => return self.detail_line(t!("Ağlar aranıyor…"), look),
+            WifiRow::Password => return self.wifi_password_row(look, cx).unwrap_or_else(|| div().into_any_element()),
+            WifiRow::Auto => return self.wifi_auto_row(look, cx),
+            WifiRow::Network { at, ssid, icon, note, mark } => (*at, ssid, icon, note, mark),
         };
         let name = ssid.clone();
         let click = i.map(|_| Rc::new(move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| this.choose_network(&name, window, cx)) as RowClick);
-        let id = i.map_or(("cc-wifi-gone", 0), |i| ("cc-wifi-net", i));
+        let id = i.map_or(("cc-wifi-gone", at), |_| ("cc-wifi-net", at));
         self.detail_row(id, Some(*icon), ssid.clone(), note.map(str::to_string), *mark, look, click, cx)
     }
 
@@ -2355,27 +2495,7 @@ impl CcView {
                 }
                 rows.push(self.detail_link("cc-wifi-location", t!("Konum ayarları"), "ms-settings:privacy-location", look, cx));
             }
-            RadioPower::On => {
-                let now = self.now_ms();
-                if self.wifi_rows.settled(now) {
-                    for d in self.wifi_rows.drawn(now) {
-                        rows.push(self.wifi_row(d.row, d.index, look, cx));
-                        // the network whose password is asked for: the field, right under its row
-                        if self.wifi_asking.is_some() && self.wifi_asking == d.row.ssid() {
-                            rows.extend(self.wifi_password_row(look, cx));
-                            rows.push(self.wifi_auto_row(look, cx));
-                        }
-                    }
-                } else {
-                    // (every row at its own place, cut off where the list ends now: the rows under it stand there and never lie over one)
-                    let mut list = div().relative().w_full().h(px(self.wifi_rows.height(now) * self.wifi_row_h)).flex_shrink_0().overflow_hidden();
-                    for d in self.wifi_rows.drawn(now) {
-                        let row = self.wifi_row(d.row, d.index, look, cx);
-                        list = list.child(div().absolute().left_0().right_0().top(px(d.y * self.wifi_row_h)).opacity(d.opacity).child(row));
-                    }
-                    rows.push(list.into_any_element());
-                }
-            }
+            RadioPower::On => rows.extend(self.glided(&self.wifi_rows, |row, i, _| self.wifi_row(row, i, look, cx))),
         }
         // a scan by hand: the list is scanned when it opens and Windows scans now and then, but a network just switched on (a phone's
         // hotspot) showed only after closing and opening the list again (Discord, 2026-12-14)
@@ -2443,6 +2563,54 @@ impl CcView {
         )
     }
 
+    /// What a device says under its name: what was asked of its sound a moment ago, while Bluetooth has not yet said so, else what
+    /// it is connected for.
+    fn bt_says(&self, d: &bluetooth::Device) -> Option<&'static str> {
+        match self.bt_busy_on(d) {
+            Some(true) => Some(t!("Bağlanıyor…")),
+            Some(false) => Some(t!("Bağlantı kesiliyor…")),
+            None => d.connected.then(|| crate::i18n::t(cc_model::bt_connected_key(d.voice, d.music))),
+        }
+    }
+
+    /// One row of the Bluetooth list, at place `i` and `h` rows of one line tall; without a place it is gone and only fading, and a
+    /// click does nothing.
+    fn bt_row(&self, row: &BtRow, i: Option<usize>, h: f32, look: &Look, words: Words, cx: &mut Context<Self>) -> AnyElement {
+        let BtRow::Device(d, says) = row else { return self.detail_line(t!("Eşleşmiş cihaz yok"), look) };
+        let id = i.map_or(("cc-bt-gone", 0), |i| ("cc-bt-device", i));
+        let icon = if d.audio {
+            L::Headphones
+        } else if d.connected {
+            L::BluetoothConnected
+        } else {
+            L::Bluetooth
+        };
+        // what it says goes under its name; the battery stands alone at the right, for a connected device only (Windows keeps
+        // the last level of one that is gone, on a node that stays)
+        let battery = d.battery.filter(|_| d.connected).map(|level| (words.pct)(level));
+        let click: Option<RowClick> = d.address.clone().filter(|_| d.audio && i.is_some()).map(|address| {
+            let connected = d.connected;
+            Rc::new(move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| this.choose_bt(&address, connected, cx)) as RowClick
+        });
+        // (while the row grows or gets lower the second line takes as much room as there is of it: the name goes up and down with the
+        // height, and the words are seen only where the row is tall enough to show them whole)
+        let open = second_line(h, self.row_two / self.row_h);
+        match says.filter(|_| open > 0.0) {
+            Some(says) => {
+                let words = div().absolute().top(px(1.)).left_0().right_0().text_xs().line_height(px(16.)).text_color(look.pal.text_secondary().hsla()).truncate().child(says);
+                let body = v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .justify_center()
+                    .child(div().line_height(px(18.)).truncate().child(d.name.clone()))
+                    .child(div().relative().h(px(17. * open)).flex_shrink_0().opacity((2.0 * open - 1.0).max(0.0)).child(words));
+                let height = cc_model::DETAIL_ROW_H + (cc_model::DETAIL_TWO_LINE_ROW_H - cc_model::DETAIL_ROW_H) * open;
+                self.detail_row_sized(id, height, Some(icon), body, format!("{} {}", d.name, says), None, battery, None, look, click, cx)
+            }
+            None => self.detail_row(id, Some(icon), d.name.clone(), battery, None, look, click, cx),
+        }
+    }
+
     /// Bluetooth: its switch, the paired devices (which are connected, the battery of the ones that report one; a headset or a
     /// speaker is a choice: a click connects its sound or lets it go), Windows' Bluetooth page.
     fn detail_bluetooth(&self, look: &Look, words: Words, cx: &mut Context<Self>) -> (AnyElement, Vec<AnyElement>) {
@@ -2451,46 +2619,7 @@ impl CcView {
         match b.power {
             RadioPower::Disabled => rows.push(self.detail_line(t!("Kullanılamıyor"), look)),
             RadioPower::Off => rows.push(self.detail_line(t!("Bluetooth kapalı"), look)),
-            RadioPower::On if b.devices.is_empty() => rows.push(self.detail_line(t!("Eşleşmiş cihaz yok"), look)),
-            RadioPower::On => {
-                for (i, d) in b.devices.iter().enumerate() {
-                    let icon = if d.audio {
-                        L::Headphones
-                    } else if d.connected {
-                        L::BluetoothConnected
-                    } else {
-                        L::Bluetooth
-                    };
-                    // what was asked of its sound a moment ago, while Bluetooth has not yet said so
-                    let busy = self.bt_busy_on(d);
-                    let state = match busy {
-                        Some(true) => Some(t!("Bağlanıyor…")),
-                        Some(false) => Some(t!("Bağlantı kesiliyor…")),
-                        None => d.connected.then(|| crate::i18n::t(cc_model::bt_connected_key(d.voice, d.music))),
-                    };
-                    // what it says goes under its name; the battery stands alone at the right, for a connected device only (Windows keeps
-                    // the last level of one that is gone, on a node that stays)
-                    let battery = d.battery.filter(|_| d.connected).map(|level| (words.pct)(level));
-                    let click: Option<RowClick> = d.address.clone().filter(|_| d.audio).map(|address| {
-                        let connected = d.connected;
-                        Rc::new(move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| this.choose_bt(&address, connected, cx)) as RowClick
-                    });
-                    let row = match state {
-                        Some(state) => {
-                            let body = v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .justify_center()
-                                .gap(px(1.))
-                                .child(div().line_height(px(18.)).truncate().child(d.name.clone()))
-                                .child(div().text_xs().line_height(px(16.)).text_color(look.pal.text_secondary().hsla()).truncate().child(state));
-                            self.detail_row_sized(("cc-bt-device", i), cc_model::DETAIL_TWO_LINE_ROW_H, Some(icon), body, format!("{} {}", d.name, state), None, battery, None, look, click, cx)
-                        }
-                        None => self.detail_row(("cc-bt-device", i), Some(icon), d.name.clone(), battery, None, look, click, cx),
-                    };
-                    rows.push(row);
-                }
-            }
+            RadioPower::On => rows.extend(self.glided(&self.bt_rows, |row, i, h| self.bt_row(row, i, h, look, words, cx))),
         }
         rows.push(self.detail_link("cc-bt-settings", t!("Bluetooth ayarları"), "ms-settings:bluetooth", look, cx));
         (self.detail_head("Bluetooth".into(), Some((RadioKind::Bluetooth, b.power)), look, cx), rows)
@@ -2757,14 +2886,16 @@ impl Render for CcView {
         if grown.is_none() {
             self.refit(cx);
         }
-        self.wifi_row_h = row_height(cc_model::DETAIL_ROW_H, window.scale_factor());
+        self.row_h = row_height(cc_model::DETAIL_ROW_H, window.scale_factor());
+        self.row_two = row_height(cc_model::DETAIL_TWO_LINE_ROW_H, window.scale_factor());
         match self.detail_now() {
             Some(d) if !d.upwards() => self.list_shown.set(d, now, crate::settings::animations()),
             _ => self.list_shown.clear(),
         }
-        self.sync_wifi_rows(now, cx);
+        self.sync_rows(now, cx);
         if !frame.done || grown.is_some_and(|g| g.moving) || !self.unfold.settled(now)
-            || !self.sound_swap.settled(now) || !self.bright_swap.settled(now) || !self.wifi_rows.settled(now) || !self.list_shown.settled(now)
+            || !self.sound_swap.settled(now) || !self.bright_swap.settled(now) || !self.wifi_rows.settled(now)
+            || !self.bt_rows.settled(now) || !self.sound_rows.settled(now) || !self.list_shown.settled(now)
         {
             window.request_animation_frame();
         }
@@ -2860,7 +2991,64 @@ fn slider_label(fraction: f32, last: &mut Option<(i32, SharedString)>) -> Shared
 
 #[cfg(test)]
 mod tests {
-    use super::{MIXER_MIN_SLIDER_W, MIXER_SLIDER_W, cc_model, mixer_slider_width};
+    use super::{L, MIXER_MIN_SLIDER_W, MIXER_SLIDER_W, RowGlide, WifiRow, cc_model, mixer_list, mixer_slider_width, with_password_rows};
+    use super::{MixerApp, MixerDevice, SoundRow, bluetooth};
+
+    fn networks(names: &[&str]) -> Vec<WifiRow> {
+        names.iter().enumerate().map(|(at, n)| WifiRow::Network { at, ssid: n.to_string(), icon: L::Wifi, note: None, mark: None }).collect()
+    }
+
+    #[test]
+    fn the_password_field_opens_under_its_network_and_the_rows_below_make_room() {
+        let mut g = RowGlide::new();
+        g.set(with_password_rows(networks(&["a", "b", "c"]), None), WifiRow::key, 0, true);
+        g.set(with_password_rows(networks(&["a", "b", "c"]), Some("b")), WifiRow::key, 1_000, true);
+        let at = |g: &RowGlide<WifiRow>, key: (u8, Option<String>), now| g.drawn(now).iter().find(|d| d.row.key() == key).map(|d| (d.y, d.opacity, d.index));
+        let c = (1, Some("c".to_string()));
+        // nothing jumps at the moment of the press
+        assert_eq!((at(&g, c.clone(), 1_000), at(&g, (2, None), 1_000), g.height(1_000)), (Some((2.0, 1.0, Some(4))), Some((2.0, 0.0, Some(2))), 3.0));
+        assert_eq!((at(&g, c.clone(), 2_000), at(&g, (3, None), 2_000), g.height(2_000)), (Some((4.0, 1.0, Some(4))), Some((3.0, 1.0, Some(3))), 5.0));
+        // the password of another network: the one field goes there
+        g.set(with_password_rows(networks(&["a", "b", "c"]), Some("a")), WifiRow::key, 3_000, true);
+        assert_eq!((at(&g, (2, None), 3_000), at(&g, (2, None), 4_000)), (Some((2.0, 1.0, Some(1))), Some((1.0, 1.0, Some(1)))));
+        // pressed again: it fades where it stood
+        g.set(with_password_rows(networks(&["a", "b", "c"]), None), WifiRow::key, 5_000, true);
+        assert_eq!((at(&g, (2, None), 5_000), at(&g, (2, None), 6_000), at(&g, c, 6_000)), (Some((1.0, 1.0, None)), None, Some((2.0, 1.0, Some(2)))));
+        // its network went out of range
+        assert_eq!(with_password_rows(networks(&["a"]), Some("b")).len(), 1);
+    }
+
+    /// A slider belongs to the row it stands in: `cc_model::mixer_slot` counts them as the rows do.
+    #[test]
+    fn the_mixers_rows_and_its_sliders_are_counted_alike() {
+        let level = rf_win::appvolume::Level { volume: 0.5, muted: false };
+        let app = |n: &str| MixerApp { name: n.into(), exe: None, package: None, system: false, level };
+        let dev = |id: &str, apps: &[&str]| MixerDevice { id: id.into(), name: id.into(), default: false, level, apps: apps.iter().map(|n| app(n)).collect() };
+        let mixer = [dev("speaker", &["music", "game"]), dev("headset", &[]), dev("tv", &["film"])];
+        let rows = mixer_list(&mixer);
+        let apps: Vec<usize> = mixer.iter().map(|d| d.apps.len()).collect();
+        assert_eq!(rows.len() + 1, cc_model::mixer_rows(&apps));
+        let mut slots = 0;
+        for r in &rows {
+            let (slot, id, name) = match r {
+                SoundRow::Master { slot, dev } => (*slot, &dev.id, None),
+                SoundRow::App { slot, dev, app } => (*slot, &dev.id, Some(&app.name)),
+                _ => continue,
+            };
+            let (d, a) = cc_model::mixer_slot(&apps, slot).unwrap();
+            assert_eq!((slot, id, name), (slots, &mixer[d].id, a.map(|a| &mixer[d].apps[a].name)));
+            slots += 1;
+        }
+        assert_eq!((slots, cc_model::mixer_slot(&apps, slots)), (6, None));
+        assert_eq!(mixer_list(&[]).len() + 1, cc_model::mixer_rows(&[]));
+    }
+
+    #[test]
+    fn a_bluetooth_device_is_the_same_row_when_it_connects_or_takes_another_name() {
+        let d = |name: &str, address: Option<&str>, connected| super::BtRow::Device(bluetooth::Device { name: name.into(), address: address.map(Into::into), connected, ..Default::default() }, None).key();
+        assert_eq!(d("4", Some("a1"), false), d("Phone", Some("a1"), true));
+        assert_ne!(d("Mouse", None, false), d("Keyboard", None, false));
+    }
 
     #[test]
     fn slider_hint_tracks_the_rounded_level_in_both_directions() {
