@@ -1842,6 +1842,9 @@ pub fn copy_items(cx: &mut gpui::App, paths: Vec<PathBuf>) {
     if paths.is_empty() {
         return;
     }
+    // (Linux: what another program has copied until now is older than this copy. Seen here, it is not taken for new at the paste.)
+    #[cfg(target_os = "linux")]
+    crate::linux_clipboard::pull(cx);
     let (tx, rx) = std::sync::mpsc::channel();
     rf_win::sta::run(move |owner| {
         if let Err(e) = rf_win::clipboard::clear(owner) {
