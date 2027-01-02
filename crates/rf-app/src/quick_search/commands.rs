@@ -12,6 +12,7 @@ use rf_win::look::target::TargetKind;
 use serde::{Deserialize, Serialize};
 
 use super::{Item, Section, Target, fold};
+use crate::addons::InstalledCommand;
 use crate::folder_view::FolderView;
 use crate::settings::Settings;
 use crate::t;
@@ -30,6 +31,9 @@ pub enum Does {
     Terminal { folder: PathBuf, admin: bool },
     CopyPath(PathBuf),
     NewTab(PathBuf),
+    /// Starts the installed add-on `id` (`addons::AddonCommand`).
+    /// Its row shows `symbol`, one of our icons, or the `icon` of that program.
+    Addon { id: String, symbol: Option<String>, icon: Option<PathBuf>, args: Vec<String>, folder: Option<PathBuf> },
 }
 
 impl Does {
@@ -42,6 +46,7 @@ impl Does {
             Does::Terminal { .. } => L::SquareTerminal,
             Does::CopyPath(_) => L::ClipboardCopy,
             Does::NewTab(_) => L::Plus,
+            Does::Addon { symbol, .. } => symbol.as_deref().and_then(L::named).unwrap_or(L::Puzzle),
         }
     }
 }
@@ -152,7 +157,20 @@ pub(crate) fn list() -> [(&'static str, &'static str, &'static str); 9] {
 /// Whether `query` begins with a command, so that its rows depend on the folder.
 pub(super) fn names_one(query: &str) -> bool {
     let word = query.split_whitespace().next().unwrap_or_default();
-    word == "?" || list().iter().any(|(w, ..)| w.eq_ignore_ascii_case(word))
+    word == "?" || list().iter().any(|(w, ..)| w.eq_ignore_ascii_case(word)) || crate::addons::commands().iter().any(|c| c.command.word.eq_ignore_ascii_case(word))
+}
+
+/// The row of an add-on's command; None when it is for a folder and there is none its program could read.
+fn addon_row(c: &InstalledCommand, here: Option<&Here>) -> Option<Item> {
+    let folder = match here {
+        _ if !c.command.wants_folder() => None,
+        Some(h) if crate::ctx_menu::can_open_terminal(&h.folder) => Some(h.folder.clone()),
+        _ => return None,
+    };
+    let detail = folder.as_ref().map_or(c.addon.clone(), |f| format!("{} · {}", c.addon, f.display()));
+    let symbol = c.command.known_symbol().map(str::to_string);
+    let icon = c.icon.clone().filter(|_| symbol.is_none());
+    Some(does(c.command.title.clone(), detail, Does::Addon { id: c.id.clone(), symbol, icon, args: c.command.args.clone(), folder }))
 }
 
 /// The row of the command `word` with `text` after it; None when it is no command or cannot be done here.
@@ -205,19 +223,27 @@ fn matching(pattern: &str, here: &Here) -> usize {
 
 /// What `query` commands (looks at the disk: not on the interface's thread).
 pub(super) fn found(query: &str, here: Option<&Here>) -> Commands {
+    found_with(query, here, &crate::addons::commands())
+}
+
+/// [`found`] with the add-ons' commands given (none of them has a word of ours: `addons::find_commands`).
+fn found_with(query: &str, here: Option<&Here>, addons: &[InstalledCommand]) -> Commands {
     let typed = query.trim();
     if typed == "?" {
-        let rows = list().into_iter().filter_map(|(word, follows, _)| {
-            let mut row = command(word, "", here)?;
-            if follows.is_empty() {
-                (row.title, row.detail) = (word.to_string(), format!("{}: {}", row.title, row.detail));
-            }
-            Some(row)
+        let named = |word: &str, mut row: Item| {
+            (row.title, row.detail) = (word.to_string(), format!("{}: {}", row.title, row.detail));
+            row
+        };
+        let own = list().into_iter().filter_map(|(word, follows, _)| {
+            let row = command(word, "", here)?;
+            Some(if follows.is_empty() { named(word, row) } else { row })
         });
-        return Commands { rows: rows.collect(), after: false, alone: true };
+        let theirs = addons.iter().filter_map(|c| Some(named(&c.command.word, addon_row(c, here)?)));
+        return Commands { rows: own.chain(theirs).collect(), after: false, alone: true };
     }
     let (word, text) = typed.split_once(' ').unwrap_or((typed, ""));
-    let Some(row) = command(&word.to_lowercase(), text.trim(), here) else { return Commands::default() };
+    let addon = || addons.iter().find(|c| text.is_empty() && c.command.word.eq_ignore_ascii_case(word)).and_then(|c| addon_row(c, here));
+    let Some(row) = command(&word.to_lowercase(), text.trim(), here).or_else(addon) else { return Commands::default() };
     let q = fold(typed);
     let after = here.is_some_and(|h| h.shown().any(|e| fold(&e.name).starts_with(&q)));
     Commands { rows: vec![row], after, alone: !after && !text.trim().is_empty() }
@@ -238,6 +264,7 @@ pub(super) fn run(what: Does, here: Option<&Here>, cx: &mut App) {
         Does::Fill(_) => {}
         Does::Terminal { folder, admin: false } => crate::ctx_menu::open_terminal(folder),
         Does::Terminal { folder, admin: true } => crate::ctx_menu::open_terminal_admin(folder),
+        Does::Addon { id, args, folder, .. } => crate::addons_page::start_installed_with(id, crate::addons::command_args(&args, folder.as_deref()), cx),
         Does::CopyPath(folder) => cx.write_to_clipboard(ClipboardItem::new_string(folder.display().to_string())),
         Does::NewFolder(name) if here.is_some_and(|h| h.outside) => crate::ops::make_outside(here.unwrap().folder.clone(), name, true, cx),
         Does::NewFile(name) if here.is_some_and(|h| h.outside) => crate::ops::make_outside(here.unwrap().folder.clone(), name, false, cx),
@@ -264,7 +291,7 @@ pub(super) fn run(what: Does, here: Option<&Here>, cx: &mut App) {
 #[cfg(all(test, windows))]
 mod tests {
     // (by name: `gpui::*` brings its own `test`)
-    use super::{Commands, Does, Here, Item, Path, Section, Target, found, list, names_one, new_name, with};
+    use super::{Commands, Does, Here, InstalledCommand, Item, L, Path, Section, Target, found, found_with, list, names_one, new_name, with};
     use gpui::WeakEntity;
     use std::sync::Arc;
 
@@ -346,6 +373,47 @@ mod tests {
         assert!(does("sel *.jpg").is_empty() && does("tab").is_empty());
         assert_eq!(found("?", Some(&desktop)).rows.len(), list().len() - 2);
         assert!(names_one("MKDIR a") && names_one("?") && !names_one("mkdirs a") && !names_one(""), "only these wait for the folder");
+    }
+
+    #[test]
+    fn an_add_ons_command_stands_among_ours() {
+        let addon = |word: &str, args: &[&str]| InstalledCommand {
+            id: "tree".into(),
+            addon: "Tree".into(),
+            icon: Some("tree.exe".into()),
+            command: crate::addons::AddonCommand { word: word.into(), title: "Do it".into(), args: args.iter().map(|a| a.to_string()).collect(), symbol: None },
+        };
+        let addons = [addon("scan", &["{folder}"]), addon("note", &[])];
+        let temp = std::env::temp_dir();
+        let open = here(&temp, &["a.txt"]);
+        let does = |q: &str, here: Option<&Here>| done(&found_with(q, here, &addons).rows);
+        let scan = Does::Addon { id: "tree".into(), symbol: None, icon: Some("tree.exe".into()), args: vec!["{folder}".into()], folder: Some(temp.clone()) };
+        assert_eq!(does(" Scan ", Some(&open)), [scan]);
+        assert_eq!(found_with("scan", Some(&open), &addons).rows[0].detail, format!("Tree · {}", temp.display()));
+        assert!(does("scan", None).is_empty() && does("scan now", Some(&open)).is_empty() && does("sca", Some(&open)).is_empty());
+        assert_eq!(does("note", None).len(), 1, "it needs no folder");
+        assert!(does("scan", Some(&here(Path::new(r"\\server"), &[]))).is_empty(), "a server's list of shares is no folder");
+        assert!(found_with("scan", Some(&here(&temp, &["Scans"])), &addons).after, "the file comes first");
+        assert_eq!(found_with("?", Some(&open), &addons).rows.len(), list().len() + 2);
+        assert!(found("scan", Some(&open)).rows.is_empty(), "no add-on, no row");
+    }
+
+    #[test]
+    fn an_add_ons_row_shows_its_symbol_or_its_programs_icon_or_ours() {
+        let shown = |symbol: Option<&str>, icon: Option<&str>| {
+            let command = crate::addons::AddonCommand { word: "note".into(), title: "Do it".into(), args: Vec::new(), symbol: symbol.map(Into::into) };
+            let addons = [InstalledCommand { id: "tree".into(), addon: "Tree".into(), icon: icon.map(Into::into), command }];
+            let looks = ["note", "?"].map(|q| {
+                let Some(Does::Addon { icon, .. }) = done(&found_with(q, None, &addons).rows).pop() else { panic!("no row for {q}") };
+                (done(&found_with(q, None, &addons).rows).pop().unwrap().icon(), icon.is_some())
+            });
+            assert_eq!(looks[0], looks[1], "the list of all commands shows the same");
+            looks[0]
+        };
+        assert_eq!(shown(Some("layout-panel-left"), Some("tree.exe")), (L::LayoutPanelLeft, false));
+        assert_eq!(shown(Some("no-such-icon"), Some("tree.exe")), (L::Puzzle, true), "the program's icon, and our symbol until it has come");
+        assert_eq!(shown(None, Some("tree.exe")), (L::Puzzle, true));
+        assert_eq!(shown(Some("no-such-icon"), None), (L::Puzzle, false));
     }
 
     #[test]

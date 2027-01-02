@@ -17,7 +17,6 @@ macro_rules! icons {
             $((concat!("icons/", $stem, ".svg"), include_bytes!(concat!("../assets/icons/", $stem, ".svg"))),)+
         ];
 
-        #[cfg(test)]
         const NAMES: &[IconName] = &[$(IconName::$name,)+];
     };
 }
@@ -313,6 +312,12 @@ icons! {
 }
 
 impl IconName {
+    /// The icon whose file is called `stem` ("layout-panel-left"), for a name that comes from outside the program.
+    pub fn named(stem: &str) -> Option<Self> {
+        let path = format!("icons/{stem}.svg");
+        ICONS.binary_search_by(|(key, _)| (*key).cmp(path.as_str())).ok().map(|i| NAMES[i])
+    }
+
     #[inline]
     pub fn path(self) -> &'static str {
         crate::icon_set::path(self as usize)
@@ -502,6 +507,7 @@ mod tests {
         for &name in NAMES {
             let path = name.path();
             assert_eq!(name.shared_path().as_ptr(), path.as_ptr(), "{path}");
+            assert_eq!(IconName::named(&path["icons/".len()..path.len() - ".svg".len()]), Some(name));
             let Some(Cow::Borrowed(bytes)) = IconAssets.load(path).unwrap() else {
                 panic!("missing embedded icon {path}");
             };
@@ -510,6 +516,9 @@ mod tests {
         assert_eq!(IconName::FileVideoCamera.path(), "icons/file-video-camera.svg");
         assert_eq!(IconName::Grid2x2.path(), "icons/grid-2x2.svg");
         assert!(IconAssets.load("icons/missing.svg").unwrap().is_none());
+        for unknown in ["", "missing", "LayoutPanelLeft", "x.svg", "../icons/x"] {
+            assert_eq!(IconName::named(unknown), None, "{unknown:?}");
+        }
         assert!(IconAssets.list("fonts/").unwrap().is_empty());
     }
 

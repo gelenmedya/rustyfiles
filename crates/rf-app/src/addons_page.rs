@@ -180,7 +180,12 @@ struct ListRead {
 fn read_list() -> Result<ListRead, String> {
     let manifest = addons::fetch_manifest()?;
     let seen = addons::CHANGES.load(Ordering::Relaxed);
-    let installed = manifest.addons.iter().map(|a| (a.id.clone(), addons::installed(&a.id))).collect();
+    let installed: HashMap<_, _> = manifest.addons.iter().map(|a| (a.id.clone(), addons::installed(&a.id))).collect();
+    // (an add-on installed before rustyfiles knew of commands, or before the list named them, gets them here)
+    let kept = manifest.addons.iter().filter(|a| addons::keep_commands(a, installed.get(&a.id).and_then(Option::as_ref))).count();
+    if kept > 0 {
+        addons::find_commands();
+    }
     Ok(ListRead { manifest, installed, seen })
 }
 
@@ -1097,7 +1102,7 @@ pub(crate) fn start_program_with(exe: std::path::PathBuf, extra: Vec<impl Into<s
     // where the whole look is, kept up to date while it runs (docs/addons.md)
     crate::addon_look::refresh(cx);
     let look = crate::addon_look::path();
-    std::thread::spawn(move || {
+    crate::quick_search::launch(move || {
         let mut cmd = std::process::Command::new(&exe);
         cmd.args(&args);
         if let Some(look) = look {
@@ -1107,6 +1112,23 @@ pub(crate) fn start_program_with(exe: std::path::PathBuf, extra: Vec<impl Into<s
             log::warn!("add-on: could not start {}: {e}", exe.display());
         }
     });
+}
+
+/// [`start_program_with`] for the installed add-on `id`.
+pub(crate) fn start_installed_with(id: String, extra: Vec<std::ffi::OsString>, cx: &mut App) {
+    // (a rustyfiles that runs only for HyperSearch ends with its window: not before this)
+    let guard = crate::quick_search::LaunchGuard::new();
+    cx.spawn(async move |cx| {
+        let _guard = guard;
+        // (asked now, not kept from before: an update of the add-on moves its program)
+        let program = id.clone();
+        let Some(exe) = cx.background_spawn(async move { addons::program(&program) }).await else {
+            log::warn!("add-on {id}: no program to start");
+            return;
+        };
+        let _ = cx.update(|cx| start_program_with(exe, extra, cx));
+    })
+    .detach();
 }
 
 fn open_url(url: String) {

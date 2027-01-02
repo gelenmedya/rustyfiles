@@ -2947,7 +2947,11 @@ fn quick_search_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement
             t!("Açık klasör için komutlar"),
             Some(t!("HyperSearch açıldığında önde olan klasör için: bir rustyfiles ya da Explorer penceresindeki klasör veya masaüstü. “mkdir ad” orada yeni klasör açar, “?” hepsini listeler. Aynı harflerle başlayan bir öğe varsa önce o gelir.")),
             Some(sw("qs-commands-on", p, s.quick_search_commands, |s, v| s.quick_search_commands = v)),
-            move || crate::quick_search::command_list().into_iter().map(|(word, follows, says)| sub(&pp, format!("{word} {follows}").trim(), Some(says), div().into_any_element())).collect(),
+            move || {
+                let own = crate::quick_search::command_list().into_iter().map(|(word, follows, says)| (format!("{word} {follows}"), says.to_string()));
+                let addons = crate::addons::commands().into_iter().map(|c| (c.command.word, format!("{} · {}", c.command.title, c.addon)));
+                own.chain(addons).map(|(word, says)| sub(&pp, word.trim(), Some(&says), div().into_any_element())).collect()
+            },
             cx,
         ),
         card(

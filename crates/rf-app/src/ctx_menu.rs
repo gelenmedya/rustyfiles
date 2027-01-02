@@ -97,17 +97,8 @@ fn rustytree_row_wanted(on: bool, installed: bool, dir: &std::path::Path) -> boo
 pub(crate) fn rustytree_row(dir: &std::path::Path) -> Item {
     let dir = dir.to_path_buf();
     Item::action(t!("RustyTree ile tara"), icon(L::LayoutPanelLeft), move |_, cx| {
-        let dir = dir.clone();
-        cx.spawn(async move |cx| {
-            // (asked now, not kept from before: an update of the add-on moves its program)
-            let Some(exe) = cx.background_spawn(async { crate::addons::program(RUSTYTREE) }).await else {
-                log::warn!("rustytree: no program to start");
-                return;
-            };
-            // the folder is an argument of its own, so a space in it or the backslash of `D:\` needs no care
-            let _ = cx.update(|cx| crate::addons_page::start_program_with(exe, vec![dir], cx));
-        })
-        .detach();
+        // the folder is an argument of its own, so a space in it or the backslash of `D:\` needs no care
+        crate::addons_page::start_installed_with(RUSTYTREE.into(), vec![dir.clone().into()], cx);
     })
 }
 

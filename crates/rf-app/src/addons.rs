@@ -79,6 +79,9 @@ pub struct AddonInfo {
     /// not understand (issue 7867). Without the field every version is taken to know it.
     #[serde(default)]
     pub uninstall_from: Option<String>,
+    /// Commands it gives to HyperSearch while it is installed ([`AddonCommand`]).
+    #[serde(default, deserialize_with = "sound_commands")]
+    pub commands: Vec<AddonCommand>,
 }
 
 impl AddonInfo {
@@ -89,6 +92,67 @@ impl AddonInfo {
         let knows = self.uninstall_from.as_deref().is_none_or(|from| !newer(from, have));
         knows.then(|| arg.to_string())
     }
+}
+
+/// A word typed in HyperSearch that starts the add-on's program. rustyfiles draws the row and matches the word itself: nothing of the
+/// add-on runs before Enter.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct AddonCommand {
+    pub word: String,
+    /// What it does (English): the row's title.
+    pub title: String,
+    /// One argument each. `{folder}` in one becomes the open folder; without it the command needs no folder.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// One of our icons by the name of its file, for the row ([`Self::known_symbol`]).
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "text_or_none")]
+    pub symbol: Option<String>,
+}
+
+/// A text, or nothing for any other value: what is only about the look must not cost the command.
+fn text_or_none<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(serde_json::Value::deserialize(d)?.as_str().map(str::to_string))
+}
+
+impl AddonCommand {
+    /// The symbol, when this rustyfiles has it: a later one may have more.
+    pub fn known_symbol(&self) -> Option<&str> {
+        self.symbol.as_deref().filter(|s| rf_ui::IconName::named(s).is_some())
+    }
+
+    fn sound(&self) -> bool {
+        self.word.len() <= 24
+            && self.word.starts_with(|c: char| c.is_ascii_alphabetic())
+            && self.word.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            && !self.title.trim().is_empty()
+            && self.title.chars().count() <= 80
+            && !self.title.contains(char::is_control)
+    }
+
+    pub fn wants_folder(&self) -> bool {
+        self.args.iter().any(|a| a.contains("{folder}"))
+    }
+}
+
+/// The commands that can be used, each looked at by itself: a wrong one must not take the add-on, or the whole list, with it.
+fn sound_commands<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<AddonCommand>, D::Error> {
+    let serde_json::Value::Array(all) = serde_json::Value::deserialize(d)? else { return Ok(Vec::new()) };
+    Ok(all.into_iter().filter_map(|c| serde_json::from_value::<AddonCommand>(c).ok()).filter(AddonCommand::sound).collect())
+}
+
+/// `args` as the program gets them, with the open folder put in. Never one line: a space or a quote needs no care.
+pub fn command_args(args: &[String], folder: Option<&Path>) -> Vec<std::ffi::OsString> {
+    let with_folder = |arg: &String| {
+        let mut out = std::ffi::OsString::new();
+        for (i, part) in arg.split("{folder}").enumerate() {
+            if i > 0 {
+                out.push(folder.unwrap_or(Path::new("")));
+            }
+            out.push(part);
+        }
+        out
+    };
+    args.iter().map(with_folder).collect()
 }
 
 /// Translated card texts for one locale in `addons.json` (issue 6538).
@@ -584,6 +648,81 @@ pub fn installed(id: &str) -> Option<Installed> {
     let d = dir_of(id)?;
     let i: Installed = serde_json::from_slice(&std::fs::read(d.join(INSTALLED)).ok()?).ok()?;
     (valid_version(&i.version) && program_file(&d.join(&i.version), id, &i.exe)).then_some(i)
+}
+
+/// The commands of the installed version, in that version's folder. WHY kept: HyperSearch has them without a connection, and the
+/// arguments are those of the program that is there, not of a newer one in the list. They go with the version.
+const COMMANDS_FILE: &str = "rustyfiles-commands.json";
+
+/// Keeps what the list says about the commands of the version that is installed (`have`); whether that changed anything. Blocking.
+pub fn keep_commands(info: &AddonInfo, have: Option<&Installed>) -> bool {
+    let Some(dir) = have.filter(|h| h.version == info.version).and_then(|h| Some(dir_of(&info.id)?.join(&h.version))) else { return false };
+    let file = dir.join(COMMANDS_FILE);
+    if info.commands.is_empty() {
+        return file.is_file() && std::fs::remove_file(&file).is_ok();
+    }
+    let new = serde_json::to_vec(&info.commands).unwrap_or_default();
+    std::fs::read(&file).ok().as_ref() != Some(&new) && std::fs::write(&file, &new).is_ok()
+}
+
+/// A command of an add-on that is installed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InstalledCommand {
+    pub id: String,
+    /// The add-on's name, said in the row.
+    pub addon: String,
+    /// The program, when it has an icon to show in the row.
+    pub icon: Option<PathBuf>,
+    pub command: AddonCommand,
+}
+
+/// `program` when it carries an icon. Asked beforehand: for a program without one Windows gives a blank window, which says less than
+/// our own symbol. Reads the file.
+fn with_icon(program: PathBuf) -> Option<PathBuf> {
+    #[cfg(windows)]
+    return rf_win::dock::iconload::has_own_icon(&program).then_some(program);
+    // (a program for Linux carries none)
+    #[cfg(not(windows))]
+    {
+        let _ = program;
+        None
+    }
+}
+
+static COMMANDS: std::sync::RwLock<Vec<InstalledCommand>> = std::sync::RwLock::new(Vec::new());
+
+/// The commands of the installed add-ons, as they were looked for last (nothing is read from the disk here).
+pub fn commands() -> Vec<InstalledCommand> {
+    COMMANDS.read().map(|c| c.clone()).unwrap_or_default()
+}
+
+/// Looks for them: at the start and when an add-on came, went or changed its commands. Reads folders: call it off the interface thread.
+pub fn find_commands() {
+    let found = read_commands();
+    if let Ok(mut c) = COMMANDS.write() {
+        *c = found;
+    }
+}
+
+fn read_commands() -> Vec<InstalledCommand> {
+    let read = |id: &str| -> Option<Vec<AddonCommand>> {
+        let bytes = std::fs::read(dir_of(id)?.join(installed(id)?.version).join(COMMANDS_FILE)).ok()?;
+        sound_commands(&mut serde_json::Deserializer::from_slice(&bytes)).ok()
+    };
+    let found = openable().into_iter().filter_map(|(id, name)| {
+        let commands = read(&id).filter(|c| !c.is_empty())?;
+        Some((commands, program(&id).and_then(with_icon), id, name))
+    });
+    let found = found.flat_map(|(commands, icon, id, addon)| {
+        commands.into_iter().map(move |command| InstalledCommand { id: id.clone(), addon: addon.clone(), icon: icon.clone(), command })
+    });
+    without_taken_words(found)
+}
+
+/// A word of rustyfiles' own stays rustyfiles', and the first add-on with a word keeps it.
+fn without_taken_words(found: impl Iterator<Item = InstalledCommand>) -> Vec<InstalledCommand> {
+    let mut taken: std::collections::HashSet<String> = crate::quick_search::command_list().iter().map(|(word, ..)| word.to_lowercase()).collect();
+    found.filter(|c| taken.insert(c.command.word.to_lowercase())).collect()
 }
 
 /// Whether any add-on at all is installed (a folder with its `installed.json` in the add-ons' folder, or in the one they were kept
@@ -1272,6 +1411,7 @@ pub fn install(info: &AddonInfo, progress: &dyn Fn(u64, u64), cancelled: &dyn Fn
     {
         log::warn!("add-on {}: its browser extension was not brought up to {}: {e}", info.id, info.version);
     }
+    keep_commands(info, Some(&now));
     changed();
     if let (Some(from), Some(to)) = (old_name, link_name(&info.id)) {
         rename_entries(&from, &to);
@@ -1299,9 +1439,10 @@ pub fn remove(id: &str) -> Result<(), String> {
 }
 
 /// An add-on came, went or moved. Called where that was done, off the interface thread: RustyTree's row in the menus is looked at
-/// again here, because a menu that opens must not ask the disk.
+/// again here, because a menu that opens must not ask the disk. The same for the add-ons' commands in HyperSearch.
 fn changed() {
     crate::ctx_menu::find_rustytree();
+    find_commands();
     CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -1415,6 +1556,70 @@ mod tests {
         assert_eq!(parse(&format!(r#""macos-x64":{f},"x64":{f},"macos-arm64":{f},"arm64":{f}"#)).systems(), [Windows, MacOs]);
         assert_eq!(parse(&format!(r#""linux-x64":{f},"macos-arm64":{f}"#)).systems(), [MacOs, Linux]);
         assert!(parse("").systems().is_empty());
+    }
+
+    fn commands_of(field: &str) -> Vec<super::AddonCommand> {
+        let list = format!(r#"{{"addons":[{{"id":"a","name":"A","version":"1","license":"MIT","source":"","later":{{"x":1}}{field}}}]}}"#);
+        serde_json::from_str::<super::Manifest>(&list).unwrap().addons.remove(0).commands
+    }
+
+    #[test]
+    fn a_wrong_command_is_left_out_and_the_rest_of_the_list_stays() {
+        assert!(commands_of("").is_empty(), "a list without the field");
+        for wrong in ["null", "7", r#""scan""#, r#"{"word":"scan"}"#] {
+            assert!(commands_of(&format!(r#","commands":{wrong}"#)).is_empty(), "{wrong}");
+        }
+        let got = commands_of(
+            r#","commands":[7, {"word":"a b","title":"T"}, {"word":"","title":"T"}, {"word":"?","title":"T"}, {"word":"x","title":" "}, {"word":"x"},
+            {"word":"x","title":"T","args":"--one line"}, {"word":"x","title":"T","args":[1]},
+            {"word":"scan","title":"See what takes up space in this folder","args":["{folder}"],"later":true}, {"word":"new","title":"New note","symbol":7}]"#,
+        );
+        assert_eq!(got.iter().map(|c| (c.word.as_str(), c.wants_folder())).collect::<Vec<_>>(), [("scan", true), ("new", false)]);
+    }
+
+    #[test]
+    fn the_folder_goes_into_an_argument_whole() {
+        let args = |a: &[&str], f: &str| super::command_args(&a.iter().map(|a| a.to_string()).collect::<Vec<_>>(), Some(std::path::Path::new(f)));
+        assert_eq!(args(&["--scan", "{folder}"], r"C:\My files\a & b"), ["--scan", r"C:\My files\a & b"]);
+        assert_eq!(args(&["--in={folder}", "say \"hi\"", ""], r"D:\"), [r"--in=D:\", "say \"hi\"", ""]);
+        assert_eq!(args(&["{folder}"], r"C:\{folder}"), [r"C:\{folder}"], "a folder of that name is not filled in again");
+    }
+
+    #[test]
+    fn a_word_that_is_taken_stays_with_who_has_it() {
+        let of = |id: &str, word: &str| super::InstalledCommand {
+            id: id.into(),
+            addon: id.into(),
+            icon: None,
+            command: super::AddonCommand { word: word.into(), title: "T".into(), args: Vec::new(), symbol: None },
+        };
+        let left = super::without_taken_words([of("a", "MkDir"), of("a", "scan"), of("b", "Scan"), of("b", "note")].into_iter());
+        assert_eq!(left, [of("a", "scan"), of("b", "note")]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_without_an_icon_leaves_the_row_our_symbol() {
+        let explorer = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("explorer.exe");
+        assert_eq!(super::with_icon(explorer.clone()), Some(explorer));
+        let bare = std::env::temp_dir().join(format!("rf-addon-bare-{}.exe", std::process::id()));
+        std::fs::write(&bare, b"MZ no icon").unwrap();
+        assert_eq!(super::with_icon(bare.clone()), None);
+        let _ = std::fs::remove_file(&bare);
+        assert_eq!(super::with_icon(bare), None, "gone meanwhile");
+    }
+
+    #[test]
+    fn the_commands_in_our_list_can_all_be_used() {
+        let bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../addons.json")).unwrap();
+        let raw: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let read: super::Manifest = serde_json::from_slice(&bytes).unwrap();
+        let own = crate::quick_search::command_list();
+        for (raw, a) in raw["addons"].as_array().unwrap().iter().zip(&read.addons) {
+            assert_eq!(raw.get("commands").map_or(0, |c| c.as_array().unwrap().len()), a.commands.len(), "{}: a command is wrong", a.id);
+            assert!(a.commands.iter().all(|c| c.known_symbol() == c.symbol.as_deref()), "{}: a symbol is not one of ours", a.id);
+            assert!(a.commands.iter().all(|c| own.iter().all(|(w, ..)| !w.eq_ignore_ascii_case(&c.word))), "{}: a word is rustyfiles' own", a.id);
+        }
     }
 
     #[test]
@@ -2057,7 +2262,7 @@ mod tests {
         let zip = tmp.join("demo.zip");
         rf_archive::compress(&[src.join("demo.exe")], &zip, rf_archive::Format::Zip, 5, &mut |_| {}, &|| false).unwrap();
         let sha: String = Sha256::digest(std::fs::read(&zip).unwrap()).iter().map(|b| format!("{b:02x}")).collect();
-        let mut info = AddonInfo { id: "demo".into(), name: "Demo".into(), version: "0.1.0".into(), license: "MIT".into(), source: String::new(), extension: None, files: Default::default(), experimental: false, by: None, author: None, icon: None, summary: None, description: None, usage: None, locales: Default::default(), screenshots: Vec::new(), uninstall: None, uninstall_from: None };
+        let mut info = AddonInfo { id: "demo".into(), name: "Demo".into(), version: "0.1.0".into(), license: "MIT".into(), source: String::new(), extension: None, files: Default::default(), experimental: false, by: None, author: None, icon: None, summary: None, description: None, usage: None, locales: Default::default(), screenshots: Vec::new(), uninstall: None, uninstall_from: None, commands: Vec::new() };
         info.files.insert(arch().into(), FileRef { url: zip.display().to_string(), sha256: "00".into(), size: 0 });
         let err = install(&info, &|_, _| {}, &|| false).unwrap_err();
         assert!(err.contains("SHA-256"), "{err}");
@@ -2066,13 +2271,22 @@ mod tests {
         let got = install(&info, &|_, _| {}, &|| false).unwrap();
         assert_eq!(installed("demo"), Some(got));
         assert!(program("demo").unwrap().ends_with("0.1.0/demo.exe") || program("demo").unwrap().ends_with(r"0.1.0\demo.exe"));
+        // a command the list names later is kept for the version that is there, and only for it
+        let words = || read_commands().into_iter().map(|c| (c.addon, c.command.word)).collect::<Vec<_>>();
+        assert!(words().is_empty());
+        info.commands = vec![AddonCommand { word: "demo-one".into(), title: "One".into(), args: Vec::new(), symbol: None }];
+        assert!(keep_commands(&info, installed("demo").as_ref()) && !keep_commands(&info, installed("demo").as_ref()), "written once");
+        assert_eq!(words(), [("Demo".to_string(), "demo-one".to_string())]);
         // an update replaces it and the old version's folder goes
         info.version = "0.2.0".into();
+        info.commands[0].word = "demo-two".into();
+        assert!(!keep_commands(&info, installed("demo").as_ref()), "the older program may not know the new command");
         install(&info, &|_, _| {}, &|| false).unwrap();
         assert_eq!(installed("demo").unwrap().version, "0.2.0");
+        assert_eq!(words(), [("Demo".to_string(), "demo-two".to_string())]);
         assert!(!root().unwrap().join("demo").join("0.1.0").exists());
         remove("demo").unwrap();
-        assert!(installed("demo").is_none());
+        assert!(installed("demo").is_none() && words().is_empty());
         // Share the isolated settings folder so two tests never race to set the environment.
         try_hyperdrive_package(&tmp);
         unsafe { std::env::remove_var("RUSTYFILES_CONFIG_DIR") };

@@ -2578,7 +2578,11 @@ pub fn main() {
             return;
         }
         // (every process with a file window looks, not only the first one: its menus have the row as well)
-        cx.background_spawn(async { ctx_menu::find_rustytree() }).detach();
+        cx.background_spawn(async {
+            ctx_menu::find_rustytree();
+            addons::find_commands();
+        })
+        .detach();
         // (asked before a menu needs it: the first convert menu after a start had no HEVC and AV1, because opening it was what asked.
         // A few seconds later, so that it takes nothing from the start itself (issue 7987).)
         let later = cx.background_executor().timer(std::time::Duration::from_secs(3));

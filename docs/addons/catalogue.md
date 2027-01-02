@@ -57,6 +57,24 @@ The first five strings must be present to parse an entry. A field that can be om
 | `locales` | Optional object mapping language codes to translated `summary`, `description` and/or `usage` strings. Defaults to empty. |
 | `screenshots` | Optional array of HTTPS picture URLs. Use PNG, JPEG or WebP. The reader allows 8 MiB per download and 8192 pixels per side. Pictures are cached by URL. Give changed pictures new URLs. |
 | `uninstall` | Optional single argument starting with `--` and containing no whitespace, such as `--uninstall`. Required when [cleanup](../addons.md#updates-and-removal) is needed. A whole command line is ignored. |
+| `commands` | Optional array of commands for HyperSearch. Defaults to empty. See [below](#commands-in-hypersearch). |
+
+## Commands in HyperSearch
+
+While the add-on is installed, a word typed in HyperSearch can start it for the open folder:
+
+```json
+"commands": [
+  { "word": "scan", "title": "See what takes up space in this folder", "args": ["{folder}"], "symbol": "layout-panel-left" }
+]
+```
+
+- `word`: ASCII letters, digits, hyphens and underscores, starting with a letter, at most 24. It is matched whole, ignoring case. A word of rustyfiles' own (`mkdir`, `path`, ...) stays rustyfiles', and of two add-ons with one word the first by `id` has it.
+- `title`: what the command does, in English, at most 80 characters. rustyfiles shows it with the add-on's name.
+- `args`: optional array, one argument per string. `{folder}` in it becomes the full path of the open folder. Do not add quotes. Without `{folder}` the command is offered with no folder open too.
+- `symbol`: optional name of one of rustyfiles' own icons, drawn in the theme's colour like those of the other commands. The names are those of the files in [`crates/rf-ui/assets/icons`](../../crates/rf-ui/assets/icons), without `.svg`. Without it, or with a name this rustyfiles does not have, the row shows the icon of `<id>.exe`, or a general one when the program has none.
+
+rustyfiles draws the row itself and starts `<id>.exe` only when the row is chosen, with the usual [`--theme` and `--lang`](../addons.md#start-and-run) before your arguments. There is no row in an archive, on an FTP site or on a server's list of shares when the command wants a folder. An entry that breaks these rules is left out, the others stay. The commands belong to the listed `version`: whoever has an older one installed gets them with the update. Settings › HyperSearch › "Commands for the open folder" lists them and switches them off with rustyfiles' own.
 
 ## Files and versions
 

@@ -1167,6 +1167,9 @@
         }
       },
       "uninstall": "--uninstall",
+      "commands": [
+        { "word": "scan", "title": "See what takes up space in this folder", "args": ["{folder}"], "symbol": "layout-panel-left" }
+      ],
       "icon": "https://github.com/gad-ass/rustytree/releases/download/v2701.2.1/rustytree-256.png",
       "summary": "See what takes up the space on a drive: a folder tree beside a map of tiles",
       "description": "RustyTree scans a drive or a folder and shows the folder tree and a treemap side by side, already while it scans. Tiles are coloured by size, file type, age or depth, and there are lists of the largest files, of the file types and of files with the same content, where a whole image sequence or simulation counts as one. It remembers its last scans of a folder, on your computer only, and shows what has grown since. A filter shows only the files you ask for, and numbered pictures are one row and one tile. It lists older versions too (film_v1, film_v2), says where something does not fit together, and marks nothing by itself. Space shows a file before you delete it, in the preview of rustyfiles (1.3.3 or later); if you do not have it, RustyTree offers to download the portable one for the preview. Deleting goes to the Recycle Bin only, after a question, and is refused where the bin would not keep the file. What RustyTree moved there it can put back, also later. A strip at the bottom collects what you drag to it, moves it all after one question, and can empty the bin, after a question too. It follows rustyfiles' theme, accent, font, text size, glass and language; 249 of its 360 texts were translated by machine. It needs no administrator rights; a faster scan of NTFS drives asks for them only when you choose it. It uses the network only if you say yes to that download. The program is unsigned.",

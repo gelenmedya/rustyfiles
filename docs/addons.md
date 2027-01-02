@@ -104,6 +104,8 @@ Keep settings and user files outside the version and installation directories. A
 
 Read the [appearance guide](addons/look.md) before drawing a window. A command can exit as soon as it finishes. For a resident tool, handle repeated launches yourself. The [launcher](../crates/rf-app/src/addons_page.rs) starts the executable again. A typical single-instance design uses a per-user lock and a local channel. Forward the request to the existing process, show the requested window and let the second process exit. Handle cleanup before the “already running” exit. Keep test and normal instances separate.
 
+An entry can also give HyperSearch a [command](addons/catalogue.md#commands-in-hypersearch), a word that starts the add-on for the open folder.
+
 Give users a way to reach your settings and tell them where it is in `usage`. The built-in Settings buttons are selected by `has_settings` in the app. There is no catalogue key that creates a page.
 
 At rest, stop drawing hidden windows and suspend unused timers. Reuse a watcher across windows where appropriate. Release subscriptions, threads, handles and textures with their owner. For a resident program run the [required leak check](contributing/performance-and-memory.md#required-leak-check) on its own PID, including repeated Open, close and return to the tray. Check idle CPU and GPU use after rest.

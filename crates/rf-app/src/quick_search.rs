@@ -98,10 +98,10 @@ pub fn launching() -> usize {
 }
 
 /// A shell action may outlive the search window, including in a one-shot launch.
-struct LaunchGuard;
+pub(crate) struct LaunchGuard;
 
 impl LaunchGuard {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         LAUNCHING.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Self
     }
@@ -113,7 +113,7 @@ impl Drop for LaunchGuard {
     }
 }
 
-fn launch(f: impl FnOnce() + Send + 'static) {
+pub(crate) fn launch(f: impl FnOnce() + Send + 'static) {
     let guard = LaunchGuard::new();
     std::thread::spawn(move || {
         let _guard = guard;
@@ -2735,6 +2735,10 @@ impl QuickSearch {
                     true => c.found_folder_icon(&parent, &e, crate::image_cache::ICON_PX, cx),
                     false => c.icon_sized(&parent, &e, crate::image_cache::ICON_PX, cx),
                 })
+            }
+            // (an add-on's command has its program's icon, asked for as an app's)
+            Target::Command { does: commands::Does::Addon { icon: Some(program), .. } } => {
+                self.images.update(cx, |c, cx| c.shell_icon(&program.to_string_lossy(), crate::image_cache::ICON_PX, cx))
             }
             _ => None,
         };
