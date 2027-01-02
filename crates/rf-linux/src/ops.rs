@@ -60,6 +60,10 @@ struct Run<'a> {
     newer_only: bool,
     /// How many files it left where they were for that reason.
     stayed: usize,
+    // Kept for the whole operation and lent to each file copy, so copying many
+    // small files does not allocate and zero a megabyte for every one of them.
+    buf: Vec<u8>,
+    verify_buf: Vec<u8>,
 }
 
 impl Run<'_> {
@@ -328,9 +332,20 @@ fn filled(call: impl Fn(*mut u8, usize) -> isize) -> Vec<u8> {
     buf
 }
 
-fn write_part(src: &Path, mut from: std::fs::File, mut to: std::fs::File, md: &std::fs::Metadata, run: &mut Run, verify: Verify) -> std::io::Result<bool> {
+fn write_part(src: &Path, from: std::fs::File, to: std::fs::File, md: &std::fs::Metadata, run: &mut Run, verify: Verify) -> std::io::Result<bool> {
+    let mut buf = std::mem::take(&mut run.buf);
+    let mut verify_buf = std::mem::take(&mut run.verify_buf);
+    if buf.len() < (1 << 20) {
+        buf.resize(1 << 20, 0);
+    }
+    let result = write_part_with(src, from, to, md, run, verify, &mut buf, &mut verify_buf);
+    run.buf = buf;
+    run.verify_buf = verify_buf;
+    result
+}
+
+fn write_part_with(src: &Path, mut from: std::fs::File, mut to: std::fs::File, md: &std::fs::Metadata, run: &mut Run, verify: Verify, buf: &mut [u8], verify_buf: &mut Vec<u8>) -> std::io::Result<bool> {
     use std::io::{Seek, SeekFrom};
-    let mut buf = vec![0u8; 1 << 20];
     let limit = run.tracker.limit.load(Ordering::Relaxed);
     let started = std::time::Instant::now();
     let mut copied: u64 = 0;
@@ -415,7 +430,8 @@ fn write_part(src: &Path, mut from: std::fs::File, mut to: std::fs::File, md: &s
         // Ask Linux to drop the synced pages. A filesystem can ignore the hint, so always read back.
         // SAFETY: the open file owns the descriptor throughout the call.
         unsafe { libc::posix_fadvise(to.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED); }
-        let mut other = vec![0; copied.min(buf.len() as u64) as usize];
+        verify_buf.resize(copied.min(buf.len() as u64) as usize, 0);
+        let other = &mut verify_buf[..];
         let mut at = 0;
         while at < copied {
             if run.cancelled() {
@@ -748,7 +764,7 @@ pub fn transfer(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &
     for (src, _) in &plan {
         measure(src, &mut totals);
     }
-    let mut run = Run { tracker, done_items: 0, total_items: totals.items, done_bytes: 0, total_bytes: totals.bytes, last_report: None, errors: Vec::new(), arrived: Vec::new(), newer_only: false, stayed: 0 };
+    let mut run = Run { tracker, done_items: 0, total_items: totals.items, done_bytes: 0, total_bytes: totals.bytes, last_report: None, errors: Vec::new(), arrived: Vec::new(), newer_only: false, stayed: 0, buf: Vec::new(), verify_buf: Vec::new() };
     tracker.bytes.set(0, totals.bytes);
     (tracker.on_progress)(totals.items.max(1), 0, None);
 
@@ -897,7 +913,7 @@ fn delete_all(paths: &[PathBuf], mounts: &[crate::devices::Mount], tracker: &Tra
             measure(p, &mut totals);
         }
     }
-    let mut run = Run { tracker, done_items: 0, total_items: totals.items, done_bytes: 0, total_bytes: totals.bytes, last_report: None, errors: Vec::new(), arrived: Vec::new(), newer_only: false, stayed: 0 };
+    let mut run = Run { tracker, done_items: 0, total_items: totals.items, done_bytes: 0, total_bytes: totals.bytes, last_report: None, errors: Vec::new(), arrived: Vec::new(), newer_only: false, stayed: 0, buf: Vec::new(), verify_buf: Vec::new() };
     for p in paths {
         // Nothing of such a folder is deleted: the walk went on into the other drive and emptied that too (issue 9017).
         if let Some(place) = mounted_in(p, mounts) {
@@ -921,7 +937,7 @@ fn trash_into(trash: &rf_core::freedesktop_trash::Trash, paths: &[PathBuf], trac
     for p in paths {
         measure(p, &mut totals);
     }
-    let mut run = Run { tracker, done_items: 0, total_items: totals.items, done_bytes: 0, total_bytes: totals.bytes, last_report: None, errors: Vec::new(), arrived: Vec::new(), newer_only: false, stayed: 0 };
+    let mut run = Run { tracker, done_items: 0, total_items: totals.items, done_bytes: 0, total_bytes: totals.bytes, last_report: None, errors: Vec::new(), arrived: Vec::new(), newer_only: false, stayed: 0, buf: Vec::new(), verify_buf: Vec::new() };
     tracker.bytes.set(0, totals.bytes);
     (tracker.on_progress)(totals.items.max(1), 0, None);
     for p in paths {
@@ -1430,7 +1446,7 @@ mod tests {
         let to = std::fs::OpenOptions::new().write(true).open(name).unwrap();
         assert!(to.set_permissions(std::fs::Permissions::from_mode(0o644)).is_err());
         let t = tracker();
-        let mut run = Run { tracker: &t, done_items: 0, total_items: 1, done_bytes: 0, total_bytes: 5, last_report: None, errors: Vec::new(), arrived: Vec::new(), newer_only: false, stayed: 0 };
+        let mut run = Run { tracker: &t, done_items: 0, total_items: 1, done_bytes: 0, total_bytes: 5, last_report: None, errors: Vec::new(), arrived: Vec::new(), newer_only: false, stayed: 0, buf: Vec::new(), verify_buf: Vec::new() };
         let md = std::fs::metadata(&src).unwrap();
         assert!(write_part(&src, std::fs::File::open(&src).unwrap(), to, &md, &mut run, Verify::Off).unwrap());
         assert_eq!(std::fs::read(name).unwrap(), b"hello\n");
