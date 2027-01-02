@@ -94,6 +94,8 @@ pub const PRIVATE_KEYS: &[&str] = &[
     // (Settings' own memory: what was changed on this PC and where Settings stood, design 6.8)
     "settings_recent",
     "settings_page",
+    // (which preset this PC runs on: `presets`)
+    "preset_active",
 ];
 
 /// The keys of [`PROGRAM_KEYS`] whose value in `imported` is another than in `current` (missing counts as empty), and those of
@@ -111,7 +113,7 @@ pub fn changed_programs(imported: &toml::Table, current: &toml::Table) -> Vec<&'
 }
 
 /// The texts in `v` that name a place on another computer (`\\server\share`, with either slash).
-fn network_addresses(v: &toml::Value) -> Vec<String> {
+pub(crate) fn network_addresses(v: &toml::Value) -> Vec<String> {
     match v {
         toml::Value::String(s) => {
             let slash = |c: Option<char>| matches!(c, Some('\\' | '/'));
@@ -126,7 +128,7 @@ fn network_addresses(v: &toml::Value) -> Vec<String> {
 const PROFILE_VAR: &str = "%USERPROFILE%";
 
 /// `value` with a leading `profile` (any letter case, followed by the end or a separator) written as `%USERPROFILE%`.
-fn to_portable(value: &str, profile: &str) -> String {
+pub(crate) fn to_portable(value: &str, profile: &str) -> String {
     let p = profile.trim_end_matches(['\\', '/']);
     if p.is_empty() || value.len() < p.len() || !value.is_char_boundary(p.len()) {
         return value.to_string();
@@ -136,7 +138,7 @@ fn to_portable(value: &str, profile: &str) -> String {
 }
 
 /// `value` with a leading `%USERPROFILE%` (any letter case) replaced by `profile`.
-fn from_portable(value: &str, profile: &str) -> String {
+pub(crate) fn from_portable(value: &str, profile: &str) -> String {
     let n = PROFILE_VAR.len();
     // (the variable as a whole path part: "%USERPROFILE%x" is no profile path)
     if value.len() >= n && value.is_char_boundary(n) && value[..n].eq_ignore_ascii_case(PROFILE_VAR) && (value.len() == n || value[n..].starts_with(['\\', '/'])) {
@@ -240,6 +242,7 @@ pub fn apply_import(text: String, dialogs: Option<bool>, take_programs: bool, cx
                 s.dismissed_update = old.dismissed_update.clone();
                 s.settings_recent = old.settings_recent.clone();
                 s.settings_page = old.settings_page.clone();
+                s.preset_active = old.preset_active.clone();
 s.recent_hidden = old.recent_hidden.clone();
                 if !take_programs {
                     s.git_path = old.git_path.clone();

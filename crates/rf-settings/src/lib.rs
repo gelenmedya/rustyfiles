@@ -3096,6 +3096,21 @@ pub struct Settings {
     /// The address of the Settings page shown last (`dock/look`); empty: Settings opens on the Overview.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub settings_page: String,
+    /// The preset this PC runs on (rf-app's `presets`); `None`: none was applied or saved here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset_active: Option<ActivePreset>,
+}
+
+/// A preset that was applied or saved on this PC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ActivePreset {
+    pub id: String,
+    /// When it was put on or saved here, in ms.
+    pub since: i64,
+    /// What was not taken from it on purpose: the keys of parts, and "theme_folder" where this PC kept a theme of its own. A setting
+    /// of these that differs is no change to the preset.
+    pub without: Vec<String>,
 }
 
 /// Settings -> Files: the number after the name of several items renamed to one name with F2 (issue 5754).
@@ -3910,6 +3925,7 @@ impl Default for Settings {
             ferry_auto_accept_trusted: true,
             settings_recent: Vec::new(),
             settings_page: String::new(),
+            preset_active: None,
         }
     }
 }

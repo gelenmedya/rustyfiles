@@ -52,6 +52,7 @@ mod brand;
 mod ui_font;
 mod settings_bundle;
 mod settings_transfer;
+mod presets;
 mod donate;
 mod ferry;
 mod addon_look;

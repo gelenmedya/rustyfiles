@@ -38,6 +38,7 @@ pub enum Sub {
     Overview,
     GeneralLanguage,
     GeneralStartup,
+    Presets,
     GeneralBackup,
     GeneralSeasonal,
     AppearanceTheme,
@@ -154,7 +155,7 @@ const fn s(sub: Sub, cat: Cat, icon: L, name: &'static str, blurb: &'static str,
 }
 
 /// Every sub-page, in the order its category lists them.
-pub static SUBS: [SubInfo; 60] = [
+pub static SUBS: [SubInfo; 61] = [
     s(Sub::Overview, Cat::Overview, L::Grid2x2, "Genel bakış", "En çok sorulan ayarlar, son değişiklikler ve özellikler", true),
     s(Sub::WindowsExplorer, Cat::Windows, L::FolderOpen, "Dosya Gezgini'nin yerine", "Klasörler, Win+E ve Dosya Gezgini rustyfiles'ta açılsın ya da Explorer kalsın", true),
     s(Sub::WindowsStartup, Cat::Windows, L::Power, "Açılış ve arka plan", "Windows ile başlatma, pencere kapanınca arka planda çalışma", true),
@@ -227,6 +228,7 @@ pub static SUBS: [SubInfo; 60] = [
     // of Diagnostics, the thumbnail cache of Performance, and "Developer" was named for what it held, the terminal and the editor
     s(Sub::GeneralLanguage, Cat::Advanced, L::Languages, "Dil ve bölge", "Arayüzün dili, tarih ve boyut biçimi", true),
     s(Sub::Updates, Cat::Advanced, L::Download, "Güncellemeler", "Güncelleme denetimi, güncelleme kanalı, yenilikler", true),
+    s(Sub::Presets, Cat::Advanced, L::Layers, "Ön ayarlar", "Bütün program tek bir ad altında: temasıyla görünüm, sekmeler, dosyalar, Dock ve kısayollar", true),
     s(Sub::GeneralBackup, Cat::Advanced, L::Archive, "Yedekleme ve sıfırlama", "Ayarları dışa ve içe aktarma, ayar dosyası, tümünü sıfırlama", true),
     s(Sub::Performance, Cat::Advanced, L::Gauge, "Performans", "Çizim yöntemi, küçük resim önbelleği", true),
     s(Sub::Admin, Cat::Advanced, L::ShieldCheck, "İzinler", "Yönetici izni gereken özellikler", true),
@@ -457,6 +459,7 @@ pub fn drawn_on(page: crate::settings_spec::Page) -> Sub {
         P::Help => Sub::GeneralStartup,
         P::Updates => Sub::Updates,
         P::About => Sub::About,
+        P::Presets => Sub::Presets,
         P::Backup => Sub::GeneralBackup,
         P::Performance => Sub::Performance,
         P::Permissions => Sub::Admin,
@@ -490,6 +493,7 @@ pub fn arg_of(sub: Sub) -> &'static str {
         Sub::Overview => "overview",
         Sub::GeneralLanguage => "language",
         Sub::GeneralStartup => "help",
+        Sub::Presets => "presets",
         Sub::GeneralBackup => "backup",
         Sub::GeneralSeasonal => "decorations",
         Sub::AppearanceTheme => "theme",
@@ -655,8 +659,9 @@ mod tests {
 
     /// The sub-pages the redesign made, or moved to a category it renamed (5.1, M14 on): their pair is their new address, no old
     /// argument (the old ones that named the moved pages are in `MOVED`).
-    const NEW_SUBS: [Sub; 28] = [
+    const NEW_SUBS: [Sub; 29] = [
         Sub::Overview,
+        Sub::Presets,
         Sub::WindowsExplorer,
         Sub::WindowsStartup,
         Sub::WindowsDialogs,

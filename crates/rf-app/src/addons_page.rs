@@ -1632,7 +1632,7 @@ fn symbol(id: &str) -> L {
 
 /// A button of a store card. `primary` is the card's one main action (accent filled); the others are quiet. Tab reaches it, and
 /// the focus ring shows where it stands (the plain `button` has none).
-fn action(id: impl Into<ElementId>, p: &Palette, label: impl Into<SharedString>, primary: bool, run: impl Fn(&mut Window, &mut App) + 'static) -> AnyElement {
+pub(crate) fn action(id: impl Into<ElementId>, p: &Palette, label: impl Into<SharedString>, primary: bool, run: impl Fn(&mut Window, &mut App) + 'static) -> AnyElement {
     let ring = p.text;
     let label: SharedString = label.into();
     let base = rf_ui::a11y::button(div().id(id), label.clone())

@@ -3646,6 +3646,28 @@ pub(crate) fn tab_terminal_dir(loc: &Location) -> Option<PathBuf> {
         .then(|| p.clone())
 }
 
+/// The next stop of Tab (`back`: the one before) inside `area`, round and round; everything else in the window is passed over.
+pub(crate) fn tab_within(area: &FocusHandle, back: bool, window: &mut Window, cx: &mut App) {
+    let from = window.focused(cx);
+    // (Every stop, not only the first: backwards, something drawn twice sends the round back before it comes to the first one again.)
+    let mut seen = Vec::new();
+    loop {
+        if back {
+            window.focus_prev(cx);
+        } else {
+            window.focus_next(cx);
+        }
+        if area.contains_focused(window, cx) {
+            return;
+        }
+        match window.focused(cx) {
+            Some(at) if !seen.contains(&at) => seen.push(at),
+            _ => break, // once round: nothing in it is a stop
+        }
+    }
+    window.focus(&from.unwrap_or_else(|| area.clone()), cx);
+}
+
 impl Workspace {
     pub(crate) fn new(
         start: WindowStart,
@@ -5693,24 +5715,7 @@ impl Workspace {
     /// Tab (or Shift+Tab, `back`) in a dialog. WHY not the window's own: that goes round everything in the window, so from the last box of
     /// the rule editor it came to a button of Settings behind it, and there the shortcuts worked again (issue 6650).
     fn tab_in_dialog(&self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let from = window.focused(cx);
-        // (Every stop, not only the first: backwards, something drawn twice sends the round back before it comes to the first one again.)
-        let mut seen = Vec::new();
-        loop {
-            if back {
-                window.focus_prev(cx);
-            } else {
-                window.focus_next(cx);
-            }
-            if self.dialogs_focus.contains_focused(window, cx) {
-                return;
-            }
-            match window.focused(cx) {
-                Some(at) if !seen.contains(&at) => seen.push(at),
-                _ => break, // once round: the dialog has nothing Tab stops at
-            }
-        }
-        window.focus(&from.unwrap_or_else(|| self.dialogs_focus.clone()), cx);
+        tab_within(&self.dialogs_focus, back, window, cx);
     }
 
     /// Every dialog open in this window, the lowest first. WHY one list: they are drawn beside the workspace, so that a key a dialog has no

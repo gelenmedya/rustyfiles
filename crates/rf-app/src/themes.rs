@@ -126,6 +126,11 @@ pub fn text_percent() -> Option<u16> {
     current()?.text_percent
 }
 
+/// The text size a `theme.toml` sets, for a theme that is not in use.
+pub(crate) fn text_percent_in(theme_toml: &[u8]) -> Option<u16> {
+    parse(&toml_text(theme_toml)?).ok()?.text_percent
+}
+
 /// Reads a theme folder. Colours that cannot be read are left out and logged.
 pub fn load(folder: &Path, name: &str) -> Theme {
     let mut t = Theme { name: name.to_string(), ..Default::default() };

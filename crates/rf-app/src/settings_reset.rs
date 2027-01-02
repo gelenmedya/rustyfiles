@@ -82,6 +82,8 @@ pub(crate) const KEEP_PRIVATE: &[&str] = &[
     // (what Settings itself remembers, M26: the changes the Overview can undo would undo the reset itself, and the page it opens on
     // is no setting)
     "settings_recent", "settings_page",
+    // (which preset is on: a reset shows as changes to it, which one press takes back)
+    "preset_active",
 ];
 
 /// DirectLook's own settings, in `directlook.toml` (look/config.rs: a file of its own, so the two processes do not write over each
