@@ -752,10 +752,7 @@ impl LookWindow {
                 v.set_topmost(on, cx);
                 // remembered for the next preview too: the choice is made here, not only in Settings
                 if cx.try_global::<super::config::LookSettings>().is_some_and(|s| s.look_topmost != on) {
-                    cx.update_global::<super::config::LookSettings, _>(|s, _| {
-                        s.look_topmost = on;
-                        s.save();
-                    });
+                    super::config::update(cx, |s| s.look_topmost = on);
                 }
             })))
             // (Windows' share sheet: Linux has none, and the button did nothing there)
