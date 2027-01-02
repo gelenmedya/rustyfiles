@@ -1513,7 +1513,7 @@ fn confirm_overwrite(target: PathBuf, window: &mut Window, cx: &mut Context<Work
         Some(t!("Değiştirmek istiyor musunuz?").to_string()),
         None,
         vec![
-            crate::prompt::Button::new(t!("Değiştir"), crate::prompt::Kind::Primary, move |_, window, cx| {
+            crate::prompt::Button::new(t!("Değiştir"), crate::prompt::Kind::Danger, move |_, window, cx| {
                 if let Some(ws) = ws_handle.upgrade() {
                     let p = t2.clone();
                     ws.update(cx, |ws, cx| finish(ws, vec![p], window, cx));
