@@ -453,6 +453,8 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("dock_active_accent", Some(DockLook), Top),
     p("dock_lively", Some(DockLook), Top),
     p("dock_start_grow", Some(DockLook), Top),
+    p("dock_panels_on_bar", Some(DockLook), Child),
+    p("dock_panels_edge_gap", Some(DockLook), Child),
     p("dock_lock_icons", Some(DockLook), Top),
     // 1.3 dock/start
     p("dock_apps_left", Some(DockStart), Top),

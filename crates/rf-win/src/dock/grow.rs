@@ -129,6 +129,11 @@ pub struct Spec {
     /// The corner radius of the island's glass and of the panel's, device px.
     pub radius_from: f32,
     pub radius_to: f32,
+    /// The one bar's top edge, for a panel that does not grow out of an island but slides out from behind the bar and stands on it
+    /// ([`Spec::behind_bar`]): nothing of the panel is seen below it.
+    pub floor: Option<i32>,
+    /// The left and the right edge of the screen, where such a panel stands against one: nothing of it is seen past it either.
+    pub walls: [Option<i32>; 2],
 }
 
 /// The rectangle that holds both: what the glass is once it has grown. The panel sits above its island, so this is the panel's
@@ -145,7 +150,28 @@ fn frect(r: Rect) -> FRect {
 impl Spec {
     /// The growth of `island` into `panel` anchored by `corner`. Radii in device px.
     pub fn new(island: Rect, panel: Rect, corner: Corner, radius_from: f32, radius_to: f32) -> Spec {
-        Spec { island, grown: grown_rect(island, panel), corner, radius_from: radius_from.max(0.0), radius_to: radius_to.max(0.0) }
+        Spec { island, grown: grown_rect(island, panel), corner, radius_from: radius_from.max(0.0), radius_to: radius_to.max(0.0), floor: None, walls: [None; 2] }
+    }
+
+    /// The one bar has no island to grow out of: `panel`, whose bottom edge is the bar's top edge, slides up from behind the bar at its
+    /// full size, and nothing of it is squeezed or faded. The window and its glass go `below` px further down than what is seen (the
+    /// window's region ends at the bar, `hit::parts_above`): the glass bends what is behind it along its edges and draws a line there,
+    /// and it rounds all four corners, so a glass that ended at the bar had a bottom edge of its own lying on the bar. For the same
+    /// reason a panel at the side of `work` goes past it by its corner: rounded there, it left a hole in the corner of the screen.
+    pub fn behind_bar(panel: Rect, below: i32, radius: f32, work: Rect) -> Spec {
+        let foot = panel.bottom + below.max(0);
+        let corner = radius.max(0.0).ceil() as i32;
+        let walls = [(panel.left <= work.left).then_some(panel.left), (panel.right >= work.right).then_some(panel.right)];
+        let (left, right) = (walls[0].map_or(panel.left, |x| x - corner), walls[1].map_or(panel.right, |x| x + corner));
+        Spec {
+            island: Rect::new(left, panel.bottom, right, foot),
+            grown: Rect::new(left, panel.top, right, foot),
+            corner: Corner::BottomLeft,
+            radius_from: radius.max(0.0),
+            radius_to: radius.max(0.0),
+            floor: Some(panel.bottom),
+            walls,
+        }
     }
 
     /// Whether the island's anchored corner is also a corner of the grown glass (the "corner stays fixed" promise; false only when the
@@ -162,6 +188,11 @@ impl Spec {
         let s = if s.is_finite() { s.clamp(0.0, 1.0) } else { 0.0 };
         let u = ease_out(s);
         let (a, b) = (frect(self.island), frect(self.grown));
+        if self.floor.is_some() {
+            // (only the top edge moves: the glass always reaches the window's foot, and the content goes with the top edge)
+            let top = lerp(a[1], b[1], u);
+            return Frame { s, u, rect: [b[0], top, b[2], b[1] + b[3] - top], radius: self.radius_to, content: 1.0 };
+        }
         // each edge moves on its own, so an edge the two rectangles share does not move at all (`a + 0 * u` is exactly `a`)
         let left = lerp(a[0], b[0], u);
         let top = lerp(a[1], b[1], u);
@@ -633,6 +664,33 @@ mod tests {
 
     fn fr(r: Rect) -> FRect {
         [r.left as f32, r.top as f32, r.width() as f32, r.height() as f32]
+    }
+
+    /// On the one bar the panel comes up from behind the bar at its full width, and its glass always reaches the window's foot, below
+    /// the bar's edge, where its bottom corners and its bottom outline are not seen.
+    #[test]
+    fn a_panel_on_the_bar_slides_up_from_behind_it() {
+        let panel = Rect::new(13, 660, 653, 1380);
+        let work = Rect::new(0, 0, 2560, 1380);
+        let spec = Spec::behind_bar(panel, 46, 8.0, work);
+        assert_eq!(spec.floor, Some(1380), "nothing is seen below the bar's top edge");
+        assert_eq!(spec.grown, Rect::new(13, 660, 653, 1426));
+        let mut last = f32::INFINITY;
+        for i in 0..=20 {
+            let f = spec.at(i as f32 / 20.0);
+            assert_eq!((f.rect[0], f.rect[2], f.rect[1] + f.rect[3]), (13.0, 640.0, 1426.0), "only the top edge moves");
+            assert_eq!((f.radius, f.content), (8.0, 1.0));
+            assert!(f.rect[1] <= last, "it only goes up");
+            last = f.rect[1];
+        }
+        assert_eq!(spec.at(0.0).rect[1], 1380.0, "all of it is behind the bar at first");
+        assert_eq!(spec.at(1.0).rect[1], 660.0);
+        // at a side of the screen the glass goes past it by its corner, and nothing of that is seen
+        let left = Spec::behind_bar(Rect::new(0, 660, 640, 1380), 46, 8.0, work);
+        assert_eq!((left.grown, left.walls), (Rect::new(-8, 660, 640, 1426), [Some(0), None]));
+        let right = Spec::behind_bar(Rect::new(2200, 660, 2560, 1380), 46, 8.0, work);
+        assert_eq!((right.grown, right.walls), (Rect::new(2200, 660, 2568, 1426), [None, Some(2560)]));
+        assert_eq!(spec.walls, [None; 2], "in the middle both top corners are round");
     }
 
     #[test]

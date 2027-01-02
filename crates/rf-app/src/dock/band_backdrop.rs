@@ -314,6 +314,14 @@ fn reconcile_stop_state(has_inputs: bool, stopping: bool, any_active: bool, anim
     }
 }
 
+/// The bar that runs along the whole bottom edge of this monitor and stands whole now (not merging, not sliding away): what the panels
+/// can stand on. "One Dock" is a pill as wide as its islands, not a bar.
+pub(super) fn standing(mon: MonId, cx: &App) -> Option<Rect> {
+    let m = cx.try_global::<BackdropHost>()?.mons.iter().find(|m| m.mon == mon)?;
+    let whole = m.target > 0.5 && m.progress > 0.5;
+    (whole && m.last.edge == DockEdge::Bottom && !m.last.unified && !m.last.tucked && !m.last.sliding).then_some(m.last.band)
+}
+
 pub(super) fn start(cx: &mut App) {
     on_settings(cx);
 }

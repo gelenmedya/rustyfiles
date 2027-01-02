@@ -340,6 +340,9 @@ pub struct Keys {
     pub start_app_overview: bool,
     /// The Start panel grows out of the left island: read from the settings when the panel opens.
     pub start_grow: bool,
+    /// The panels stand on the one bar: read from the settings when a panel opens.
+    pub panels_on_bar: bool,
+    pub panels_edge_gap: u8,
     /// The Start panel's size (percent): read from the settings when the panel opens.
     pub start_size: u8,
     /// The dock's size: the islands, the icons and everything else change with it, so the running dock must read the file again.
@@ -537,6 +540,8 @@ impl Keys {
             power_skip_confirmation: s.dock_power_skip_confirmation,
             start_app_overview: s.dock_start_app_overview,
             start_grow: s.dock_start_grow,
+            panels_on_bar: s.dock_panels_on_bar,
+            panels_edge_gap: s.dock_panels_edge_gap,
             start_size: s.dock_start_size,
             size: s.dock_size,
             all_monitors: s.dock_all_monitors,
@@ -1032,6 +1037,8 @@ mod tests {
             |s| s.dock_power_skip_confirmation = true,
             |s| s.dock_start_app_overview = true,
             |s| s.dock_start_grow = false,
+            |s| s.dock_panels_on_bar = true,
+            |s| s.dock_panels_edge_gap = 12,
             |s| s.dock_start_size = 130,
             |s| s.dock_size = crate::dock::size_pref::DockSizePref::from_permille(1400),
             |s| s.dock_size = crate::dock::size_pref::DockSizePref::from_permille(1050),

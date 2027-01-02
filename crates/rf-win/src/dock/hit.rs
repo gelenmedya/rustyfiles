@@ -80,6 +80,37 @@ pub fn parts(glass: [f32; 4], radius: f32, icons: &[[f32; 4]], window_w: i32, wi
     out
 }
 
+/// The pieces of a glass that stands on something at `floor` (the window's device px), like a panel on the one bar: what is above the
+/// floor, with its top corners round and its bottom corners square. The slack is on the free sides only, so that nothing of the glass
+/// lies over what it stands on. `walls` are the left and the right edge of the screen (window's device px) where the glass goes past
+/// one: it ends there, with a square corner. Nothing above the floor: no pieces.
+pub fn parts_above(glass: [f32; 4], radius: f32, floor: i32, walls: [Option<i32>; 2]) -> Vec<Part> {
+    if !glass.iter().chain([&radius]).all(|v| v.is_finite()) || glass[2] <= 0.0 {
+        return Vec::new();
+    }
+    let left = walls[0].unwrap_or(glass[0].floor() as i32 - EDGE_SLACK);
+    let right = walls[1].unwrap_or((glass[0] + glass[2]).ceil() as i32 + EDGE_SLACK);
+    let r = Rect::new(left, glass[1].floor() as i32 - EDGE_SLACK, right, floor);
+    if r.height() <= EDGE_SLACK || r.width() <= 0 {
+        return Vec::new();
+    }
+    let radius = (radius.max(0.0).round() as i32 + EDGE_SLACK).min(r.width() / 2).min(r.height());
+    if r.height() < radius * 2 {
+        return vec![Part::Rect(r)];
+    }
+    // (the round piece is a pixel wider and higher than its rectangle, see `set_region`: it stays inside with the square one under it,
+    // and off the next monitor)
+    let round = Rect::new(r.left, r.top, r.right - i32::from(walls[1].is_some()), r.bottom - 1);
+    let mut out = vec![Part::Round(RoundRect { rect: round, radius }), Part::Rect(Rect::new(r.left, r.top + radius, r.right, r.bottom))];
+    if walls[0].is_some() {
+        out.push(Part::Rect(Rect::new(r.left, r.top, r.left + radius, r.top + radius)));
+    }
+    if walls[1].is_some() {
+        out.push(Part::Rect(Rect::new(r.right - radius, r.top, r.right, r.top + radius)));
+    }
+    out
+}
+
 /// Whether the pointer at (`x`, `y`) in the window's coordinates is over the island (a piece of the region) rather than over what the
 /// window lets through. The same decision the system makes from the region, for tests and for the view's own checks.
 pub fn takes_pointer(parts: &[Part], x: i32, y: i32) -> bool {
@@ -221,6 +252,29 @@ mod tests {
 
     /// The glass of a 720 x 72 island in a window with margins 68 / 28 (x, y, w, h).
     const GLASS: [f32; 4] = [68.0, 28.0, 720.0, 72.0];
+
+    /// A panel on the one bar: round at the top, square at the bar, nothing over the bar, and nothing at all while it is still behind it.
+    #[test]
+    fn what_stands_on_the_bar_ends_at_the_bar() {
+        let p = parts_above([0.0, 0.0, 640.0, 766.0], 8.0, 720, [None; 2]);
+        assert!(takes_pointer(&p, 0, 719) && takes_pointer(&p, 639, 719), "the bottom corners are square");
+        assert!(!takes_pointer(&p, 0, 0) && !takes_pointer(&p, 639, 0), "the top corners are round");
+        assert!(takes_pointer(&p, 320, 0));
+        assert!((0..640).all(|x| !takes_pointer(&p, x, 720)), "nothing lies on the bar");
+        // coming up: the few pixels that are out so far
+        let p = parts_above([0.0, 712.0, 640.0, 54.0], 8.0, 720, [None; 2]);
+        assert!(takes_pointer(&p, 320, 715) && !takes_pointer(&p, 320, 700) && !takes_pointer(&p, 320, 720));
+        assert!(parts_above([0.0, 720.0, 640.0, 46.0], 8.0, 720, [None; 2]).is_empty(), "still behind the bar");
+        assert!(parts_above([0.0, f32::NAN, 640.0, 46.0], 8.0, 720, [None; 2]).is_empty());
+        // at the left edge of the screen, and at the right one: a square corner there, and not a pixel past it
+        let p = parts_above([0.0, 0.0, 648.0, 766.0], 8.0, 720, [Some(8), None]);
+        assert!(takes_pointer(&p, 8, 0) && !takes_pointer(&p, 647, 0));
+        assert!((0..720).all(|y| !takes_pointer(&p, 7, y)));
+        let p = parts_above([0.0, 0.0, 648.0, 766.0], 8.0, 720, [None, Some(640)]);
+        assert!(takes_pointer(&p, 639, 0) && !takes_pointer(&p, 0, 0));
+        assert!((0..720).all(|y| !takes_pointer(&p, 640, y)));
+        assert!(p.iter().all(|p| match p { Part::Round(r) => r.rect.right < 640, Part::Rect(r) => r.right <= 640 }), "`set_region` makes a round piece a pixel wider");
+    }
 
     #[test]
     fn the_glass_alone_is_a_rounded_rectangle_a_pixel_larger_than_it() {

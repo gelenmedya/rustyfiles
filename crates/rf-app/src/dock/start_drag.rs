@@ -360,7 +360,9 @@ impl StartView {
     fn drag_scene(&self, window: &Window, cx: &App) -> Scene {
         let size = window.viewport_size();
         let grid = if self.page == Page::Home && self.query.trim().is_empty() { self.grid_box() } else { None };
-        Scene { viewport: (f32::from(size.width), f32::from(size.height)), grid, island: host::visible_glass_rect(Kind::Middle, cx), left: host::visible_glass_rect(Kind::Left, cx) }
+        // (what of the window lies behind the one bar is the Dock's: an app let go there is pinned)
+        let height = f32::from(size.height) - crate::dock::grow_host::behind_the_bar(cx);
+        Scene { viewport: (f32::from(size.width), height), grid, island: host::visible_glass_rect(Kind::Middle, cx), left: host::visible_glass_rect(Kind::Left, cx) }
     }
 
     // ------------------------------------------------------------------ drawing: the probes

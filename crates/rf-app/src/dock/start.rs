@@ -2126,6 +2126,10 @@ impl Render for StartView {
         let wash = grown.map(|g| div().absolute().left(px(g.wash[0])).top(px(g.wash[1])).w(px(g.wash[2])).h(px(g.wash[3])).rounded(px(g.wash_radius)).bg(fill.opacity(g.wash_alpha)));
         // the panel's own part of the window: all of it, or, while the island's glass has grown into it, what is above the island's row
         let extra = grown.map_or(0.0, |g| g.extra_bottom);
+        // (sliding out from behind the one bar: how far the panel still is below its place)
+        let below = grown.filter(|g| g.layout.is_none()).map_or(0.0, |g| g.area[1]);
+        // (and how much of the window is past the left edge of the screen there)
+        let past = super::grow_host::past_the_left(cx);
         self.ensure_folder_field(window, cx);
         let overlays = self.render_overlays(pal, window, cx);
         // an app held for a drag follows the pointer, over everything
@@ -2154,11 +2158,11 @@ impl Render for StartView {
             // a click anywhere in the panel leaves the keyboard in the field: typing goes there wherever the click was
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.focus_field(window, cx)))
             .children(wash)
-            .child(div().absolute().top_0().left_0().right_0().bottom(px(extra)).child(content))
+            .child(div().absolute().top(px(below)).left(px(past)).right_0().bottom(px(extra - below)).child(content))
             // (the island's row is in the part the content leaves; the menus and their backdrops come after it, over all of it)
             .children(row_line)
             .children(row_field)
-            .child(div().absolute().inset_0().children(overlays))
+            .child(div().absolute().inset_0().left(px(past)).children(overlays))
             .child(drag_listeners)
             .children(ghost)
             .into_any_element()
@@ -2369,7 +2373,9 @@ impl StartView {
         let size = window.viewport_size();
         // (the window is taller than the panel by the gap and the island's row while the island's glass has grown into it)
         let extra_bottom = super::grow_host::extra_bottom(cx);
-        let (view_w, view_h) = (f32::from(size.width), f32::from(size.height) - extra_bottom);
+        // (and wider by what is past the left edge of the screen when it stands there on the one bar: the overlays are placed without it)
+        let past = super::grow_host::past_the_left(cx);
+        let (view_w, view_h) = (f32::from(size.width) - past, f32::from(size.height) - extra_bottom);
         // the power menu opens just over its button in the panel's own bottom row, or just under it in the header while the glass has grown
         let head = super::grow_host::head_layout(cx).map(|l| l.head);
         let power_right = head.map_or(PAD, |h| h.side);
@@ -2429,7 +2435,7 @@ impl StartView {
             };
             let menu_w = fit_w(&items.iter().map(|&it| label_of(it).1).collect::<Vec<_>>(), MENU_W);
             let h = items.len() as f32 * MENU_ROW + 12.0;
-            let x = f32::from(m.at.x).min(view_w - menu_w - 8.0).max(8.0);
+            let x = (f32::from(m.at.x) - past).min(view_w - menu_w - 8.0).max(8.0);
             let y = f32::from(m.at.y).min(view_h - h - 8.0).max(8.0);
             let hi = self.app_hi.min(items.len().saturating_sub(1));
             out.push(backdrop(cx).into_any_element());
