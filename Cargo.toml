@@ -260,5 +260,9 @@ gpui_sum_tree = { git = "https://github.com/gelenmedya/rf-gpui", rev = "2abdfc82
 accesskit_windows = { git = "https://github.com/gelenmedya/rf-gpui", rev = "2abdfc82bc5411965ccb3f268782be2a5a53669a" }
 # Velopack with one change: its downloads trust the Windows certificate store (issue 121), see vendor/velopack/VENDORED.md
 velopack = { path = "vendor/velopack" }
+# The installer binaries (Setup.exe / Update.exe) Velopack ships are built from vendor/velopack-bins
+# (with vendor/velopack-l18n), changed in one place (issue 2383), see vendor/velopack-bins/VENDORED-BINS.md
+velopack_bins = { path = "vendor/velopack-bins" }
+velopack_l18n = { path = "vendor/velopack-l18n" }
 # The AAC reader with one fix: a damaged file could end the program, see vendor/symphonia-codec-aac/VENDORED.md
 symphonia-codec-aac = { path = "vendor/symphonia-codec-aac" }
