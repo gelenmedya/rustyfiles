@@ -11,7 +11,7 @@ use rf_ui::{FluentBuilder as _, h_flex, v_flex};
 
 use super::geometry::{self, Rect};
 use super::viewer::{Prepared, Probe, Viewer, pick_for};
-use crate::look::config::LookSettings;
+use crate::look::config::{LookSettings, LookWindowState};
 use crate::t;
 use crate::theme::{self, Palette};
 
@@ -91,6 +91,45 @@ pub struct LookWindow {
     user_size: Option<(f32, f32)>,
     /// Az önce biz boyutladık: bu süre içindeki boyut değişikliği bizimdir, kullanıcının değil.
     resizing_until: Option<std::time::Instant>,
+    /// Last valid non-fullscreen, non-minimized window state captured while the HWND is live,
+    /// saved on close when `LookOpenSize::Remember` is active (avoids teardown bounds races, issue 1380).
+    pub(crate) last_state: Option<LookWindowState>,
+    /// Last valid windowed size while alive (fallback restore size on platforms whose `Maximized` bounds report the screen size).
+    last_windowed: Option<(f32, f32)>,
+    /// True only while a newly opened window is still showing the small "Opening..." placeholder before its first real file loads.
+    awaiting_first_load: bool,
+}
+
+/// Validates and rounds a logical restore size + maximized flag into a storable `LookWindowState`.
+fn window_state_from_size(width: f32, height: f32, maximized: bool) -> Option<LookWindowState> {
+    if !width.is_finite() || !height.is_finite() || width < 100.0 || height < 100.0 {
+        return None;
+    }
+    Some(LookWindowState { width: geometry::round1(width), height: geometry::round1(height), maximized })
+}
+
+/// Captures the live window's restore size and maximized state; returns `None` while fullscreen, minimized, or closing.
+fn capture_window_state(window: &Window, hwnd: isize, fallback_windowed: Option<(f32, f32)>) -> Option<LookWindowState> {
+    if window.is_fullscreen() || rf_win::window::is_minimized(hwnd) {
+        return None;
+    }
+    #[cfg(windows)]
+    if !rf_win::window::exists(hwnd) {
+        return None;
+    }
+    let (w, h, maximized) = match window.window_bounds() {
+        WindowBounds::Windowed(b) => (f32::from(b.size.width), f32::from(b.size.height), false),
+        WindowBounds::Maximized(b) => {
+            #[cfg(windows)]
+            let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+            #[cfg(not(windows))]
+            let (w, h) = fallback_windowed.unwrap_or((f32::from(b.size.width), f32::from(b.size.height)));
+            let _ = fallback_windowed;
+            (w, h, true)
+        }
+        WindowBounds::Fullscreen(_) => return None,
+    };
+    window_state_from_size(w, h, maximized)
 }
 
 /// Decision for the fallback foreground watcher that runs while a preview has not yet been active
@@ -331,7 +370,18 @@ impl LookWindow {
                 this.user_size = Some(now);
                 this.programmatic = now;
             }
+            // While a newly opened slow file is still showing the small "Opening..." placeholder, only record
+            // explicit user changes (maximizing or dragging) so closing mid-load never saves the spinner size.
+            if (!this.awaiting_first_load || window.is_maximized() || this.user_size.is_some())
+                && let Some(state) = capture_window_state(window, this.hwnd, this.last_windowed)
+            {
+                if !state.maximized {
+                    this.last_windowed = Some((state.width, state.height));
+                }
+                this.last_state = Some(state);
+            }
         }));
+        cx.on_release(|this: &mut Self, cx| this.persist_window_state(cx)).detach();
         let focus = cx.focus_handle();
         if cx.global::<LookSettings>().look_focus_on_open {
             window.focus(&focus, cx);
@@ -401,11 +451,34 @@ impl LookWindow {
             programmatic: (0.0, 0.0),
             user_size: None,
             resizing_until: None,
+            last_state: None,
+            last_windowed: None,
+            awaiting_first_load: false,
         };
-        let b = window.bounds();
-        v.programmatic = (f32::from(b.size.width), f32::from(b.size.height));
+        v.awaiting_first_load = v.viewer.name() == "opening";
+        let restore_size = match window.window_bounds() {
+            WindowBounds::Maximized(b) => b.size,
+            _ => window.bounds().size,
+        };
+        v.programmatic = (f32::from(restore_size.width), f32::from(restore_size.height));
+        if !v.awaiting_first_load {
+            v.last_state = capture_window_state(window, hwnd, None);
+            if let Some(st) = v.last_state && !st.maximized {
+                v.last_windowed = Some((st.width, st.height));
+            }
+        }
         v.apply(prepared, false, window, cx);
         v
+    }
+
+    fn persist_window_state(&self, cx: &mut App) {
+        // Pinned windows are detached reference previews; closing one must not overwrite the main preview's remembered size.
+        if self.pinned {
+            return;
+        }
+        if let Some(state) = self.last_state {
+            super::LookManager::remember_window(state, cx);
+        }
     }
 
     /// Dosyayı yeniden okur ve gösterir. `resize`: yeni dosya, pencere içeriğe göre boyutlanır.
@@ -512,6 +585,15 @@ impl LookWindow {
             self.programmatic = size;
         }
         self.title = prepared.title.into();
+        if !self.busy {
+            self.awaiting_first_load = false;
+            if !draw_after_resize && let Some(state) = capture_window_state(window, self.hwnd, self.last_windowed) {
+                if !state.maximized {
+                    self.last_windowed = Some((state.width, state.height));
+                }
+                self.last_state = Some(state);
+            }
+        }
         self.load(window, cx, !draw_after_resize);
     }
 
@@ -1050,7 +1132,8 @@ impl Render for LookWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::{BAR_AWAY_LOOKS, BarAway, CloseAction, OpenerWatch, close_action, closes, opener_watch_step, should_reload, size_changes};
+    use super::{BAR_AWAY_LOOKS, BarAway, CloseAction, OpenerWatch, close_action, closes, opener_watch_step, should_reload, size_changes, window_state_from_size};
+    use crate::look::config::LookWindowState;
 
     #[test]
     fn a_space_still_held_from_the_list_does_not_close_the_preview() {
@@ -1069,6 +1152,18 @@ mod tests {
         assert_eq!(close_action("space", false, true), CloseAction::CloseWindow);
         assert_eq!(close_action("space", true, true), CloseAction::Pass);
         assert_eq!(close_action("enter", false, true), CloseAction::Pass);
+    }
+
+    #[test]
+    fn window_state_rejects_degenerate_and_non_finite_sizes() {
+        assert_eq!(
+            window_state_from_size(1024.04, 768.06, true),
+            Some(LookWindowState { width: 1024.0, height: 768.1, maximized: true })
+        );
+        assert_eq!(window_state_from_size(0.0, 0.0, false), None);
+        assert_eq!(window_state_from_size(160.0, 28.0, false), None, "minimized/degenerate frame");
+        assert_eq!(window_state_from_size(f32::NAN, 600.0, false), None);
+        assert_eq!(window_state_from_size(800.0, f32::INFINITY, true), None);
     }
 
     #[test]

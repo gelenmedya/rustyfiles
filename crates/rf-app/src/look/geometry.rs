@@ -15,8 +15,45 @@ const SNAP: f32 = 0.10;
 /// below it on a resize so a small picture must open at this size too (issue 6321).
 pub const MIN_SIZE: (f32, f32) = (320.0, 180.0);
 
-fn round1(v: f32) -> f32 {
+pub(crate) fn round1(v: f32) -> f32 {
     (v * 10.0).round() / 10.0
+}
+
+/// Clamps a remembered window size into the cursor monitor's work area, rejecting corrupt values.
+pub fn clamp_size(size: (f32, f32), work: Rect) -> Option<(f32, f32)> {
+    if !size.0.is_finite() || !size.1.is_finite() || size.0 <= 0.0 || size.1 <= 0.0 {
+        return None;
+    }
+    let min_w = MIN_SIZE.0.min(work.w);
+    let min_h = MIN_SIZE.1.min(work.h);
+    Some((round1(size.0.clamp(min_w, work.w)), round1(size.1.clamp(min_h, work.h))))
+}
+
+/// Initial restore rectangle and maximized state for a newly opened DirectLook window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InitialPlacement {
+    pub rect: Rect,
+    pub maximized: bool,
+    /// True when the size came from a remembered previous window (so a background load must not resize over it).
+    pub from_saved: bool,
+}
+
+/// Chooses the opening bounds of a new DirectLook window on `work` (the cursor monitor's work area).
+pub fn initial_placement(
+    mode: super::config::LookOpenSize,
+    saved: Option<super::config::LookWindowState>,
+    fitted: (f32, f32),
+    work: Rect,
+) -> InitialPlacement {
+    use super::config::LookOpenSize;
+    match mode {
+        LookOpenSize::Fit => InitialPlacement { rect: first_rect(fitted, work), maximized: false, from_saved: false },
+        LookOpenSize::Maximized => InitialPlacement { rect: first_rect(fitted, work), maximized: true, from_saved: false },
+        LookOpenSize::Remember => match saved.and_then(|st| clamp_size((st.width, st.height), work).map(|sz| (sz, st.maximized))) {
+            Some((sz, maximized)) => InitialPlacement { rect: first_rect(sz, work), maximized, from_saved: true },
+            None => InitialPlacement { rect: first_rect(fitted, work), maximized: false, from_saved: false },
+        },
+    }
 }
 
 /// İçeriğin istediği boyut, en-boy korunarak çalışma alanının `ratio` katına sığdırılır (büyütülmez).
@@ -114,4 +151,37 @@ mod tests {
         assert_eq!(r.y, 0.);
     }
     #[test] fn clamps_inside() { let r = relocate(rect(1800.,900.,100.,100.), (900.,700.), rect(0.,0.,1920.,1040.)); assert!(r.x >= 0. && r.y >= 0. && r.x + r.w <= 1920. && r.y + r.h <= 1040.); }
+
+    #[test]
+    fn initial_placement_follows_open_size_setting_and_clamps_to_monitor() {
+        use super::super::config::{LookOpenSize, LookWindowState};
+        let work = rect(0., 0., 1920., 1040.);
+        let small_work = rect(1920., 0., 1280., 720.);
+        let fitted = (800., 600.);
+        let saved_win = LookWindowState { width: 1100., height: 700., maximized: false };
+        let saved_max = LookWindowState { width: 1400., height: 900., maximized: true };
+
+        // Fit ignores saved state and opens windowed at the file's fitted size.
+        let p = initial_placement(LookOpenSize::Fit, Some(saved_max), fitted, work);
+        assert_eq!(p, InitialPlacement { rect: first_rect(fitted, work), maximized: false, from_saved: false });
+
+        // Maximized opens maximized, keeping the file's fitted size as its restore rectangle.
+        let p = initial_placement(LookOpenSize::Maximized, Some(saved_win), fitted, work);
+        assert_eq!(p, InitialPlacement { rect: first_rect(fitted, work), maximized: true, from_saved: false });
+
+        // Remember with no saved state falls back to fitted.
+        let p = initial_placement(LookOpenSize::Remember, None, fitted, work);
+        assert_eq!(p, InitialPlacement { rect: first_rect(fitted, work), maximized: false, from_saved: false });
+
+        // Remember restores size and maximized flag centered on the cursor's monitor, clamping oversized values.
+        let p = initial_placement(LookOpenSize::Remember, Some(saved_win), fitted, work);
+        assert_eq!(p, InitialPlacement { rect: first_rect((1100., 700.), work), maximized: false, from_saved: true });
+        let p = initial_placement(LookOpenSize::Remember, Some(saved_max), fitted, small_work);
+        assert_eq!(p, InitialPlacement { rect: first_rect((1280., 720.), small_work), maximized: true, from_saved: true });
+
+        // Corrupt values fall back cleanly to fitted.
+        let bad = LookWindowState { width: f32::NAN, height: 600., maximized: true };
+        let p = initial_placement(LookOpenSize::Remember, Some(bad), fitted, work);
+        assert_eq!(p, InitialPlacement { rect: first_rect(fitted, work), maximized: false, from_saved: false });
+    }
 }

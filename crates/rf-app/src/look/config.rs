@@ -10,6 +10,27 @@ use serde::{Deserialize, Serialize};
 
 use crate::settings::{LookBackdrop, LookImageTheme};
 
+/// How a newly opened DirectLook window chooses its initial size and maximized state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum LookOpenSize {
+    /// Fit each newly opened window to the file it shows (default).
+    #[default]
+    Fit,
+    /// Reopen at the last window's size and maximized state.
+    Remember,
+    /// Always open maximized.
+    Maximized,
+}
+
+/// Last DirectLook window size (logical pixels, restore size when maximized) and maximized state.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LookWindowState {
+    pub width: f32,
+    pub height: f32,
+    pub maximized: bool,
+}
+
 /// DirectLook ayarları (varsayılanlar QuickLook'unkiler).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -36,6 +57,8 @@ pub struct LookSettings {
     pub look_auto_reload: bool,
     /// Another file shown in the open window gives it that file's size (off; issue 4759). Off: the window keeps its size (PR 1773).
     pub look_fit_each_file: bool,
+    /// Initial size and maximized state when a new DirectLook window opens (default: fit to file).
+    pub look_open_size: LookOpenSize,
     pub look_focus_on_open: bool,
     pub look_transition: bool,
     pub look_software_render: bool,
@@ -78,6 +101,7 @@ impl Default for LookSettings {
             look_show_reload: false,
             look_auto_reload: false,
             look_fit_each_file: false,
+            look_open_size: LookOpenSize::Fit,
             look_focus_on_open: false,
             look_transition: true,
             look_software_render: false,
@@ -187,6 +211,68 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut LookSettings)) {
     }
 }
 
+/// Separate file for the remembered preview window state (`LookOpenSize::Remember`).
+/// Kept out of `directlook.toml` so DirectLook's own window saves can never race with rustyfiles'
+/// Settings page writing user preferences (and never trigger `LookSettings` observers on window close).
+pub fn window_state_path() -> Option<PathBuf> {
+    crate::settings::app_dir().map(|d| d.join("directlook-window.toml"))
+}
+
+pub fn load_last_window() -> Option<LookWindowState> {
+    window_state_path().and_then(|p| load_last_window_from(&p))
+}
+
+pub(crate) fn load_last_window_from(p: &Path) -> Option<LookWindowState> {
+    let text = rf_core::read_config(p).ok()?;
+    match toml::from_str::<LookWindowState>(&text) {
+        Ok(state) => Some(state),
+        Err(e) => {
+            log::warn!("directlook-window.toml: {e}");
+            None
+        }
+    }
+}
+
+/// Coalesces rapid `directlook-window.toml` writes so out-of-order background tasks can never
+/// overwrite a newer window state.
+static LAST_WINDOW_PENDING: parking_lot::Mutex<Option<LookWindowState>> = parking_lot::Mutex::new(None);
+static LAST_WINDOW_WRITE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+pub fn save_last_window(state: LookWindowState) {
+    *LAST_WINDOW_PENDING.lock() = Some(state);
+    flush_last_window();
+}
+
+/// Completes any pending `directlook-window.toml` write (also awaited in `cx.on_app_quit`).
+pub fn flush_last_window() {
+    let _guard = LAST_WINDOW_WRITE.lock();
+    let Some(latest) = LAST_WINDOW_PENDING.lock().take() else { return };
+    if let Some(p) = window_state_path() {
+        let _ = save_last_window_to(&p, latest);
+    }
+}
+
+fn save_last_window_to(p: &Path, state: LookWindowState) -> std::io::Result<()> {
+    static SEQ: parking_lot::Mutex<u64> = parking_lot::Mutex::new(0);
+    let mut n = SEQ.lock();
+    *n += 1;
+    let text = toml::to_string_pretty(&state).map_err(std::io::Error::other)?;
+    let tmp = p.with_extension(format!("toml.{}.{}.tmp", std::process::id(), *n));
+    let r = (|| {
+        if let Some(dir) = p.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, p).inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
+    })();
+    if let Err(e) = &r {
+        log::warn!("directlook window state: cannot write {}: {e}", p.display());
+    }
+    r
+}
+
 /// Bu süreçteki kopya (yoksa diskten okunur).
 pub fn get(cx: &mut App) -> &LookSettings {
     if cx.try_global::<LookSettings>().is_none() {
@@ -197,12 +283,13 @@ pub fn get(cx: &mut App) -> &LookSettings {
 
 #[cfg(test)]
 mod tests {
-    use super::LookSettings;
+    use super::{LookOpenSize, LookSettings, LookWindowState, load_last_window_from, save_last_window_to};
 
     #[test]
     fn defaults_follow_quicklook() {
         let s = LookSettings::default();
         assert!(!s.look_topmost && !s.look_system_wide && !s.look_fit_each_file && !s.look_keys_from_list && s.look_hold_to_close && s.look_transition && !s.look_focus_on_open);
+        assert_eq!(s.look_open_size, LookOpenSize::Fit);
         assert_eq!(s.look_ext_blocklist, ".insv");
         assert_eq!(s.look_volume, 1.0);
         assert!(!s.look_muted);
@@ -216,14 +303,29 @@ mod tests {
         let mut s = LookSettings::default();
         s.look_topmost = false;
         s.look_volume = 0.5;
+        s.look_open_size = LookOpenSize::Remember;
         s.save_to(&p).unwrap();
         assert_eq!(LookSettings::load_from(&p), s);
         // eski/eksik/bilinmeyen alanlar: varsayılanla doldurulur, dosya bozuk sayılmaz
         std::fs::write(&p, "look_topmost = false\nbilinmeyen = 3\n").unwrap();
         let l = LookSettings::load_from(&p);
-        assert!(!l.look_topmost && l.look_transition);
+        assert!(!l.look_topmost && l.look_transition && l.look_open_size == LookOpenSize::Fit);
         // dosya yok: varsayılan
         assert_eq!(LookSettings::load_from(&dir.join("yok.toml")), LookSettings::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn last_window_state_round_trips_and_ignores_corrupt_files() {
+        let dir = std::env::temp_dir().join(format!("rf-lookcfg-win-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("directlook-window.toml");
+        assert_eq!(load_last_window_from(&p), None);
+        let state = LookWindowState { width: 960.0, height: 640.0, maximized: true };
+        save_last_window_to(&p, state).unwrap();
+        assert_eq!(load_last_window_from(&p), Some(state));
+        std::fs::write(&p, "not valid toml = [").unwrap();
+        assert_eq!(load_last_window_from(&p), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
