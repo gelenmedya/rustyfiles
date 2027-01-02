@@ -503,7 +503,7 @@ fn build_cells(t: &DiskTree, m: Metric, kids: &[u32], w: f32, h: f32) -> Vec<Cel
 }
 
 /// A check box as the file list draws it: ticked, a dash (some of the rows), or empty.
-fn check_box(id: impl Into<ElementId>, on: bool, some: bool, p: &Palette, label: impl Into<SharedString>) -> Stateful<Div> {
+pub(crate) fn check_box(id: impl Into<ElementId>, on: bool, some: bool, p: &Palette, label: impl Into<SharedString>) -> Stateful<Div> {
     rf_ui::a11y::checkbox(div().id(id), label, on)
         .size(px(16.))
         .flex_shrink_0()

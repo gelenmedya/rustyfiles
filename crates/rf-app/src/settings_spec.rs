@@ -77,6 +77,7 @@ pub(crate) enum Page {
     Organizer,
     Language,
     Updates,
+    Presets,
     Backup,
     Performance,
     Permissions,
@@ -89,7 +90,7 @@ pub(crate) enum Page {
 
 #[cfg_attr(not(test), allow(dead_code))]
 impl Page {
-    pub(crate) const ALL: [Page; 60] = [
+    pub(crate) const ALL: [Page; 61] = [
         Page::Overview,
         Page::WindowsExplorer, Page::WindowsStartup, Page::WindowsDialogs,
         Page::AppearanceTheme, Page::AppearanceGlass, Page::AppearanceText, Page::AppearanceWindow, Page::AppearanceBars,
@@ -104,7 +105,7 @@ impl Page {
         Page::Shortcuts, Page::ShortcutsGlobal, Page::Mouse, Page::HyperMouse,
         Page::AddonStore, Page::AddonHyperDownload, Page::AddonHyperTask, Page::AddonInalterm, Page::AddonHypersnip,
         Page::AddonHyperdrive, Page::Ferry, Page::Organizer,
-        Page::Language, Page::Updates, Page::Backup, Page::Performance, Page::Permissions, Page::Tools, Page::Diagnostics,
+        Page::Language, Page::Updates, Page::Presets, Page::Backup, Page::Performance, Page::Permissions, Page::Tools, Page::Diagnostics,
         Page::Privacy,
         Page::About, Page::Help,
     ];
@@ -165,6 +166,7 @@ impl Page {
             Page::Organizer => "addons/organizer",
             Page::Language => "system/language",
             Page::Updates => "system/updates",
+            Page::Presets => "system/presets",
             Page::Backup => "system/backup",
             Page::Performance => "system/performance",
             Page::Permissions => "system/permissions",
@@ -282,6 +284,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     // 1.2 appearance/text
     p("font", Some(AppearanceText), Top),
     p("text_percent", Some(AppearanceText), Top),
+    p("own_text_size", Some(AppearanceText), State),
     p("sidebar_text_percent", Some(AppearanceText), Top),
     p("sidebar_icon_px", Some(AppearanceText), Top),
     p("compact_window", Some(AppearanceText), Top),
@@ -944,6 +947,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     // (Settings' own memory, design 1.14 since M26: the last changes the Overview offers to undo, and the page it opens on)
     p("settings_recent", None, Bookkeeping),
     p("settings_page", None, Bookkeeping),
+    p("preset_active", None, Bookkeeping),
     ]
 };
 

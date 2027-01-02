@@ -162,8 +162,13 @@ impl SettingsExt for Settings {
     }
 
     fn apply_text_size(&self) {
-        TEXT_PERCENT.store(crate::themes::text_percent().unwrap_or(self.text_percent), Ordering::Relaxed);
+        TEXT_PERCENT.store(text_size(self, crate::themes::text_percent()), Ordering::Relaxed);
     }
+}
+
+/// The size the windows' text has with a theme that sets the size `theme`: the theme's, unless the user kept their own.
+pub(crate) fn text_size(s: &Settings, theme: Option<u16>) -> u16 {
+    theme.filter(|_| !s.own_text_size).unwrap_or(s.text_percent)
 }
 
 /// The renderer mode a process runs in. The dock (a process of its own, three small windows) is kept on the graphics card when the
@@ -330,7 +335,7 @@ pub fn prewarm_icon_pack(cx: &mut App) {
 /// DirectLook is a separate process and may already be showing a preview.
 pub(crate) fn window_theme_changed(old: &Settings, new: &Settings) -> bool {
     old.theme != new.theme || old.theme_folder != new.theme_folder || old.accent_color != new.accent_color
-        || old.menu_material != new.menu_material || old.font != new.font || old.text_percent != new.text_percent
+        || old.menu_material != new.menu_material || old.font != new.font || old.text_percent != new.text_percent || old.own_text_size != new.own_text_size
         || old.windows_file_explorer_theme != new.windows_file_explorer_theme || old.explorer_metrics != new.explorer_metrics
 }
 

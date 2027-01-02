@@ -18694,6 +18694,11 @@ impl Render for FolderView {
                 }
             }))
             .on_action(cx.listener(|this, _: &ClearSelection, window, cx| {
+                // (a preset's summary has Enter and Esc for itself)
+                if *this.location() == Location::Settings && crate::settings_view::preset_summary_on_screen(cx) {
+                    cx.propagate();
+                    return;
+                }
                 // an open convert ring takes Esc for itself: it goes away and the selection stays (it is what the ring was opened for)
                 if this.ring.escape() {
                     cx.notify();
@@ -18725,7 +18730,9 @@ impl Render for FolderView {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &OpenSelected, window, cx| {
-                if this.renaming.is_some() {
+                if *this.location() == Location::Settings && crate::settings_view::preset_summary_on_screen(cx) {
+                    cx.propagate();
+                } else if this.renaming.is_some() {
                     this.commit_rename(window, cx)
                 } else if this.parent_row_focused(cx) {
                     // Enter on the ".." row is Up

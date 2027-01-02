@@ -2001,6 +2001,10 @@ pub struct Settings {
     /// the current font size is too large". It sets the windows' base size, which the texts are measured in.
     #[serde(skip_serializing_if = "is_hundred")]
     pub text_percent: u16,
+    /// `text_percent` goes before the size the theme sets: the text's size was left out when a preset was put on (issue 4728). Another
+    /// theme picked ends it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub own_text_size: bool,
     /// The season's decorations (the New Year's: snow on the Dock's islands, ice on the search fields), drawn only while the season an
     /// update turned on holds (`seasonal::SEASON`). Off by default (2026-12-13: a look that changes by itself should be asked for):
     /// while a season holds, a notice strip offers it once (`notices`). Settings > General > Seasonal.
@@ -3096,6 +3100,21 @@ pub struct Settings {
     /// The address of the Settings page shown last (`dock/look`); empty: Settings opens on the Overview.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub settings_page: String,
+    /// The preset this PC runs on (rf-app's `presets`); `None`: none was applied or saved here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset_active: Option<ActivePreset>,
+}
+
+/// A preset that was applied or saved on this PC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ActivePreset {
+    pub id: String,
+    /// When it was put on or saved here, in ms.
+    pub since: i64,
+    /// What was not taken from it on purpose: the keys of parts, and "theme_folder" where this PC kept a theme of its own. A setting
+    /// of these that differs is no change to the preset.
+    pub without: Vec<String>,
 }
 
 /// Settings -> Files: the number after the name of several items renamed to one name with F2 (issue 5754).
@@ -3489,6 +3508,7 @@ impl Default for Settings {
             cursor_shake_size: rf_win::cursor_blur::SHAKE_SIZE,
             font: None,
             text_percent: 100,
+            own_text_size: false,
             seasonal_decor: false,
             seasonal_decor_no_dock: false,
             seasonal_desktop_snow: false,
@@ -3910,6 +3930,7 @@ impl Default for Settings {
             ferry_auto_accept_trusted: true,
             settings_recent: Vec::new(),
             settings_page: String::new(),
+            preset_active: None,
         }
     }
 }

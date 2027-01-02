@@ -31,6 +31,7 @@ pub(crate) fn switch(s: &mut Settings, name: String, next: Option<Appearance>) {
     }
     s.before_bundle = next.map(|a| a.apply(s));
     s.theme_folder = name;
+    s.own_text_size = false;
 }
 
 pub(crate) fn select(name: String, cx: &mut gpui::App) {

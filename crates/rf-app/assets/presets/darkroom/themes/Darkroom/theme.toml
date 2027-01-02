@@ -1,0 +1,32 @@
+# Darkroom. Neutral black and greys with no colour of their own, so that pictures are judged by their own colours.
+# Made for the dark theme with Background material: Solid.
+
+text_percent = 93
+
+# corner rounding: read by versions that know it, others skip it
+[shape]
+radius_scale = 0.25
+
+[dark]
+window_bg = "#161616"
+titlebar_bg = "#161616"
+sidebar_bg = "#161616"
+content_bg = "#0E0E0E"
+address_bar_bg = "#1E1E1E"
+card_bg = "#1E1E1E"
+bar_bg = "#161616"
+tile_bg = "#1A1A1A"
+tile_hover = "#262626"
+border = "#2E2E2E"
+divider = "#242424"
+text = "#D6D6D6"
+text_secondary = "#AEAEAE"
+text_tertiary = "#969696"
+accent = "#BDBDBD"
+accent_text = "#111111"
+hover = "#FFFFFF12"
+pressed = "#FFFFFF20"
+selection = "#FFFFFF2E"
+selection_border = "#FFFFFF80"
+tab_active = "#2A2A2A"
+danger = "#D98C84"

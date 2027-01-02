@@ -1,0 +1,54 @@
+# Minimal. One quiet ground for the whole window, a soft slate accent, nothing boxed in.
+# Made for the dark and the light theme with Background material: Solid.
+
+# corner rounding: read by versions that know it, others skip it
+[shape]
+radius_scale = 0.75
+
+[dark]
+window_bg = "#1E1E1E"
+titlebar_bg = "#1E1E1E"
+sidebar_bg = "#1E1E1E"
+content_bg = "#1E1E1E"
+bar_bg = "#1E1E1E"
+address_bar_bg = "#282828"
+card_bg = "#262626"
+tile_bg = "#252525"
+tile_hover = "#2E2E2E"
+border = "#FFFFFF14"
+divider = "#FFFFFF0D"
+text = "#E3E3E3"
+text_secondary = "#B4B4B4"
+text_tertiary = "#9A9A9A"
+accent = "#9DB4C7"
+accent_text = "#15202A"
+hover = "#FFFFFF0C"
+pressed = "#FFFFFF18"
+selection = "#9DB4C72B"
+selection_border = "#9DB4C766"
+tab_active = "#2C2C2C"
+danger = "#F0958C"
+
+[light]
+window_bg = "#FBFBFB"
+titlebar_bg = "#FBFBFB"
+sidebar_bg = "#FBFBFB"
+content_bg = "#FBFBFB"
+bar_bg = "#FBFBFB"
+address_bar_bg = "#F2F2F2"
+card_bg = "#FFFFFF"
+tile_bg = "#F4F4F4"
+tile_hover = "#ECECEC"
+border = "#00000014"
+divider = "#0000000D"
+text = "#222222"
+text_secondary = "#5A5A5A"
+text_tertiary = "#6B6B6B"
+accent = "#4A6379"
+accent_text = "#FFFFFF"
+hover = "#0000000A"
+pressed = "#00000014"
+selection = "#4A637924"
+selection_border = "#4A637966"
+tab_active = "#EFEFEF"
+danger = "#B3372B"

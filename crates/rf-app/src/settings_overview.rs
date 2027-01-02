@@ -473,6 +473,12 @@ fn undo(field: &str, old: &str, cx: &mut App) {
     };
     settings::update(cx, move |s| *s = back);
     // (the undo is no change of its own to remember)
+    seen(cx);
+}
+
+/// Takes the settings as they are now for seen, so that what just changed is not listed under "Recently changed" (an undo, a preset
+/// with its hundred settings).
+pub(crate) fn seen(cx: &mut App) {
     let now = toml::Table::try_from(cx.global::<Settings>()).ok().map(|t| (settings::changes(), t));
     SEEN.with(|x| *x.borrow_mut() = now);
 }

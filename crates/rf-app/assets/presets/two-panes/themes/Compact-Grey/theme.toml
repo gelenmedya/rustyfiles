@@ -1,0 +1,33 @@
+# Compact Grey. As many rows on screen as possible: small text, flat greys, nearly square. For two panes all day.
+# Made for the dark theme with Background material: Solid.
+
+font = "Segoe UI"
+text_percent = 80
+
+# corner rounding: read by versions that know it, others skip it
+[shape]
+radius_scale = 0.25
+
+[dark]
+window_bg = "#303030"
+titlebar_bg = "#202020"
+sidebar_bg = "#303030"
+content_bg = "#2B2B2B"
+address_bar_bg = "#212121"
+card_bg = "#303030"
+bar_bg = "#303030"
+tile_bg = "#363636"
+tile_hover = "#404040"
+border = "#4A4A4A"
+divider = "#3A3A3A"
+text = "#E8E8E8"
+text_secondary = "#D6D6D6"
+text_tertiary = "#ADADAD"
+accent = "#4C9BE0"
+accent_text = "#0B1722"
+hover = "#FFFFFF12"
+pressed = "#FFFFFF1E"
+selection = "#1A7FDB99"
+selection_border = "#5AA0E0"
+tab_active = "#376691"
+danger = "#FF7B7B"

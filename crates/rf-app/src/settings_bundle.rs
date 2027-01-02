@@ -12,7 +12,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 const SETTINGS: &str = "settings.toml";
-const THEMES: &str = "themes/";
+pub(crate) const THEMES: &str = "themes/";
 const MAX_SETTINGS: u64 = 8 << 20;
 const MAX_THEMES: usize = 128;
 
@@ -28,7 +28,7 @@ pub fn is_bundle(path: &Path) -> bool {
 }
 
 /// A theme's name read from a file: one folder name, and not one of the hidden folders an unfinished install leaves.
-fn theme_name(name: &str) -> bool {
+pub(crate) fn theme_name(name: &str) -> bool {
     !name.starts_with('.') && rf_core::rename::validate(name).is_ok()
 }
 
@@ -78,6 +78,25 @@ fn theme_files(dir: &Path, theme: &str, left_out: &mut Vec<String>) -> Result<Ve
     Ok(files)
 }
 
+/// Hands each file of the theme `theme` of the folder `root` to `take`, as (name in the zip, what is in it), and what a theme cannot
+/// hold to `left_out`.
+pub(crate) fn each_theme_file(root: &Path, theme: &str, left_out: &mut Vec<String>, take: &mut dyn FnMut(&str, &[u8]) -> Result<()>) -> Result<()> {
+    let mut left = THEME_LIMIT;
+    for (path, name) in theme_files(&root.join(theme), theme, left_out)? {
+        let limit = member_limit(&name).unwrap_or(0).min(left);
+        let mut bytes = Vec::new();
+        std::fs::File::open(&path).and_then(|f| f.take(limit + 1).read_to_end(&mut bytes)).with_context(|| path.display().to_string())?;
+        let size = bytes.len() as u64;
+        if size > limit || (size == 0 && !name.contains("LICENSE") && name != "NOTICE.txt") || (name.ends_with(".png") && check_png(&path, &name).is_err()) {
+            left_out.push(format!("{theme}\\{}", name.replace('/', "\\")));
+            continue;
+        }
+        left -= size;
+        take(&name, &bytes)?;
+    }
+    Ok(())
+}
+
 /// Writes the settings and the themes `names` of the folder `root` to `dest`. Gives back the files that were left out because no
 /// theme can hold them (the import would refuse them). `dest` is replaced only by a finished file.
 pub fn write(dest: &Path, settings: &str, root: &Path, names: &[String]) -> Result<Vec<String>> {
@@ -99,20 +118,10 @@ pub fn write(dest: &Path, settings: &str, root: &Path, names: &[String]) -> Resu
                 left_out.push(theme.clone());
                 continue;
             }
-            let mut left = THEME_LIMIT;
-            for (path, name) in theme_files(&root.join(theme), theme, &mut left_out)? {
-                let limit = member_limit(&name).unwrap_or(0).min(left);
-                let mut bytes = Vec::new();
-                std::fs::File::open(&path).and_then(|f| f.take(limit + 1).read_to_end(&mut bytes)).with_context(|| path.display().to_string())?;
-                let size = bytes.len() as u64;
-                if size > limit || (size == 0 && !name.contains("LICENSE") && name != "NOTICE.txt") || (name.ends_with(".png") && check_png(&path, &name).is_err()) {
-                    left_out.push(format!("{theme}\\{}", name.replace('/', "\\")));
-                    continue;
-                }
-                left -= size;
+            each_theme_file(root, theme, &mut left_out, &mut |name, bytes| {
                 zip.start_file(format!("{THEMES}{theme}/{name}"), options)?;
-                zip.write_all(&bytes)?;
-            }
+                Ok(zip.write_all(bytes)?)
+            })?;
         }
         zip.finish()?.sync_all()?;
         std::fs::rename(&part, dest)?;
@@ -152,29 +161,32 @@ pub fn read(path: &Path, root: Option<&Path>) -> Result<Exported> {
     Ok(Exported { settings, new_themes })
 }
 
+/// Unpacks the theme `name` of the file `path` into the themes folder `root` under the name `to`, whole or not at all, and never over a
+/// theme that is there. Blocking.
+pub(crate) fn install_theme(path: &Path, root: &Path, name: &str, to: &str) -> Result<()> {
+    ensure!(theme_name(name) && theme_name(to), "no folder name");
+    let target = root.join(to);
+    ensure!(!target.try_exists()?, "theme folder already exists");
+    std::fs::create_dir_all(root)?;
+    let mut zip = rf_archive::ZipArchive::new(std::io::BufReader::new(std::fs::File::open(path)?))?;
+    let stage = root.join(format!(".{to}.{}.install", std::process::id()));
+    std::fs::create_dir(&stage)?;
+    let result = unpack(&mut zip, &format!("{THEMES}{name}/"), &stage, &|| false).and_then(|files| {
+        ensure!(files > 0, "an empty theme");
+        Ok(std::fs::rename(&stage, &target)?)
+    });
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+    result
+}
+
 /// Unpacks the themes `names` of the exported file `path` into the themes folder `root`, each one whole or not at all. Gives back
 /// those that could not be. Blocking.
 pub fn install_themes(path: &Path, root: &Path, names: &[String]) -> Vec<String> {
-    let one = |name: &String| -> Result<()> {
-        ensure!(theme_name(name), "no folder name");
-        let target = root.join(name);
-        ensure!(!target.try_exists()?, "theme folder already exists");
-        std::fs::create_dir_all(root)?;
-        let mut zip = rf_archive::ZipArchive::new(std::io::BufReader::new(std::fs::File::open(path)?))?;
-        let stage = root.join(format!(".{name}.{}.install", std::process::id()));
-        std::fs::create_dir(&stage)?;
-        let result = unpack(&mut zip, &format!("{THEMES}{name}/"), &stage, &|| false).and_then(|files| {
-            ensure!(files > 0, "an empty theme");
-            Ok(std::fs::rename(&stage, &target)?)
-        });
-        if result.is_err() {
-            let _ = std::fs::remove_dir_all(&stage);
-        }
-        result
-    };
     names
         .iter()
-        .filter(|n| match one(n) {
+        .filter(|n| match install_theme(path, root, n, n) {
             Ok(()) => false,
             Err(e) => {
                 log::warn!("import settings: the theme {n} could not be taken: {e:#}");

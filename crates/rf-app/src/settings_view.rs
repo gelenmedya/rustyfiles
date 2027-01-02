@@ -767,7 +767,7 @@ const SOURCES: &[(Page, &[Sub])] = &[
     (Page::Actions, &[Sub::Shortcuts, Sub::ShortcutsGlobal]),
     (Page::Files, &[Sub::FilesView, Sub::FilesBehaviour, Sub::AppearanceBars, Sub::FilesDelete, Sub::FilesArchives, Sub::FilesCopy, Sub::FileSearch, Sub::GeneralLanguage, Sub::FilesSizes, Sub::AppearanceSidebar, Sub::Aliases]),
     (Page::Appearance, &[Sub::AppearanceTheme, Sub::AppearanceGlass, Sub::AppearanceText, Sub::AppearanceWindow, Sub::Tabs, Sub::AppearanceBars, Sub::AppearanceSidebar, Sub::FilesView, Sub::FilesPreview, Sub::AppearanceHome]),
-    (Page::Advanced, &[Sub::FilesArchives, Sub::GeneralBackup, Sub::WindowsStartup, Sub::FilesCopy, Sub::FilesDelete, Sub::Performance, Sub::WindowsExplorer, Sub::Admin, Sub::WindowsDialogs, Sub::Diagnostics, Sub::Developer, Sub::Privacy]),
+    (Page::Advanced, &[Sub::FilesArchives, Sub::Presets, Sub::GeneralBackup, Sub::WindowsStartup, Sub::FilesCopy, Sub::FilesDelete, Sub::Performance, Sub::WindowsExplorer, Sub::Admin, Sub::WindowsDialogs, Sub::Diagnostics, Sub::Developer, Sub::Privacy]),
     (Page::Look, &[Sub::LookWindow, Sub::LookContent]),
     // (nothing: the speed test's cards come with Diagnostics' other rows from Page::Advanced; from here too they showed twice,
     // Discord, Mystic, 2026-12-25)
@@ -999,8 +999,19 @@ fn remember(trail: &mut Vec<(Place, Pixels)>, page: (Place, Pixels)) {
     trail.push(page);
 }
 
+/// The page shown starts at its top again (what is on it became something else).
+pub(crate) fn page_to_top() {
+    PAGE_SCROLL.with(|s| {
+        if let Some(scroll) = s.borrow().as_ref() {
+            scroll.set_offset(Point::default());
+        }
+    });
+}
+
 /// [`open_place`] without the step in Back's trail (Back itself).
 fn show_place(place: Place, cx: &mut App) {
+    // (a click on Presets in the list leaves a preset's summary for the list of presets, as another page does)
+    crate::presets::page::close_summary(cx);
     // (a page opened with no query in the box leaves a chip's list: with a query the chip stays, so Back finds the same results)
     if ui(cx).query_now.is_empty() {
         let u = ui(cx);
@@ -1170,14 +1181,28 @@ fn shows_results_again(ev: &rf_ui::input::InputEvent) -> bool {
     matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Focus)
 }
 
+/// Whether the page is what is drawn, and not the search's results or a chip's list over it.
+fn page_on_screen(query: &str, result_for: Option<&str>, chip: bool) -> bool {
+    shows_page(query, result_for) && !(query.is_empty() && chip)
+}
+
+/// Whether a preset's summary is what the user sees: it has the keys and Back for itself only then. Under the search's results it
+/// stays as it was left.
+pub(crate) fn preset_summary_on_screen(cx: &App) -> bool {
+    crate::presets::page::summary_shown(cx) && cx.try_global::<Ui>().is_some_and(|u| u.at.sub == Some(Sub::Presets) && page_on_screen(&u.query_now, u.result_for.as_deref(), u.filter.is_some()))
+}
+
 /// Whether [`go_up`] has somewhere to go (for the Back button's look).
 pub(crate) fn can_go_back(cx: &App) -> bool {
-    cx.try_global::<Ui>().is_some_and(|u| back_step(&u.query_now, u.result_for.as_deref(), !u.trail.is_empty()) != BackStep::Leave)
+    preset_summary_on_screen(cx) || cx.try_global::<Ui>().is_some_and(|u| back_step(&u.query_now, u.result_for.as_deref(), !u.trail.is_empty()) != BackStep::Leave)
 }
 
 /// Back in Settings (the tab's Back, Alt+Left, the mouse's back button): from a page opened from the search back to its results;
 /// else to the page before this one, where it was scrolled to. False when the tab's own Back is to go on.
 pub fn go_up(cx: &mut App) -> bool {
+    if preset_summary_on_screen(cx) && crate::presets::page::close_summary(cx) {
+        return true;
+    }
     let step = { let u = ui(cx); back_step(&u.query_now, u.result_for.as_deref(), !u.trail.is_empty()) };
     match step {
         BackStep::Results => show_results(cx),
@@ -2130,7 +2155,7 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
     }
     // (a filter chip with an empty box is a list of its own, M29: the Changed view, or every new, experimental or admin setting)
     let (filter, filter_page) = (ui(cx).filter, ui(cx).filter_page);
-    let page_shown = shows_page(&query, ui(cx).result_for.as_deref()) && !(query.is_empty() && filter.is_some());
+    let page_shown = page_on_screen(&query, ui(cx).result_for.as_deref(), filter.is_some());
     // a query of one letter, or of little words and verbs only ("how do i", "turn off"), shows nothing (design 3.2, 3.7): no
     // results, no "no setting matches", and no category dimmed from the first key pressed
     let searchable = crate::settings_search::is_searchable(&query);
@@ -2324,10 +2349,16 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
     let mut path: Option<AnyElement> = None;
     let mut blurb: Option<AnyElement> = None;
     let mut title_chip: Option<AnyElement> = None;
+    // (a preset's summary: a page of its own over the list of presets, with its name and buttons above what scrolls)
+    let mut head: Option<AnyElement> = None;
     let (title, body): (String, Vec<AnyElement>) = if page_shown {
         match at.sub {
             // (a category with no sub-page on this system: the list does not show it, so nothing asks for it but an old link)
             None => (cat_name.to_string(), Vec::new()),
+            Some(Sub::Presets) if crate::presets::page::summary_shown(cx) => {
+                head = crate::presets::page::summary_head(p, cx);
+                (String::new(), crate::presets::page::summary(p, cx).unwrap_or_default())
+            }
             Some(sub) => {
                 let info = nav::info(sub);
                 // the path on top, when the category has several pages (design 4.2: a click opens its first page)
@@ -2358,6 +2389,9 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
                     // (the search's filter chips, M29: here too, so the lists they make are a click away without typing)
                     body.push(crate::settings_changed::chips(p, None, None));
                     body.extend(crate::settings_overview::page(p, &s, cx));
+                } else if sub == Sub::Presets {
+                    // (no setting of its own to reset either)
+                    body.extend(build_sub(sub, p, &s, cx));
                 } else {
                     body.extend(build_sub(sub, p, &s, cx));
                     body.extend(related_rows(p, sub));
@@ -2403,6 +2437,10 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
         };
         (title, rows)
     };
+    let summary_keys = head.is_some().then(|| crate::presets::page::summary_focus(window, cx)).flatten();
+    if head.is_none() {
+        crate::presets::page::keyboard_back(window, cx);
+    }
     h_flex()
         .size_full()
         .relative()
@@ -2431,12 +2469,25 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
             div().relative().flex_shrink_0().h_full().child(nav).child(Scrollbar::vertical("settings-nav-scrollbar", &nav_scroll, ScrollbarMode::Always)),
         )
         .child(
+            v_flex().flex_1().min_w_0().h_full().when_some(summary_keys, |d, focus| {
+                let on_page = focus.clone();
+                let (next, back) = (focus.clone(), focus.clone());
+                d.track_focus(&focus)
+                    .on_key_down(move |ev, window, cx| {
+                        let on_page = on_page.is_focused(window);
+                        crate::presets::page::summary_key(ev, on_page, window, cx)
+                    })
+                    // (the window's own Tab goes to the address bar and the list: the boxes could not be reached, and from there Space and
+                    // Escape were no longer the summary's)
+                    .on_action(move |_: &crate::actions::FocusNextPane, window, cx| crate::workspace::tab_within(&next, false, window, cx))
+                    .on_action(move |_: &crate::actions::FocusPrevPane, window, cx| crate::workspace::tab_within(&back, true, window, cx))
+            }).children(head).child(
             // the page scrolls with a scrollbar over its right edge (issue 86: on Windows 10 nothing showed there was more below)
             div()
                 .relative()
+                .w_full()
                 .flex_1()
-                .min_w_0()
-                .h_full()
+                .min_h_0()
                 .child(
                     {
                         let scroll_seen = scroll.clone();
@@ -2472,7 +2523,7 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
                                     .size_full(),
                                 )
                                 .children(path)
-                                .child(
+                                .when(!title.is_empty(), |d| d.child(
                                     h_flex()
                                         .w_full()
                                         .min_w_0()
@@ -2482,7 +2533,7 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
                                         .pb(space::SM)
                                         .child(typography::TITLE.apply(div()).min_w_0().when(crate::i18n::active().is_rtl(), |d| d.flex()).child(title))
                                         .children(title_chip),
-                                )
+                                ))
                                 .children(blurb)
                                 .children(body),
                         )
@@ -2493,7 +2544,7 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
                     // lists show theirs only while scrolling, as Windows does, but a settings page that is only a wheel turn away
                     // from more settings should show that there is more
                     Scrollbar::vertical("settings-scrollbar", scroll, ScrollbarMode::Always),
-                ),
+                )),
         )
         .into_any_element()
 }
@@ -9214,6 +9265,17 @@ fn lsw(id: &'static str, p: &Palette, on: bool, set: fn(&mut LookSettings, bool)
     switch(id, p, on, move |_, cx| look_update(cx, |s| set(s, !on)))
 }
 
+/// All of DirectLook's settings at once (a preset), told to it as its switches tell it.
+pub(crate) fn set_look(look: LookSettings, cx: &mut App) {
+    look_update(cx, |s| *s = look);
+}
+
+/// What the switch of DirectLook in the whole system does beside its setting.
+pub(crate) fn set_look_wide(on: bool) {
+    look_starts_with_windows(on);
+    crate::look::ipc::send(crate::look::ipc::Msg::Wake, true);
+}
+
 fn look_update(cx: &mut App, f: impl FnOnce(&mut LookSettings)) {
     crate::look::config::update(cx, f);
     crate::look::ipc::send(crate::look::ipc::Msg::Reload, false);
@@ -9761,6 +9823,11 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         if dfm_on { row } else { inert_with_line(p, 50., t!("Yalnızca “{x}” açıkken işe yarar.").replace("{x}", t!("Klasörler, Win+E ve Dosya Gezgini rustyfiles'ta açılsın")), row) }
     };
     let mut out: Vec<AnyElement> = Vec::new();
+    // (it reads the presets' folder: only for the page itself, and for the search, which reads nothing)
+    if collecting() || ui(cx).at.sub == Some(Sub::Presets) {
+        part_at(out.len(), Sub::Presets);
+        out.extend(crate::presets::page::page(p, s, cx));
+    }
     part_at(out.len(), Sub::GeneralBackup);
     out.extend(vec![
         link_row(p, "export", L::Upload, t!("Ayarları dışa aktar"), None, |window, cx| pick_into(window, cx, t!("Ayarları dışa aktar"), PickTarget::Export)),
@@ -12308,11 +12375,14 @@ mod placement_tests {
     /// D1268: a result picked from the search opens its page with the query kept; typing again, or Back, shows the results.
     #[test]
     fn a_picked_result_shows_its_page_until_the_query_changes() {
-        use super::shows_page;
+        use super::{page_on_screen, shows_page};
         assert!(shows_page("", None), "no search: the page");
         assert!(!shows_page("arşiv", None), "a search: the results");
         assert!(shows_page("arşiv", Some("arşiv")), "a result picked for this query: its page");
         assert!(!shows_page("arşivler", Some("arşiv")), "the query changed since: the results again");
+        // (what is under the results or a chip's list takes neither the keys nor Back)
+        assert!(page_on_screen("", None, false) && page_on_screen("arşiv", Some("arşiv"), true));
+        assert!(!page_on_screen("arşiv", None, false) && !page_on_screen("", None, true));
     }
 
     /// The speed test showed twice on Diagnostics: its old page and Page::Advanced both gave it (Discord, Mystic, 2026-12-25).

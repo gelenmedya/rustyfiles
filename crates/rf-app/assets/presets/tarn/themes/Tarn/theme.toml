@@ -1,0 +1,33 @@
+# Tarn. Calm and roomy: tall rows, larger text, soft round corners, outlines you barely see. For reading rather than for density.
+# Made for the dark theme with Background material: Solid.
+
+font = "Segoe UI Variable Text"
+text_percent = 106
+
+# corner rounding: read by versions that know it, others skip it
+[shape]
+radius_scale = 1.0
+
+[dark]
+window_bg = "#1B2430"
+titlebar_bg = "#1B2430"
+sidebar_bg = "#1B2430"
+content_bg = "#202B38"
+address_bar_bg = "#253243"
+card_bg = "#28364A"
+bar_bg = "#202B38"
+tile_bg = "#2A394D"
+tile_hover = "#334660"
+border = "#B4C3D41A"
+divider = "#B4C3D412"
+text = "#E6EDF5"
+text_secondary = "#B4C3D4"
+text_tertiary = "#98ABC0"
+accent = "#7FC8D9"
+accent_text = "#0E2028"
+hover = "#7FC8D90F"
+pressed = "#7FC8D91F"
+selection = "#7FC8D926"
+selection_border = "#7FC8D959"
+tab_active = "#2A3A4F"
+danger = "#FF9A93"

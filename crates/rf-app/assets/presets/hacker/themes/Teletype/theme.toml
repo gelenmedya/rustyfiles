@@ -1,0 +1,57 @@
+# Teletype. A terminal that shows files, easy on the eyes: one fixed-width font, sage green on dark green-grey, square corners.
+# Made for the dark theme with Background material: Solid.
+
+font = "Cascadia Mono"
+text_percent = 87
+
+# corner rounding: read by versions that know it, others skip it
+[shape]
+radius_scale = 0.0
+
+[dark]
+window_bg = "#131815"
+titlebar_bg = "#131815"
+sidebar_bg = "#131815"
+content_bg = "#171D19"
+address_bar_bg = "#1B221D"
+card_bg = "#1D2520"
+bar_bg = "#171D19"
+tile_bg = "#202923"
+tile_hover = "#29352D"
+border = "#2F3D34"
+divider = "#242E28"
+text = "#B9CFBC"
+text_secondary = "#93AD98"
+text_tertiary = "#849E89"
+accent = "#86C294"
+accent_text = "#0E1A12"
+hover = "#86C29414"
+pressed = "#86C29424"
+selection = "#86C2942B"
+selection_border = "#86C29480"
+tab_active = "#243029"
+danger = "#E08D84"
+
+[[file_colors]]
+extensions = ["rs", "py", "js", "ts", "json", "toml", "html", "css", "cmd"]
+color = "#C3D6A8"
+
+[[file_colors]]
+extensions = ["png", "jpg", "jpeg", "gif", "webp", "svg", "psd"]
+color = "#94C2B6"
+
+[[file_colors]]
+extensions = ["mp4", "mkv", "avi", "mov"]
+color = "#D3BF8E"
+
+[[file_colors]]
+extensions = ["mp3", "wav", "flac", "ogg"]
+color = "#CFCB9A"
+
+[[file_colors]]
+extensions = ["zip", "7z", "rar", "gz"]
+color = "#97A392"
+
+[[file_colors]]
+extensions = ["pdf", "docx", "xlsx", "md", "txt"]
+color = "#B9CFBC"
