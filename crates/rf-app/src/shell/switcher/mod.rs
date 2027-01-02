@@ -40,9 +40,18 @@ pub use view::{SwitcherView, forget_icons};
 /// The command-line argument that shows the switcher once.
 pub const ARG: &str = "--switcher-preview";
 
+/// Which layout and behaviour the switcher opens with (issue 4151).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SwitcherMode {
+    #[default]
+    AltTab,
+    TaskView,
+}
+
 /// What the switcher is asked to open with.
 #[derive(Clone)]
 pub struct OpenRequest {
+    pub mode: SwitcherMode,
     pub scope: Scope,
     /// Shift+Tab opened it: start on the oldest window instead of the previous one.
     pub backwards: bool,
@@ -58,8 +67,85 @@ pub struct OpenRequest {
 
 impl Default for OpenRequest {
     fn default() -> Self {
-        OpenRequest { scope: Scope::AllWindows, backwards: false, hooked: false, on_closed: None }
+        OpenRequest { mode: SwitcherMode::AltTab, scope: Scope::AllWindows, backwards: false, hooked: false, on_closed: None }
     }
+}
+
+/// Chooses the layout for `mode`: compact floating grid for Alt+Tab, full work area for Task View (issue 4151).
+pub(crate) fn layout_for(mode: SwitcherMode, count: usize, work: rf_win::dock::Rect, scale: f32) -> layout::Layout {
+    match mode {
+        SwitcherMode::AltTab => layout::plan(count, work, scale),
+        SwitcherMode::TaskView => layout::plan_task_view(count, work, scale),
+    }
+}
+
+/// Window background material for Task View: uses Windows 11 Acrylic (`Blurred`) when
+/// "Glass behind the switcher" is on, HyperGlass is not active, and system materials are
+/// available; otherwise `Transparent` (with `dock_switcher_glass` off, the view paints an
+/// opaque solid panel matching Alt+Tab, issue 1874, issue 4151).
+pub(crate) fn task_view_window_background(glass_setting: bool, use_hyperglass: bool, materials_available: bool) -> WindowBackgroundAppearance {
+    if glass_setting && !use_hyperglass && materials_available {
+        WindowBackgroundAppearance::Blurred
+    } else {
+        WindowBackgroundAppearance::Transparent
+    }
+}
+
+fn preview_mode(arg: Option<&str>) -> SwitcherMode {
+    if arg.is_some_and(|a| a.eq_ignore_ascii_case("taskview")) {
+        SwitcherMode::TaskView
+    } else {
+        SwitcherMode::AltTab
+    }
+}
+
+/// When replacing an open switcher (such as Task View -> Alt+Tab), the dismissed switcher window may still
+/// hold foreground until Windows finishes removing it, leaving `front_listed` false. Promotes the previously
+/// active window back to index 0 so Alt+Tab skips it and Alt+` scopes to its app (issue 4151).
+fn restore_front_from_previous(
+    items: &mut [rf_win::switcher::SwitchItem],
+    front_listed: &mut bool,
+    inherited_previous: Option<isize>,
+) {
+    if *front_listed {
+        return;
+    }
+    let Some(prev) = inherited_previous else { return };
+    if let Some(idx) = items.iter().position(|it| it.hwnd == prev) {
+        items[..=idx].rotate_right(1);
+        *front_listed = true;
+    }
+}
+
+/// What `open()` does when a switcher is already open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AlreadyOpenAction {
+    /// Leave the active switcher open and report success.
+    KeepOpen,
+    /// Dismiss the active switcher synchronously and open the requested mode (issue 4151).
+    Replace,
+}
+
+fn action_when_already_open(active_mode: SwitcherMode, req_mode: SwitcherMode) -> AlreadyOpenAction {
+    if active_mode != req_mode {
+        AlreadyOpenAction::Replace
+    } else {
+        AlreadyOpenAction::KeepOpen
+    }
+}
+
+/// Whether replacing an open switcher must hand foreground back to its remembered window before
+/// removing the old window: true when the replacement stays backgrounded (Task View -> hooked
+/// Alt+Tab), false when the replacement takes foreground itself (Alt+Tab -> Task View) (issue 4151).
+fn should_restore_foreground_on_replace(incoming_takes_front: bool) -> bool {
+    !incoming_takes_front
+}
+
+/// Foreground handle passed to `geo::restore_to` when closing or replacing the switcher: a
+/// non-passive card menu is a separate focused window of our process, so `foreground_root()`
+/// reports the menu instead of the switcher window while it is open (issue 4151).
+fn foreground_for_restore(fg: isize, panel: isize, had_focused_menu: bool) -> isize {
+    if had_focused_menu { panel } else { fg }
 }
 
 /// Why the switcher closes.
@@ -75,6 +161,7 @@ pub enum Closing {
 
 struct Active {
     handle: WindowHandle<SwitcherView>,
+    mode: SwitcherMode,
     on_closed: Option<Rc<dyn Fn(Closing, &mut App)>>,
 }
 impl Global for Active {}
@@ -84,29 +171,90 @@ pub fn is_open(cx: &App) -> bool {
     cx.has_global::<Active>()
 }
 
-/// `--switcher-preview`: the switcher once, as if the chord had been pressed. False when no window could be made (the caller then
-/// ends the process: a preview without a window would stay in memory with nothing to see and nothing to click).
-pub fn open_preview(cx: &mut App) -> bool {
-    open(OpenRequest::default(), cx)
+/// Tears down the currently open switcher synchronously so another mode can open cleanly without
+/// colliding with its thumbnails, glass, or foreground window. When `restore_foreground` is true
+/// (replacing Task View with a backgrounded hooked Alt+Tab), hands foreground back to the remembered
+/// window while the old switcher still owns Win32 foreground permission, before removing it. Returns
+/// the previous foreground window remembered by the dismissed switcher, if any (issue 4151).
+fn dismiss_active_now(restore_foreground: bool, cx: &mut App) -> Option<isize> {
+    let (active, on_closed) = cx.try_global::<Active>().map(|a| (a.handle, a.on_closed.clone()))?;
+    cx.remove_global::<Active>();
+    let ids = active
+        .update(cx, |v, window, cx| {
+            let menu_open = crate::fluent_menu::is_open_for(window.window_handle().window_id(), cx);
+            let had_focused_menu = menu_open && v.menu_took_focus();
+            if menu_open {
+                crate::fluent_menu::close(window, cx);
+            }
+            let ids = (v.hwnd(), v.previous(), had_focused_menu);
+            v.teardown(cx);
+            ids
+        })
+        .ok();
+    if let Some((old_hwnd, prev, had_focused_menu)) = ids {
+        if restore_foreground {
+            // Run outside `active.update` so a synchronous WM_ACTIVATE from SetForegroundWindow never
+            // re-enters a borrowed SwitcherView, while `old_hwnd` (or its card menu) still holds
+            // foreground (issue 4151).
+            let fg = foreground_for_restore(rf_win::dock::foreground_root(), old_hwnd, had_focused_menu);
+            if let Some(target) = geo::restore_to(prev, fg, old_hwnd, geo::exists(prev)) {
+                geo::give_back(target);
+            }
+        }
+        let _ = active.update(cx, |_, window, _| window.remove_window());
+    }
+    if let Some(f) = on_closed {
+        f(Closing::Cancelled, cx);
+    }
+    ids.map(|(_, prev, _)| prev)
 }
 
-/// Win+Tab with no Explorer (issue 4366): the first press opens the switcher to stay and every later press while it is open
-/// steps the selection forward. The keyboard layer takes each Win+Tab press before the switcher window can see the Tab key
-/// so a later press that only asked to open again left the selection where it was.
+/// `--switcher-preview` (Alt+Tab) or `--switcher-preview taskview` (Task View, issue 4151): shows the switcher once,
+/// as if the chord had been pressed. False when no window could be made (the caller then ends the process:
+/// a preview without a window would stay in memory with nothing to see and nothing to click).
+pub fn open_preview(cx: &mut App) -> bool {
+    let mode = preview_mode(std::env::args().nth(2).as_deref());
+    open(OpenRequest { mode, ..Default::default() }, cx)
+}
+
+/// Win+Tab with no Explorer (issue 4151, issue 4366): opens Task View when closed, toggles it closed when Task View
+/// is already open, and replaces Alt+Tab cleanly when Alt+Tab is open.
 pub fn open_task_view(cx: &mut App) -> bool {
-    if is_open(cx) {
-        apply_effect(Effect::Step { backwards: false }, cx);
+    if cx.try_global::<Active>().is_some_and(|a| a.mode == SwitcherMode::TaskView) {
+        close(Closing::Cancelled, cx);
         return true;
     }
-    open(OpenRequest::default(), cx)
+    open(OpenRequest { mode: SwitcherMode::TaskView, ..Default::default() }, cx)
 }
 
-/// Opens the switcher (does nothing when it is open). The windows are listed now, the panel is made on the monitor under the
-/// pointer and shown, and the pictures are registered once it is on the screen. False when it could not be opened (no monitor
-/// under the pointer, the window could not be made); true when it is open, already or now.
+/// Opens the switcher (replaces an open switcher of the other mode; leaves an open switcher of the
+/// same mode open while updating any new `on_closed` callback). The windows are listed now, the panel
+/// is made on the monitor under the pointer and shown, and the pictures are registered once it is on
+/// the screen. False when it could not be opened (no monitor under the pointer, the window could not
+/// be made); true when it is open, already or now.
 pub fn open(req: OpenRequest, cx: &mut App) -> bool {
-    if is_open(cx) {
-        return true;
+    let hooked = req.hooked;
+    // (read before the switcher's own window is there)
+    let take_front = !hooked || rf_win::switcher::pointer_is_held();
+    let mut inherited_previous = None;
+    if let Some(active_mode) = cx.try_global::<Active>().map(|a| a.mode) {
+        match action_when_already_open(active_mode, req.mode) {
+            AlreadyOpenAction::KeepOpen => {
+                if let Some(on_closed) = req.on_closed {
+                    // Pressing Alt+Tab again while Alt+Tab is open (e.g. sticky after a right-click)
+                    // attaches the new chord's close callback so Escape or clicking ends that chord cleanly.
+                    let prev_cb = cx.update_global::<Active, _>(|a, _| a.on_closed.replace(on_closed));
+                    if let Some(f) = prev_cb {
+                        f(Closing::Cancelled, cx);
+                    }
+                }
+                return true;
+            }
+            AlreadyOpenAction::Replace => {
+                let restore_foreground = should_restore_foreground_on_replace(take_front);
+                inherited_previous = dismiss_active_now(restore_foreground, cx).filter(|&h| h != 0 && geo::exists(h));
+            }
+        }
     }
     // Hand off any active internal desktop file drag to Windows OLE drag while the desktop window
     // still holds foreground and mouse capture, so switching windows via Alt+Tab keeps the drag alive.
@@ -122,11 +270,20 @@ pub fn open(req: OpenRequest, cx: &mut App) -> bool {
         listing.keep_monitor(mon.handle, rf_win::dock::monitors::monitor_of_window);
     }
     let listed_at = started.elapsed();
-    let previous = rf_win::dock::foreground_root();
+    restore_front_from_previous(&mut listing.items, &mut listing.front_listed, inherited_previous);
+    let previous = inherited_previous.unwrap_or_else(rf_win::dock::foreground_root);
     let mut session = Session::open_from(listing.items, req.scope, req.backwards, listing.front_listed);
-    let plan = layout::plan(session.items().len(), mon.work, mon.scale());
+    let mode = req.mode;
+    let plan = layout_for(mode, session.items().len(), mon.work, mon.scale());
     session.fit(&plan);
     let dark = rf_win::accent::system_is_dark();
+    let glass = cx.try_global::<crate::settings::Settings>().is_none_or(|s| s.dock_switcher_glass);
+    let use_hyperglass = glass && crate::glass_watch::PopupGlass::dock_panel_gets_glass();
+    let window_background = match mode {
+        SwitcherMode::AltTab => WindowBackgroundAppearance::Transparent,
+        SwitcherMode::TaskView => task_view_window_background(glass, use_hyperglass, crate::settings::materials_available()),
+    };
+    let use_acrylic = window_background == WindowBackgroundAppearance::Blurred;
 
     let display = DisplayId::new(mon.handle as u64);
     let (w, h) = plan.window_logical();
@@ -141,18 +298,15 @@ pub fn open(req: OpenRequest, cx: &mut App) -> bool {
         is_movable: false,
         is_resizable: false,
         is_minimizable: false,
-        window_background: WindowBackgroundAppearance::Transparent,
+        window_background,
         // (opened by the hook it is never the active window, and GPUI would draw it at 30 frames a second: the selection slides)
         inactive_frame_interval: None,
         ..Default::default()
     };
-    let hooked = req.hooked;
-    // (read before the switcher's own window is there)
-    let take_front = !hooked || rf_win::switcher::pointer_is_held();
     let only_monitor = (req.scope == Scope::AllWindows && cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_switcher_this_monitor)).then_some(mon.handle);
     let opened = cx.open_window_sync(opts, move |window, cx| {
         cx.new(|cx| {
-            let mut view = SwitcherView::new(session, plan, mon.work, previous, dark, hooked, window, cx);
+            let mut view = SwitcherView::new(mode, session, plan, mon.work, previous, dark, hooked, use_acrylic, window, cx);
             view.only_monitor = only_monitor;
             view
         })
@@ -171,12 +325,24 @@ pub fn open(req: OpenRequest, cx: &mut App) -> bool {
         // the switcher and take the foreground at the press (choosing activates the target itself)
         rf_win::window::answer_no_activate(hwnd);
     }
-    cx.set_global(Active { handle, on_closed: req.on_closed });
+    cx.set_global(Active { handle, mode, on_closed: req.on_closed });
     let counts = listing.counts;
     let took = listing.took;
     // (showing, ordering and focusing a window send it messages: from a task, with nothing borrowed, like the dock's panels)
     cx.spawn(async move |cx| {
+        let still_active = cx.update(|cx| cx.try_global::<Active>().is_some_and(|a| a.handle == handle));
+        if !still_active || !rf_win::window::exists(hwnd) {
+            return;
+        }
         rf_win::window::set_dark_mode(hwnd, dark);
+        if mode == SwitcherMode::TaskView {
+            if use_acrylic {
+                // Full-work-area Acrylic overlay: remove GPUI's rounded corners and border without turning off DWM backdrop (issue 4151).
+                rf_win::window::set_square_no_border(hwnd);
+            } else {
+                rf_win::window::set_no_system_frame(hwnd);
+            }
+        }
         rf_win::switcher::mark_shell_window(hwnd);
         // (it stands there cloaked until its glass and its pictures are drawn: `SwitcherView::reveal_when_drawn`)
         rf_win::glass::set_opening(hwnd, true);
@@ -265,26 +431,31 @@ pub fn close(how: Closing, cx: &mut App) {
             }
             _ => None,
         };
-        let gone = cx.update(|cx| {
-            active
+        cx.update(|cx| {
+            let gone = active
                 .update(cx, |v, window, cx| {
-                    if crate::fluent_menu::is_open_for(window.window_handle().window_id(), cx) {
+                    let menu_open = crate::fluent_menu::is_open_for(window.window_handle().window_id(), cx);
+                    let had_focused_menu = menu_open && v.menu_took_focus();
+                    if menu_open {
                         crate::fluent_menu::close(window, cx);
                     }
-                    let ids = (v.hwnd(), v.previous());
+                    let ids = (v.hwnd(), v.previous(), had_focused_menu);
                     v.teardown(cx);
-                    window.remove_window();
                     ids
                 })
-                .ok()
-        });
-        if let (Some((hwnd, previous)), Closing::Cancelled) = (gone, how) {
-            // Escape: the window that was in front is in front again (a click elsewhere or another program's window is left alone)
-            let fg = rf_win::dock::foreground_root();
-            if let Some(target) = geo::restore_to(previous, fg, hwnd, geo::exists(previous)) {
-                geo::give_back(target);
+                .ok();
+            if let Some((hwnd, previous, had_focused_menu)) = gone {
+                if how == Closing::Cancelled {
+                    // Escape or Win+Tab toggle: hand foreground back while the switcher (or its card
+                    // menu) still holds foreground permission, before removing the window (issue 4151).
+                    let fg = foreground_for_restore(rf_win::dock::foreground_root(), hwnd, had_focused_menu);
+                    if let Some(target) = geo::restore_to(previous, fg, hwnd, geo::exists(previous)) {
+                        geo::give_back(target);
+                    }
+                }
+                let _ = active.update(cx, |_, window, _| window.remove_window());
             }
-        }
+        });
         match outcome {
             Some(Outcome::Done) | None => {}
             Some(Outcome::Gone) => log::debug!("switcher: the chosen window is gone"),
@@ -307,5 +478,162 @@ mod tests {
         use std::future::{pending, ready};
         assert_eq!(block_on(within(pending::<u8>(), ready(()))), None);
         assert_eq!(block_on(within(ready(7u8), pending())), Some(7));
+    }
+
+    #[test]
+    fn opening_the_other_mode_replaces_the_open_switcher_while_the_same_mode_stays_open() {
+        use super::{AlreadyOpenAction, SwitcherMode, action_when_already_open};
+        assert_eq!(
+            action_when_already_open(SwitcherMode::TaskView, SwitcherMode::AltTab),
+            AlreadyOpenAction::Replace,
+            "Alt+Tab replaces an open Task View"
+        );
+        assert_eq!(
+            action_when_already_open(SwitcherMode::AltTab, SwitcherMode::TaskView),
+            AlreadyOpenAction::Replace,
+            "Win+Tab replaces an open Alt+Tab"
+        );
+        assert_eq!(
+            action_when_already_open(SwitcherMode::AltTab, SwitcherMode::AltTab),
+            AlreadyOpenAction::KeepOpen,
+            "pressing Alt+Tab again while Alt+Tab is open keeps it open instead of giving up the chord"
+        );
+        assert_eq!(
+            action_when_already_open(SwitcherMode::TaskView, SwitcherMode::TaskView),
+            AlreadyOpenAction::KeepOpen,
+            "opening Task View again keeps it open"
+        );
+    }
+
+    #[test]
+    fn replacing_task_view_with_hooked_alt_tab_restores_foreground_while_replacing_with_task_view_does_not() {
+        use super::should_restore_foreground_on_replace;
+        assert!(
+            should_restore_foreground_on_replace(false),
+            "backgrounded hooked Alt+Tab asks the dismissed Task View to hand foreground back first"
+        );
+        assert!(
+            !should_restore_foreground_on_replace(true),
+            "a replacement that takes foreground itself does not restore the old foreground first"
+        );
+    }
+
+    #[test]
+    fn switcher_preview_opens_task_view_only_when_taskview_is_passed() {
+        use super::{SwitcherMode, preview_mode};
+        assert_eq!(preview_mode(None), SwitcherMode::AltTab, "plain --switcher-preview opens Alt+Tab");
+        assert_eq!(preview_mode(Some("alttab")), SwitcherMode::AltTab, "other arguments open Alt+Tab");
+        assert_eq!(preview_mode(Some("taskview")), SwitcherMode::TaskView, "taskview opens Task View");
+        assert_eq!(preview_mode(Some("TaskView")), SwitcherMode::TaskView, "taskview matching is case-insensitive");
+    }
+
+    #[test]
+    fn task_view_requests_acrylic_only_when_glass_setting_is_on_hyperglass_is_off_and_materials_exist() {
+        use super::task_view_window_background;
+        use gpui::WindowBackgroundAppearance;
+        assert_eq!(
+            task_view_window_background(true, false, true),
+            WindowBackgroundAppearance::Blurred,
+            "Acrylic is used when glass setting is on, HyperGlass is off, and system materials are available"
+        );
+        assert_eq!(
+            task_view_window_background(false, false, true),
+            WindowBackgroundAppearance::Transparent,
+            "turning off glass behind the switcher never requests Acrylic even when system materials exist"
+        );
+        assert_eq!(
+            task_view_window_background(false, true, true),
+            WindowBackgroundAppearance::Transparent,
+            "turning off glass behind the switcher stays transparent"
+        );
+        assert_eq!(
+            task_view_window_background(true, true, true),
+            WindowBackgroundAppearance::Transparent,
+            "HyperGlass keeps the window transparent"
+        );
+        assert_eq!(
+            task_view_window_background(true, false, false),
+            WindowBackgroundAppearance::Transparent,
+            "without system materials the window stays transparent"
+        );
+        assert_eq!(
+            task_view_window_background(true, true, false),
+            WindowBackgroundAppearance::Transparent,
+            "HyperGlass without system materials stays transparent"
+        );
+    }
+
+    #[test]
+    fn replacing_task_view_promotes_the_previous_window_when_foreground_was_not_listed() {
+        use super::restore_front_from_previous;
+        use rf_win::switcher::SwitchItem;
+
+        let item = |hwnd| SwitchItem {
+            hwnd,
+            title: format!("win {hwnd}"),
+            pid: hwnd as u32,
+            exe: None,
+            app_id: None,
+            group: format!("app-{hwnd}"),
+            minimized: false,
+            suspended: false,
+            other_desktop: false,
+        };
+
+        let mut items = vec![item(10), item(20), item(30)];
+        let mut front_listed = false;
+        restore_front_from_previous(&mut items, &mut front_listed, Some(20));
+        assert!(front_listed, "previous window found in the list counts as the front window");
+        assert_eq!(
+            items.iter().map(|i| i.hwnd).collect::<Vec<_>>(),
+            vec![20, 10, 30],
+            "previous window rotates to index 0 while preserving the order of the rest"
+        );
+
+        let mut already_front = vec![item(10), item(20)];
+        let mut listed = true;
+        restore_front_from_previous(&mut already_front, &mut listed, Some(20));
+        assert_eq!(
+            already_front.iter().map(|i| i.hwnd).collect::<Vec<_>>(),
+            vec![10, 20],
+            "an already listed foreground window is not reordered"
+        );
+
+        let mut from_desktop = vec![item(10), item(20)];
+        let mut desktop_listed = false;
+        restore_front_from_previous(&mut from_desktop, &mut desktop_listed, Some(99));
+        assert!(!desktop_listed, "a previous window outside the list leaves front_listed false");
+    }
+
+    #[test]
+    fn a_focused_card_menu_still_lets_cancel_restore_the_previous_window() {
+        use super::foreground_for_restore;
+        use rf_win::dock::panel as geo;
+
+        let panel = 100;
+        let menu = 200;
+        let prev = 300;
+        let other = 400;
+
+        let fg_with_menu = foreground_for_restore(menu, panel, true);
+        assert_eq!(
+            geo::restore_to(prev, fg_with_menu, panel, true),
+            Some(prev),
+            "closing or replacing while a focused card menu holds foreground restores the previous window"
+        );
+
+        let fg_other_app = foreground_for_restore(other, panel, false);
+        assert_eq!(
+            geo::restore_to(prev, fg_other_app, panel, true),
+            None,
+            "without a focused card menu, another program in front is left alone"
+        );
+
+        let fg_panel = foreground_for_restore(panel, panel, false);
+        assert_eq!(
+            geo::restore_to(prev, fg_panel, panel, true),
+            Some(prev),
+            "with the switcher itself in front, cancel restores the previous window"
+        );
     }
 }
