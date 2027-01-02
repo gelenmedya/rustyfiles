@@ -2015,6 +2015,7 @@ fn toolbar_icon_of(key: &str) -> L {
         "sort" => L::ArrowUpDown,
         "view" => L::LayoutGrid,
         "preview" => L::PanelRight,
+        "groups" => L::ChevronsDownUp,
         _ => L::Settings,
     }
 }
@@ -6345,8 +6346,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     )));
     let (bar_hidden, bar_extra) = (s.toolbar_hidden.clone(), s.toolbar_extra.clone());
     let commands = s.toolbar_commands.clone();
-    let explorer = s.windows_file_explorer_theme;
-    let bar_order = crate::toolbar_layout::order(&s.toolbar_order, explorer);
+    let bar_order = crate::toolbar_layout::bar_order(s);
     let bar_looks = s.toolbar_look.clone();
     let icon_size = s.toolbar_icon_size;
     // the switch and the buttons it shows stand together (issue 111)
@@ -6361,7 +6361,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         move || {
             use crate::toolbar_layout::{Look, SEP};
             // (key, id, label, off unless asked for)
-            const BUTTONS: [(&str, &str, &str, bool); 41] = [
+            const BUTTONS: [(&str, &str, &str, bool); 42] = [
                 ("new", "tb-new", "Yeni", false),
                 ("newfolder", "tb-newfolder", "Yeni klasör", true),
                 ("cut", "tb-cut", "Kes", false),
@@ -6398,6 +6398,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 ("viewphotos", "tb-viewphotos", "Fotoğraf görünümü", true),
                 ("viewcolumns", "tb-viewcolumns", "Sütun görünümü", true),
                 ("more", "tb-more", "Diğer", false),
+                ("groups", "tb-groups", "Tüm grupları daralt / genişlet", false),
                 ("filter", "tb-filter", "Filtrele", false),
                 ("sort", "tb-sort", "Sırala ve gruplandır", false),
                 ("view", "tb-view", "Görünüm", false),
@@ -6440,8 +6441,14 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                         .collect()
                 })
             };
-            let set_order = move |o: Vec<String>, cx: &mut App| settings::update(cx, move |s| s.toolbar_order = o);
-            // up and down for the entry at `i` of the left group (issue 373: "move it to another position")
+            // (the order has every button, those at the right too: their old list of their own has nothing left to say, issue 7657)
+            let set_order = move |o: Vec<String>, cx: &mut App| {
+                settings::update(cx, move |s| {
+                    s.toolbar_order = o;
+                    s.toolbar_right_order.clear();
+                })
+            };
+            // up and down for the entry at `i` (issue 373: "move it to another position")
             let arrows = |i: usize| {
                 let (up, down) = (bar_order.clone(), bar_order.clone());
                 h_flex()
@@ -6474,7 +6481,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             ));
             // (Windows' own pictures and the pictures in the accent colour are with their kind now: Window › Windows' own icons and
             // the accent colour of Theme and colours, M22)
-            // the left group in its order, lines included
+            // the buttons in their order, lines included
             for (i, name) in bar_order.iter().enumerate() {
                 // where the right side begins: what is under it stands at the right of the bar (issue 405)
                 if name == crate::toolbar_layout::GAP {
@@ -6488,25 +6495,16 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                     continue;
                 }
                 let Some((key, id, label, optional)) = button_of(name) else { continue };
-                let controls = h_flex().gap_2().items_center().child(look_box(key)).child(arrows(i)).child(shown_switch(key, id, optional));
-                rows.push(sub_icon(&pp, toolbar_icon_of(key), crate::i18n::t(label), None, controls.into_any_element()));
-            }
-            // the right group: shown or not, the look of Sort and View, and its order (issue 405)
-            let right = crate::toolbar_layout::right_order(&s.toolbar_right_order, explorer);
-            for (i, key) in right.iter().enumerate() {
-                let Some((key, id, label, optional)) = button_of(key) else { continue };
-                let (up, down) = (right.clone(), right.clone());
-                let set_right = |o: Vec<String>, cx: &mut App| settings::update(cx, move |s| s.toolbar_right_order = o);
-                let arrows = h_flex()
-                    .gap_1()
-                    .child(icon_button(("tb-r-up", i), &pp, L::ChevronUp, t!("Yukarı taşı"), move |_, cx| set_right(crate::toolbar_layout::moved(&up, i, true), cx)))
-                    .child(icon_button(("tb-r-down", i), &pp, L::ChevronDown, t!("Aşağı taşı"), move |_, cx| set_right(crate::toolbar_layout::moved(&down, i, false), cx)));
-                let controls = h_flex().gap_2().items_center().when(matches!(key, "sort" | "view"), |d| d.child(look_box(key))).child(arrows).child(shown_switch(key, id, optional));
+                // (these three are always their picture)
+                let has_look = !matches!(key, "filter" | "preview" | "groups");
+                let controls = h_flex().gap_2().items_center().when(has_look, |d| d.child(look_box(key))).child(arrows(i)).child(shown_switch(key, id, optional));
                 // (View's button: "Görünüm" is "Appearance" in English, which is also a category of Settings; design 2.3)
                 let label = if key == "view" { crate::i18n::tx("Görünüm", "View") } else { crate::i18n::t(label) };
-                rows.push(sub_icon(&pp, toolbar_icon_of(key), label, None, controls.into_any_element()));
+                // (the button that folds the groups is there only while the list is in groups, issue 4637)
+                let note = (key == "groups").then(|| t!("Liste gruplara ayrılınca araç çubuğunda görünür"));
+                rows.push(sub_icon(&pp, toolbar_icon_of(key), label, note, controls.into_any_element()));
             }
-            // (Settings, when it is not in either group, stands in the address row: its switch is under "Address bar buttons")
+            // (Settings, when it is not in the order, stands in the address row: its switch is under "Address bar buttons")
             // the More menu's Exit (issue 443)
             let exit_shown = !bar_hidden.iter().any(|k| k == crate::ctx_menu::MORE_EXIT);
             rows.push(sub(
@@ -6518,22 +6516,6 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                         s.toolbar_hidden.retain(|k| k != crate::ctx_menu::MORE_EXIT);
                         if exit_shown {
                             s.toolbar_hidden.push(crate::ctx_menu::MORE_EXIT.to_string());
-                        }
-                    })
-                }),
-            ));
-            // the button that folds the groups, at the right of the bar while the list is in groups (issue 4637)
-            let groups_shown = !bar_hidden.iter().any(|k| k == "groups");
-            rows.push(sub_icon(
-                &pp,
-                L::ChevronsDownUp,
-                t!("Tüm grupları daralt / genişlet"),
-                Some(t!("Liste gruplara ayrılınca araç çubuğunun sağında görünür")),
-                switch("tb-groups", &pp, groups_shown, move |_, cx| {
-                    settings::update(cx, |s| {
-                        s.toolbar_hidden.retain(|k| k != "groups");
-                        if groups_shown {
-                            s.toolbar_hidden.push("groups".to_string());
                         }
                     })
                 }),
@@ -6568,10 +6550,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         cx,
     )));
     // the buttons beside the address bar (issue 438: the Settings button's switch was among the toolbar's, but it stands there)
-    let in_toolbar = |key: &str| {
-        crate::toolbar_layout::order(&s.toolbar_order, explorer).iter().any(|o| o == key)
-            || crate::toolbar_layout::right_order(&s.toolbar_right_order, explorer).iter().any(|r| r == key)
-    };
+    let in_toolbar = |key: &str| crate::toolbar_layout::bar_order(s).iter().any(|o| o == key);
     if !in_toolbar("settings") {
         let settings_shown = s.toolbar_extra.iter().any(|k| k == "settings");
         let pp = p.clone();

@@ -1486,11 +1486,12 @@ pub struct Settings {
     /// Buttons of the command bar that are off unless asked for ("newfolder", "terminal",
     /// "hidden", "refresh").
     pub toolbar_extra: Vec<String>,
-    /// The order of the command bar's left group, with "sep" for a line (`toolbar_layout`; issues 373, 248, 258). Empty: the
-    /// default order.
+    /// The order of the command bar's buttons, with "sep" for a line and "gap" where its right side begins (`toolbar_layout`; issues
+    /// 373, 248, 258, 7657). Empty: the default order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub toolbar_order: Vec<String>,
-    /// The order of the bar's right group (filter, sort, view, preview: `toolbar_layout::right_order`, issue 405). Empty: the default.
+    /// The order of filter, sort, view and preview from when they had a list of their own (issue 405). Only read: `toolbar_order` has
+    /// them too once the bar is arranged again (issue 7657).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub toolbar_right_order: Vec<String>,
     /// How each command bar button is shown, "name=icon|text|both" (`toolbar_layout::Look`, issue 374). A button not named here is
