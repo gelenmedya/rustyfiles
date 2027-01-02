@@ -76,6 +76,8 @@ pub struct Archive {
     /// Every folder inside the archive (by its path, "" for the top) and what is directly in it.
     /// Folders the archive implies without storing them ("a/b/c.txt" alone) are made up here.
     tree: BTreeMap<String, Vec<Entry>>,
+    /// A tar's members as it lists them, a name it has twice too: where the ones selected end (see [`rf_archive::Options::members`]).
+    members: Vec<String>,
 }
 
 fn norm(p: &str) -> String {
@@ -124,7 +126,8 @@ impl Archive {
             }
         }
         let tree = tree.into_iter().map(|(k, v)| (k, v.into_values().collect())).collect();
-        Ok(Arc::new(Archive { path: p, password: opts.password, tree }))
+        let members = if rf_archive::is_tar_archive(&p) { entries.into_iter().map(|e| e.path).collect() } else { Vec::new() };
+        Ok(Arc::new(Archive { path: p, password: opts.password, tree, members }))
     }
 
     /// Whether `inner` ("" for the top, "a/b") is a folder in the archive.
@@ -210,7 +213,8 @@ impl Archive {
         &self, inner_paths: Vec<String>, dest: String, max_bytes: Option<u64>, progress: &mut dyn FnMut(rf_archive::Progress), stopped: &dyn Fn() -> bool,
     ) -> Result<u64, ArchiveError> {
         let only = inner_paths.iter().map(|p| norm(p)).collect();
-        let opts = rf_archive::Options { password: self.password.clone(), only, max_bytes, ..Default::default() };
+        let mut opts = rf_archive::Options { password: self.password.clone(), only, max_bytes, ..Default::default() };
+        opts.members = rf_archive::members_wanted(self.members.iter().map(String::as_str), &opts);
         let stats = rf_archive::extract_with(&self.path, Path::new(&dest), &opts, progress, stopped)
             .map_err(ArchiveError::from_anyhow)?;
         // (without an error, opening or copying the selection would do nothing and not say so)

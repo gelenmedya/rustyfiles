@@ -153,6 +153,9 @@ pub struct Options {
     pub only: Vec<String>,
     /// Match the spelling from the archive's own listing. Typed paths stay case-insensitive by default.
     pub only_case_sensitive: bool,
+    /// Extraction of `only` from a tar: how many of its members that is, from its listing ([`members_wanted`]). The extraction then
+    /// ends at the last one. A tar does not say what comes later, so with `None` the rest is unpacked to look for more.
+    pub members: Option<u64>,
     /// Extraction only: the most bytes written in all. A member whose stream turns out bigger than its header said stops the
     /// extraction with an error, whatever the header claimed (a private security report: a small crafted archive selected for the
     /// preview could fill the temp folder). `None`: no limit (an extraction the user asked for, with its progress and its Cancel).
@@ -944,6 +947,25 @@ fn open_stream(kind: Kind, path: &Path, counter: Rc<Cell<u64>>) -> Result<Box<dy
 
 fn is_tar(kind: Kind) -> bool {
     matches!(kind, Kind::Tar | Kind::TarGz | Kind::TarZst | Kind::TarXz | Kind::TarBz2)
+}
+
+/// Whether `path` is a tar, compressed or not: [`Options::members`] is only for these.
+pub fn is_tar_archive(path: &Path) -> bool {
+    kind_of(path).is_some_and(is_tar)
+}
+
+/// How many of the members listed as `paths` an extraction with `opts` writes, for [`Options::members`]. `None` when it writes all
+/// or none, and when a name is unsafe: the extraction has to meet that one and stop with its error.
+pub fn members_wanted<'a>(paths: impl IntoIterator<Item = &'a str>, opts: &Options) -> Option<u64> {
+    if opts.only.is_empty() {
+        return None;
+    }
+    let only = Only::new(opts);
+    let mut n = 0;
+    for path in paths {
+        n += u64::from(sanitize(path).ok()?.is_some_and(|rel| only.wants(&rel)));
+    }
+    (n > 0).then_some(n)
 }
 
 fn mtime_ms(t: SystemTime) -> i64 {
@@ -2457,6 +2479,13 @@ struct SecondName {
     mode: Option<u32>,
 }
 
+/// One of the selected members of a tar came by, if `wanted`.
+fn came(to_come: &mut Option<u64>, wanted: bool) {
+    if let Some(n) = to_come {
+        *n -= u64::from(wanted);
+    }
+}
+
 fn extract_tar(
     kind: Kind,
     archive: &Path,
@@ -2478,8 +2507,14 @@ fn extract_tar(
     let mut names = names::TarNames::default();
     // small files are written by a pool while the stream keeps decoding (see parwrite)
     let pw = parwrite::ParWriter::new(parwrite::threads(), direct::wanted(dest));
+    // The selected members still to come, when that is known.
+    let mut to_come = opts.members;
     let res = (|| -> Result<()> {
         for (at, e) in ar.entries().context(crate::tr::tr("Tar okunamadı"))?.enumerate() {
+            // (asked with the next member at hand: the one before it has been read to its end)
+            if to_come == Some(0) {
+                break;
+            }
             let mut e = e.and_then(holes::Entry::new).context(crate::tr::tr("Tar girdisi okunamadı"))?;
             pw.check()?;
             let name = names.name(&e.path_bytes());
@@ -2489,6 +2524,7 @@ fn extract_tar(
             if t.is_dir() {
                 if let Some(rel) = sanitize(&name)? {
                     ex.dir(&rel, &name, None, mode, mt)?;
+                    came(&mut to_come, ex.only.wants(&rel));
                 }
             } else if t.is_file() || t.is_contiguous() || t.is_gnu_sparse() {
                 let Some(rel) = sanitize(&name)? else { continue };
@@ -2500,6 +2536,7 @@ fn extract_tar(
                     continue;
                 }
                 there.insert(rel.clone(), (at, true));
+                came(&mut to_come, true);
                 // (one that replaces a file is written below: the pool only writes new ones)
                 if size <= parwrite::SMALL && !ex.only.settle(&rel, PathBuf::new()).1 {
                     ex.check_cancel()?;
@@ -2524,12 +2561,18 @@ fn extract_tar(
                 let Some(rel) = sanitize(&name)? else { continue };
                 // (its target is the name of a file of the archive, not a path from where it is)
                 let of = e.link_name_bytes().and_then(|to| sanitize(&names.known(&to)).ok().flatten()).unwrap_or_default();
+                // (one that leads to its own name is not in the listing)
+                came(&mut to_come, of != rel && ex.only.wants(&rel));
                 let of = stands_for.get(&of).cloned().unwrap_or(of);
                 // (what `tar -c a a` writes for the second one)
                 if of == rel {
                     continue;
                 }
                 if ex.only.wants(&rel) {
+                    // (the file it stands for did not come before it, as it should: it may come later)
+                    if !there.contains_key(&of) {
+                        to_come = None;
+                    }
                     same.push((SecondName { rel: rel.clone(), name, mtime: mt, mode }, of.clone()));
                 }
                 stands_for.insert(rel, of);
@@ -2537,6 +2580,7 @@ fn extract_tar(
                 let Some(rel) = sanitize(&name)? else { continue };
                 let to = e.link_name_bytes().unwrap_or_default();
                 ex.link(&rel, &name, to.len() as u64, &mut &to[..])?;
+                came(&mut to_come, ex.only.wants(&rel));
             }
             // pax / GNU metadata entries are consumed by the tar crate itself.
         }
@@ -6141,6 +6185,101 @@ mod tests {
         assert_eq!(fs::read(taken.join("p/one (2).txt")).unwrap(), b"content");
         assert_eq!(fs::read(taken.join("p/sub/two.txt")).unwrap(), b"content");
         assert_eq!((st.files, st.skipped), (2, 1), "only the one that leads nowhere is left out");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// One file out of a big tar unpacked all of the tar, also when that file was the first in it.
+    #[test]
+    fn a_selection_from_a_tar_ends_at_its_last_member() {
+        let d = tmp("tarends");
+        let arch = d.join("a.tar");
+        let mut tb = tar::Builder::new(File::create(&arch).unwrap());
+        let big = vec![7u8; 5 << 20];
+        // (">": a second name of that file, "@": a symbolic link)
+        let members: [(&str, &str, &[u8]); 13] = [
+            ("p/", "", b""),
+            ("p/first.txt", "", b"first"),
+            ("p/twice.txt", "", b"twice"),
+            ("p/early.txt", ">p/late.txt", b""),
+            ("p/sub/", "", b""),
+            ("p/sub/a.txt", "", b"a"),
+            ("p/sub/again.txt", ">p/first.txt", b""),
+            ("p/link", "@first.txt", b""),
+            // (the same words as the first: which of the two gets the number is up to the threads that write them)
+            ("p/twice.txt", "", b"twice"),
+            ("p/twice.txt", ">p/twice.txt", b""),
+            ("p/sub/big.bin", "", &big),
+            ("p/late.txt", "", b"late"),
+            ("rest.bin", "", &big),
+        ];
+        for (name, to, data) in members {
+            let mut h = tar::Header::new_gnu();
+            h.set_mode(if name.ends_with('/') { 0o755 } else { 0o644 });
+            h.set_mtime(1_600_000_000);
+            h.set_size(data.len() as u64);
+            if let Some(to) = to.strip_prefix(['>', '@']).filter(|t| !t.is_empty()) {
+                h.set_entry_type(if name == "p/link" { tar::EntryType::Symlink } else { tar::EntryType::Link });
+                tb.append_link(&mut h, name, to).unwrap();
+            } else {
+                h.set_entry_type(if name.ends_with('/') { tar::EntryType::Directory } else { tar::EntryType::Regular });
+                tb.append_data(&mut h, name, data).unwrap();
+            }
+        }
+        tb.into_inner().unwrap();
+        let listed: Vec<String> = list(&arch).unwrap().into_iter().map(|e| e.path).collect();
+        fn found(top: &Path, dir: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+            for (p, is_dir) in children(dir).unwrap() {
+                let rel = p.strip_prefix(top).unwrap().to_path_buf();
+                if is_dir {
+                    out.push((rel, Vec::new()));
+                    found(top, &p, out);
+                } else {
+                    out.push((rel, fs::read(&p).unwrap_or_default()));
+                }
+            }
+        }
+        // what comes out, and how far into the tar it read
+        let mut n = 0;
+        let mut run = |only: &[&str], ends: bool| {
+            let mut opts = Options { only: only.iter().map(|s| s.to_string()).collect(), ..Default::default() };
+            if ends {
+                opts.members = members_wanted(listed.iter().map(String::as_str), &opts);
+                assert!(opts.members.is_some(), "{only:?}");
+            }
+            n += 1;
+            let (out, mut read) = (d.join(format!("out{n}")), 0);
+            let stats = extract_with(&arch, &out, &opts, &mut |p| read = p.done_bytes, &|| false).unwrap();
+            let mut files = Vec::new();
+            found(&out, &out, &mut files);
+            files.sort();
+            fs::remove_dir_all(&out).unwrap();
+            (stats, files, read)
+        };
+        let all = fs::metadata(&arch).unwrap().len();
+        let near = 1 << 20;
+        for (only, most) in [
+            (&["p/first.txt"][..], near),
+            (&["p/twice.txt"], near),
+            // (a second name of a file that comes after it: the tar is read to its end, then again for that file)
+            (&["p/early.txt"], 2 * all),
+            // (and one of a file before it: read again as far as that file)
+            (&["p/sub/again.txt"], near),
+            (&["p/link", "p/first.txt"], near),
+            (&["p/sub/a.txt", "p/late.txt"], all - near),
+            (&["p/sub"], all - near),
+            (&["p"], all),
+            (&["rest.bin"], all),
+        ] {
+            let (whole, ended) = (run(only, false), run(only, true));
+            assert_eq!((&ended.0, &ended.1), (&whole.0, &whole.1), "{only:?} comes out the same");
+            assert!(!ended.1.is_empty(), "{only:?}");
+            assert!(ended.2 <= most.min(whole.2), "{only:?} read {} of {all} bytes, {} without the count", ended.2, whole.2);
+        }
+        let pick = |only: &str| Options { only: vec![only.into()], ..Default::default() };
+        assert_eq!(members_wanted(["a", "b"], &Options::default()), None, "everything");
+        assert_eq!(members_wanted(["a", "b"], &pick("c")), None, "nothing");
+        assert_eq!(members_wanted(["a", "a", "b"], &pick("a")), Some(2));
+        assert_eq!(members_wanted(["a", "../b"], &pick("a")), None, "an unsafe name still stops the extraction");
         let _ = fs::remove_dir_all(&d);
     }
 
