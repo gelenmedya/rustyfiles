@@ -2796,30 +2796,53 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
 
     private static func sizeKey(_ path: String) -> String { (AppSettings.folderSizeOnDisk ? "disk:" : "") + path }
 
-    /// The walks run here; the core lets two at a time touch each drive, so a long list doesn't
-    /// swamp a disk, and a walk stuck on one drive (a share that stopped answering) no longer
-    /// keeps the others at "Calculating…" (issue 963): this queue only has to leave room for them.
-    private static let sizeQueue: OperationQueue = {
-        let q = OperationQueue()
-        q.maxConcurrentOperationCount = 8
-        q.qualityOfService = .utility
-        return q
-    }()
+    /// The folder sizes waiting and running, by drive. The core lets two walks at a time
+    /// touch each drive and makes the rest wait inside the call, so a long list does not
+    /// swamp a disk (issue 963). Those waiting calls used to fill one shared queue of
+    /// eight, so eight folders on a slow drive could hold every place and a folder on a
+    /// fast drive never started (issue 9436). The waiting stays here instead: at most two
+    /// calls per drive are started, eight run at once in all, and a folder on another
+    /// drive starts as soon as a place is free.
+    private static var sizeWaiting: [(key: String, path: String, onDisk: Bool, drive: Int32)] = []
+    private static var sizeRunning: [Int32: Int] = [:]
+    private static var sizeRunningTotal = 0
+
+    /// The drive a folder is on, as the core reads it. A path that cannot be read shares
+    /// one bucket and its size comes back at once.
+    private static func drive(of path: String) -> Int32 {
+        var st = stat()
+        return stat(path, &st) == 0 ? st.st_dev : -1
+    }
 
     private func calculateSize(_ path: String) {
         let key = Self.sizeKey(path)
         guard !Self.sizing.contains(key), Self.rememberedSize(key, path: path) == nil else { return }
         Self.sizing.insert(key)
         reloadSize(of: path)
-        let onDisk = AppSettings.folderSizeOnDisk
-        Self.sizeQueue.addOperation {
-            let size = onDisk ? Self.sizeOnDisk(path) : folderSize(path: path)
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    Self.sizing.remove(key)
-                    Self.remember(key, path: path, size: size)
-                    // every list showing the folder (another tab, the other pane, a search)
-                    NotificationCenter.default.post(name: .rfFolderSized, object: path)
+        Self.sizeWaiting.append((key: key, path: path, onDisk: AppSettings.folderSizeOnDisk, drive: Self.drive(of: path)))
+        Self.startSizes()
+    }
+
+    /// Starts the waiting folder sizes that have a place: the first ones in line whose
+    /// drive has fewer than two running, until eight are running in all.
+    private static func startSizes() {
+        while sizeRunningTotal < 8,
+              let next = sizeWaiting.firstIndex(where: { (sizeRunning[$0.drive] ?? 0) < 2 }) {
+            let job = sizeWaiting.remove(at: next)
+            sizeRunning[job.drive, default: 0] += 1
+            sizeRunningTotal += 1
+            DispatchQueue.global(qos: .utility).async {
+                let size = job.onDisk ? Self.sizeOnDisk(job.path) : folderSize(path: job.path)
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        Self.sizing.remove(job.key)
+                        Self.remember(job.key, path: job.path, size: size)
+                        Self.sizeRunning[job.drive] = max(0, (Self.sizeRunning[job.drive] ?? 1) - 1)
+                        Self.sizeRunningTotal -= 1
+                        Self.startSizes()
+                        // every list showing the folder (another tab, the other pane, a search)
+                        NotificationCenter.default.post(name: .rfFolderSized, object: job.path)
+                    }
                 }
             }
         }
