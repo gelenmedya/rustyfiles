@@ -1264,8 +1264,13 @@ fn paste_virtual_as(
 /// The folders copies and moves are writing into right now, with when each began (see [`still_arriving`]) and the names of the
 /// items they bring (see [`arriving_names_in`]).
 #[allow(clippy::type_complexity)]
-static ARRIVING: std::sync::Mutex<Vec<(u64, std::path::PathBuf, std::time::SystemTime, Vec<String>)>> = std::sync::Mutex::new(Vec::new());
+static ARRIVING: std::sync::Mutex<Vec<(u64, std::path::PathBuf, std::time::SystemTime, Arc<TransferNames>)>> = std::sync::Mutex::new(Vec::new());
 static ARRIVING_NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+enum TransferNames {
+    Few(Vec<String>),
+    Many(HashSet<String>),
+}
 
 /// Holds a destination in [`ARRIVING`] for as long as its transfer runs.
 struct Arriving(u64);
@@ -1273,22 +1278,45 @@ impl Arriving {
     /// Holds `dest` for a transfer of `sources`: the items named as they are arrive in `dest`.
     fn bringing(dest: &std::path::Path, sources: &[std::path::PathBuf]) -> Self {
         let id = ARRIVING_NEXT.fetch_add(1, Ordering::Relaxed);
-        let names = sources.iter().filter_map(|s| s.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
-        ARRIVING.lock().unwrap().push((id, dest.to_path_buf(), std::time::SystemTime::now(), names));
+        // For a handful of files, comparing names directly is cheaper than lowercasing every visible row.
+        let names = sources.iter().filter_map(|s| s.file_name());
+        let names = if sources.len() <= 16 {
+            TransferNames::Few(names.map(|n| n.to_string_lossy().into_owned()).collect())
+        } else {
+            TransferNames::Many(names.map(|n| n.to_string_lossy().to_ascii_lowercase()).collect())
+        };
+        ARRIVING.lock().unwrap().push((id, dest.to_path_buf(), std::time::SystemTime::now(), Arc::new(names)));
         Arriving(id)
     }
 }
 impl Drop for Arriving {
     fn drop(&mut self) {
-        ARRIVING.lock().unwrap().retain(|(id, _, _, _)| *id != self.0);
+        // Release a large set of names outside the lock the list needs to draw.
+        let _finished = {
+            let mut jobs = ARRIVING.lock().unwrap();
+            jobs.iter().position(|j| j.0 == self.0).map(|i| jobs.swap_remove(i))
+        };
+    }
+}
+
+/// Share the names between redraws, so copying thousands of files doesn't copy the whole list again on every frame.
+pub struct ArrivingNames(Vec<Arc<TransferNames>>);
+
+impl ArrivingNames {
+    pub fn contains(&self, name: &str) -> bool {
+        let mut key = None;
+        self.0.iter().any(|names| match names.as_ref() {
+            TransferNames::Few(list) => list.iter().any(|n| n.eq_ignore_ascii_case(name)),
+            TransferNames::Many(set) => set.contains(key.get_or_insert_with(|| name.to_ascii_lowercase()).as_str()),
+        })
     }
 }
 
 /// The names of the items copies and moves are writing into `dir` right now (a folder copied in is listed while its files still
-/// arrive): the list marks them (Discord, 2026-12-01: "mark a folder that's still being copied into"). Empty, without a lock held
-/// long, when nothing is being written there.
-pub fn arriving_names_in(dir: &std::path::Path) -> Vec<String> {
-    ARRIVING.lock().unwrap().iter().filter(|(_, d, _, _)| d.as_path() == dir).flat_map(|(_, _, _, n)| n.iter().cloned()).collect()
+/// arrive): the list marks them (Discord, 2026-12-01: "mark a folder that's still being copied into").
+pub fn arriving_names_in(dir: &std::path::Path) -> Option<ArrivingNames> {
+    let jobs: Vec<_> = ARRIVING.lock().unwrap().iter().filter(|(_, d, _, _)| d.as_path() == dir).map(|(_, _, _, n)| n.clone()).collect();
+    (!jobs.is_empty()).then_some(ArrivingNames(jobs))
 }
 
 /// Whether `item` is still being written by a copy or move that runs now: it sits directly in that transfer's destination and was
@@ -1558,9 +1586,9 @@ fn transfer_now(
         if let Some(said) = others.clone().filter(|_| sources.is_empty()) {
             return Err(anyhow::anyhow!(said));
         }
-        let _arriving = Arriving::bringing(&dest, &rf_win::wide::long_names(&sources));
         // (a drop names items past 260 characters by their short names: the pane they leave is found by the real ones, issue 4924)
         let mut touched = rf_win::wide::long_names(&sources);
+        let _arriving = Arriving::bringing(&dest, &touched);
         touched.extend(sources.iter().filter(|s| s.to_string_lossy().contains('~')).cloned());
         noted.note(kind, &touched, &dest);
         t.set_verify(verify);
@@ -3707,6 +3735,45 @@ mod tests {
         assert_eq!(long.chars().count(), 44);
         assert!(long.starts_with("a-very-long-name") && long.ends_with(".tar.gz") && long.contains('…'), "{long}");
         assert_eq!(super::short_name("kısa.txt", 44), "kısa.txt");
+    }
+
+    #[test]
+    fn transfer_marks_follow_each_copy_in_the_same_folder() {
+        use super::{Arriving, arriving_names_in};
+        let dir = std::path::Path::new(r"Z:\sample\incoming");
+        let other = dir.join("other");
+        let first = Arriving::bringing(dir, &[dir.join("First.txt"), dir.join("Shared.txt")]);
+        let mut batch: Vec<_> = (0..32).map(|i| dir.join(format!("file-{i}"))).collect();
+        batch.extend([dir.join("SHARED.TXT"), dir.join("second.txt"), dir.join("Été.txt")]);
+        let second = Arriving::bringing(dir, &batch);
+        let _elsewhere = Arriving::bringing(&other, &[other.join("elsewhere.txt")]);
+        let both = arriving_names_in(dir).unwrap();
+        assert!(both.contains("FIRST.TXT") && both.contains("shared.txt") && both.contains("Second.txt"));
+        assert!(both.contains("ÉTé.TXT") && !both.contains("été.txt"), "only ASCII case is ignored");
+        assert!(!both.contains("elsewhere.txt"));
+        drop(first);
+        let left = arriving_names_in(dir).unwrap();
+        assert!(!left.contains("first.txt") && left.contains("shared.txt"));
+        drop(second);
+        assert!(arriving_names_in(dir).is_none());
+        assert!(arriving_names_in(&other).unwrap().contains("elsewhere.txt"));
+    }
+
+    #[test]
+    fn a_large_copy_shares_its_names_between_redraws_and_releases_them_afterwards() {
+        use super::{Arriving, arriving_names_in};
+        let dir = std::path::Path::new(r"Z:\sample\large");
+        let files: Vec<_> = (0..4096).map(|i| dir.join(format!("part-{i}"))).collect();
+        let job = Arriving::bringing(dir, &files);
+        let before = arriving_names_in(dir).unwrap();
+        let after = arriving_names_in(dir).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&before.0[0], &after.0[0]));
+        let names = std::sync::Arc::downgrade(&before.0[0]);
+        drop(job);
+        assert!(arriving_names_in(dir).is_none());
+        assert!(after.contains("PART-4095"));
+        drop((before, after));
+        assert!(names.upgrade().is_none());
     }
 
     #[test]
