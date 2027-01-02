@@ -78,6 +78,16 @@ impl<K: Clone + PartialEq> HoverTipMachine<K> {
         self.hide()
     }
 
+    fn targets(&self, key: &K) -> bool {
+        self.on_item.as_ref() == Some(key)
+            || self.shown.as_ref() == Some(key)
+            || self.dwell.as_ref().is_some_and(|(k, _)| k == key)
+    }
+
+    pub fn dismiss_if_targeted(&mut self, key: &K) -> TipOutput<K> {
+        if self.targets(key) { self.dismiss() } else { TipOutput::Nothing }
+    }
+
     pub fn input(&mut self, now_ms: u64, input: TipInput<K>) -> TipOutput<K> {
         match input {
             TipInput::Press => {
@@ -495,6 +505,16 @@ pub fn dismiss(cx: &mut App) {
         return;
     }
     let out = cx.global_mut::<HoverTipHost>().machine.dismiss();
+    act(out, cx);
+    rearm(cx);
+}
+
+/// Dismisses the card or pending dwell only when it belongs to `key`, so a scroll in another pane leaves that pane's card alone.
+pub fn dismiss_key(key: &ItemTipKey, cx: &mut App) {
+    if !cx.try_global::<HoverTipHost>().is_some_and(|h| h.machine.targets(key)) {
+        return;
+    }
+    let out = cx.global_mut::<HoverTipHost>().machine.dismiss_if_targeted(key);
     act(out, cx);
     rearm(cx);
 }
@@ -1086,6 +1106,23 @@ mod tests {
         m.input(D, TipInput::Item(Some(1)));
         assert_eq!(m.tick(2 * D), TipOutput::Show(1));
         assert_eq!(m.dismiss(), TipOutput::Hide);
+        assert_eq!(m.tick(3 * D), TipOutput::Nothing);
+    }
+
+    #[test]
+    fn dismiss_if_targeted_only_clears_the_matching_item() {
+        let mut m = HoverTipMachine::new();
+        m.input(0, TipInput::Item(Some(1)));
+        assert_eq!(m.dismiss_if_targeted(&2), TipOutput::Nothing);
+        assert_eq!(m.tick(D), TipOutput::Show(1));
+        assert_eq!(m.dismiss_if_targeted(&2), TipOutput::Nothing);
+        assert_eq!(m.shown(), Some(&1));
+        assert_eq!(m.dismiss_if_targeted(&1), TipOutput::Hide);
+        assert_eq!(m.shown(), None);
+        assert_eq!(m.tick(2 * D), TipOutput::Nothing);
+        // pending dwell is also cancelled when the key matches
+        m.input(2 * D, TipInput::Item(Some(3)));
+        assert_eq!(m.dismiss_if_targeted(&3), TipOutput::Nothing);
         assert_eq!(m.tick(3 * D), TipOutput::Nothing);
     }
 

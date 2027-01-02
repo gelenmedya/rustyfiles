@@ -312,6 +312,7 @@ impl FolderView {
     fn sync_icon_hover(&mut self, vi: usize, n: usize, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         if on {
             self.sync_ext.pointed = Some((vi, n));
+            self.hover_tip_key = None;
             crate::hover_tip::hover(None, cx);
         } else if self.sync_ext.pointed == Some((vi, n)) {
             self.sync_ext.pointed = None;

@@ -755,6 +755,20 @@ fn grid_hover_step(now: Option<(usize, u32)>, vi: usize, on: bool) -> Option<(us
     }
 }
 
+/// Whether the list, column strip or Details sideways offset moved by at least half a pixel.
+fn scroll_moved(prev: (Point<Pixels>, Point<Pixels>, f32), cur: (Point<Pixels>, Point<Pixels>, f32)) -> bool {
+    (cur.0.x - prev.0.x).abs() >= px(0.5)
+        || (cur.0.y - prev.0.y).abs() >= px(0.5)
+        || (cur.1.x - prev.1.x).abs() >= px(0.5)
+        || (cur.1.y - prev.1.y).abs() >= px(0.5)
+        || (cur.2 - prev.2).abs() >= 0.5
+}
+
+/// Whether the visible list still holds entry `ei` at row `vi` (false after a live sort, filter or delete replaced it).
+fn hover_item_still_at(visible: &[u32], active: (usize, u32)) -> bool {
+    visible.get(active.0).copied() == Some(active.1)
+}
+
 fn grid_units(rows: &[Row], cols: usize, slices: usize) -> (Vec<GridUnit>, Vec<usize>) {
     let (cols, slices) = (cols.max(1), slices.max(1));
     let (mut units, mut first_of_vi) = (Vec::new(), Vec::new());
@@ -3059,6 +3073,17 @@ pub struct FolderView {
     /// a clipped copy of the whole row, so the pointer is over one copy of a tile at a time and a hover style lit only that slice's
     /// strip of it, issue 157). The tile's fill follows this instead.
     grid_hover: Option<(usize, u32)>,
+    /// The item key last handed to `hover_tip::hover`, cleared when it leaves or the list scrolls.
+    hover_tip_key: Option<crate::hover_tip::ItemTipKey>,
+    /// Scroll offsets `(list, columns, details_h_off)` seen on the last draw, so any scroll clears a stale hover card.
+    hover_scroll_pos: (Point<Pixels>, Point<Pixels>, f32),
+    /// The single visible item `(vi, ei)` under the pointer, driving both its hover background fill and `item_hover`.
+    /// Tracking `ei` ensures a live sort, filter or delete that replaces row `vi` refreshes the hover card.
+    active_hover: Option<(usize, u32)>,
+    /// Item `(vi, ei)` hit by the pointer during the latest paint (`hover_probe`).
+    hover_hit: std::rc::Rc<std::cell::Cell<Option<(usize, u32)>>>,
+    /// Hitboxes of visible items from the latest prepaint, tested on `MouseMoveEvent` so we only redraw when the hovered item changes.
+    hover_hitboxes: std::rc::Rc<std::cell::RefCell<Vec<((usize, u32), HitboxId)>>>,
     /// The last click on an item in a column beside the list's own (`pick_in_column`), for the second click of a double click.
     col_pick: Option<ColPick>,
     /// The scroll position of the column a click was made in, for the list that takes that column's place (`pick_in_column`).
@@ -3642,6 +3667,11 @@ impl FolderView {
             hover_walk: None,
             hover_detail_serial: 0,
             grid_hover: None,
+            hover_tip_key: None,
+            hover_scroll_pos: (Point::default(), Point::default(), 0.),
+            active_hover: None,
+            hover_hit: std::rc::Rc::new(std::cell::Cell::new(None)),
+            hover_hitboxes: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
             col_pick: None,
             col_carry: None,
             place_back: None,
@@ -4290,6 +4320,7 @@ impl FolderView {
     }
 
     fn render_col_rows(&mut self, range: std::ops::Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        self.sync_hover_scroll(cx);
         let list_text = crate::settings::list_text_px(window);
         let hover_select = cx.global::<crate::settings::Settings>().select_on_hover;
         let ext = ExtDisplay::from_settings(cx.global::<crate::settings::Settings>());
@@ -4383,7 +4414,7 @@ impl FolderView {
                     .when(go_on && vi + 1 == self.visible.len(), |d| d.child(stripes_below(&p, vi % 2 == 1, 0.)))
                     // the "Recent changes heatmap" (Sort and group menu), as in Details
                     .when_some(heat.filter(|_| !selected), |d, h| d.bg(h))
-                    .when(!selected, |d| d.hover(|s| s.bg(if alternating { p.stripe_hover() } else { p.hover })))
+                    .when(!selected && self.active_hover == Some((vi, ei)), |d| d.bg(if alternating { p.stripe_hover() } else { p.hover }))
                     .child(div().flex_shrink_0().relative().on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.icon_hit = true)).child(download_marked(link_marked(
                         faded(picture, dim, row_icons.side),
                         row_icons.side,
@@ -4407,12 +4438,12 @@ impl FolderView {
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.middle_open(vi, ev.modifiers, ev.position, cx)))
                     .when_some(drop, |d, (path, program)| file_drop_target(d, path, is_dir, program, &p, Some(cx.entity().downgrade())))
                     .map(|d| file_drag_source(d, self.own_drag(ei), cx))
-                    .on_hover(cx.listener(move |this, on: &bool, window, cx| {
-                        this.item_hover(vi, *on, window, cx);
+                    .on_hover(cx.listener(move |this, on: &bool, _, cx| {
                         if hover_select {
                             this.hover_row(vi, *on, cx);
                         }
                     }))
+                    .child(self.hover_probe(vi, ei))
                     .into_any_element(),
             );
         }
@@ -5101,6 +5132,10 @@ impl FolderView {
         self.typeahead.0.clear();
         // an item's tip is about an item of the folder that goes: it went only when the pointer moved, so after the mouse's Back
         // button it stayed on the screen over the other folder (Discord, 2026-12-10)
+        self.active_hover = None;
+        self.hover_hit.set(None);
+        self.hover_hitboxes.borrow_mut().clear();
+        self.hover_tip_key = None;
         crate::hover_tip::dismiss(cx);
         // every folder landed on (navigating, Back/Forward, a refresh) is remembered for the palette's folder search
         let is_unmounted_dev = cfg!(target_os = "linux") && self.location().path().is_some_and(|p| p.starts_with("/dev/"));
@@ -8980,6 +9015,7 @@ impl FolderView {
     /// The Photos layout's list lines (units, see `photos.rs`): the first unit asked for of a header or a row draws it whole, moved up
     /// by the units above it, and the rest of its units only keep its height (as the grouped Grid's slices do).
     fn render_photo_units(&mut self, range: std::ops::Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        self.sync_hover_scroll(cx);
         let layout = self.photo_layout_now();
         let p = Palette::for_window(window);
         let hover_select = cx.global::<crate::settings::Settings>().select_on_hover;
@@ -9053,6 +9089,7 @@ impl FolderView {
     }
 
     fn render_grid_rows(&mut self, range: std::ops::Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        self.sync_hover_scroll(cx);
         // Like Details, answer uniform_list's height probes without building every tile in row zero.
         // Before asking for visible rows GPUI records the current padded viewport, even on resize.
         if range == (0..1) && !self.grid_grouped() && self.visible.len() > self.grid_cols.max(1) {
@@ -9748,8 +9785,7 @@ impl FolderView {
             })
             // the "Recent changes heatmap" (Sort and group menu): the tile's whole box, under the hover
             .when_some(g.heat_now.filter(|_| !selected).and_then(|now| entry_heat(e, now, p.dark)), |d, h| d.bg(h))
-            .when(!selected && part.is_none(), |d| d.hover(|s| s.bg(hover)))
-            .when(!selected && part.is_some() && self.grid_hover.is_some_and(|(h, _)| h == vi), |d| d.bg(hover))
+            .when(!selected && self.active_hover == Some((vi, ei)), |d| d.bg(hover))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.on_row_mouse_down(vi, ev, window, cx)),
@@ -9767,7 +9803,7 @@ impl FolderView {
                 let sliced = part.is_some();
                 this.cell_hover(vi, *on, sliced, hover_select, window, cx);
             }));
-        cell
+        cell.relative().child(self.hover_probe(vi, ei))
     }
 
     /// Settings › "Show checkboxes when selecting items": the box of item `vi`, ticked while it is selected, shown while the pointer
@@ -10009,6 +10045,97 @@ impl FolderView {
         }
     }
 
+    fn scroll_snapshot(&self) -> (Point<Pixels>, Point<Pixels>, f32) {
+        let list = self.scroll.0.borrow().base_handle.offset();
+        let cols = if self.view_mode == ViewMode::Columns { self.col_scroll.offset() } else { Point::default() };
+        let h = if self.view_mode == ViewMode::Details { self.h_off } else { 0. };
+        (list, cols, h)
+    }
+
+    fn clear_hover_tip(&mut self, cx: &mut Context<Self>) {
+        if let Some(key) = self.hover_tip_key.take() {
+            crate::hover_tip::dismiss_key(&key, cx);
+        }
+        if let Some((path, _)) = self.hover_detail_target.take() {
+            self.hover_detail_serial += 1;
+            self.stop_hover_walk(&path);
+        }
+    }
+
+    /// Clears hover-card and highlight state when the list scrolls. Virtualized items scrolled off screen never fire `on_hover(false)`,
+    /// so without this the last item that passed under a still pointer could stay highlighted or show its card over empty space.
+    fn sync_hover_scroll(&mut self, cx: &mut Context<Self>) -> bool {
+        let cur = self.scroll_snapshot();
+        if !scroll_moved(self.hover_scroll_pos, cur) {
+            return false;
+        }
+        self.hover_scroll_pos = cur;
+        self.active_hover = None;
+        self.hover_hit.set(None);
+        self.hover_hitboxes.borrow_mut().clear();
+        self.grid_hover = None;
+        self.clear_hover_tip(cx);
+        true
+    }
+
+    /// Records `(vi, ei)`'s hitbox for `MouseMoveEvent` hit testing and notes whether the pointer is over it right now.
+    fn hover_probe(&self, vi: usize, ei: u32) -> AnyElement {
+        let hit = self.hover_hit.clone();
+        let boxes = self.hover_hitboxes.clone();
+        canvas(
+            move |bounds, window, _| {
+                let hb = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+                boxes.borrow_mut().push(((vi, ei), hb.id));
+                hb
+            },
+            move |_, hitbox, window, _| {
+                if hitbox.is_hovered(window) {
+                    hit.set(Some((vi, ei)));
+                }
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .into_any_element()
+    }
+
+    fn hover_blocked(&self, cx: &App) -> bool {
+        cx.has_active_drag()
+            || self.marquee.is_some()
+            || self.drag_origin.is_some()
+            || self.right_press.is_some()
+            || self.pointer_away
+            || crate::fluent_menu::is_open(cx)
+            || self.native_menu
+    }
+
+    fn update_hover(&mut self, next: Option<(usize, u32)>, window: &mut Window, cx: &mut Context<Self>) {
+        let prev = self.active_hover;
+        if prev == next {
+            return;
+        }
+        self.active_hover = next;
+        if let Some(prev) = prev {
+            if hover_item_still_at(&self.visible, prev) {
+                self.item_hover(prev.0, false, window, cx);
+            } else {
+                // The entry at `prev.0` changed or disappeared, so `item_hover` would look up the wrong key.
+                self.clear_hover_tip(cx);
+            }
+        }
+        if let Some((next_vi, _)) = next {
+            self.item_hover(next_vi, true, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn reconcile_hover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = (!self.hover_blocked(cx)).then(|| self.hover_hit.get()).flatten();
+        self.update_hover(next, window, cx);
+    }
+
     /// Loads supported file metadata after a brief hover and feeds the item hover card popup; a folder is measured once its card opens (`hover_card_opened`).
     fn item_hover(&mut self, vi: usize, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.menu_prefetch_hover(vi, on, cx);
@@ -10018,9 +10145,16 @@ impl FolderView {
             match self.visible.get(vi).map(|&ei| (self.path_of(ei), self.entries[ei as usize].name.to_string())) {
                 Some((path, name)) => {
                     let key_name = path.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or(name);
-                    crate::hover_tip::hover_leave((crate::look::window::hwnd_of(window), key_name), cx);
+                    let key = (crate::look::window::hwnd_of(window), key_name);
+                    if self.hover_tip_key.as_ref() == Some(&key) {
+                        self.hover_tip_key = None;
+                    }
+                    crate::hover_tip::hover_leave(key, cx);
                 }
-                None => crate::hover_tip::hover(None, cx),
+                None => {
+                    self.hover_tip_key = None;
+                    crate::hover_tip::hover(None, cx);
+                }
             }
             if let Some(&ei) = self.visible.get(vi)
                 && let Some(path) = self.path_of(ei)
@@ -10085,6 +10219,7 @@ impl FolderView {
                 work,
                 display,
             };
+            self.hover_tip_key = Some(key.clone());
             crate::hover_tip::hover(Some((key, data)), cx);
         }
         let Some(path) = path else { return };
@@ -10202,7 +10337,6 @@ impl FolderView {
         self.flip_hover(vi, on, window, cx);
         self.sound_hover(vi, on, window, cx);
         if !sliced {
-            self.item_hover(vi, on, window, cx);
             if hover_select {
                 self.hover_row(vi, on, cx);
             }
@@ -10211,22 +10345,13 @@ impl FolderView {
         let before = self.grid_hover.map(|h| h.0);
         self.grid_hover = grid_hover_step(self.grid_hover, vi, on);
         let after = self.grid_hover.map(|h| h.0);
-        if before != after {
+        if before != after && hover_select {
             if let Some(b) = before {
-                self.item_hover(b, false, window, cx);
+                self.hover_row(b, false, cx);
             }
             if let Some(a) = after {
-                self.item_hover(a, true, window, cx);
+                self.hover_row(a, true, cx);
             }
-            if hover_select {
-                if let Some(b) = before {
-                    self.hover_row(b, false, cx);
-                }
-                if let Some(a) = after {
-                    self.hover_row(a, true, cx);
-                }
-            }
-            cx.notify();
         }
     }
 
@@ -13607,6 +13732,7 @@ impl FolderView {
     }
 
     fn render_rows(&mut self, range: std::ops::Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        self.sync_hover_scroll(cx);
         // `uniform_list` asks for the first row twice at every frame (in its layout and again in its prepaint) only to learn how tall a
         // row is, and each time the row was built whole and laid out. Every row, and every group heading, is `row_h` high, so a bare
         // box of that height answers the question. Only when the list is known to be tall enough for more than one row, so that a row
@@ -13945,7 +14071,7 @@ impl FolderView {
                 .when(go_on && r + 1 == total, |d| d.child(stripes_below(&p, vi % 2 == 1, 0.)))
                 // the "Recent changes heatmap" (Sort and group menu): over the stripe, under the hover
                 .when_some(heat.filter(|_| !selected), |d, h| d.bg(h))
-                .when(!selected, |d| d.hover(|s| s.bg(if alternating { p.stripe_hover() } else { p.hover })))
+                .when(!selected && self.active_hover == Some((vi, ei)), |d| d.bg(if alternating { p.stripe_hover() } else { p.hover }))
                 // the keyboard cursor during a Ctrl+arrow walk: an inner accent ring laid over the row, so it never shifts the row's
                 // content or pill (issue 276), and a stronger accent wash on a selected row (see `focus_ring`)
                 .when(is_cursor && self.focus_walk, |d| {
@@ -14159,12 +14285,12 @@ impl FolderView {
                 })))
                 // laid over the row, so that it takes no room and the row's height stays as it is (issue 3063)
                 .when(grid_lines.rows(), |d| d.child(div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(p.divider)))
-                .on_hover(cx.listener(move |this, on: &bool, window, cx| {
-                    this.item_hover(vi, *on, window, cx);
+                .on_hover(cx.listener(move |this, on: &bool, _, cx| {
                     if hover_select && !names_only {
                         this.hover_row(vi, *on, cx);
                     }
                 }));
+            let row = row.child(self.hover_probe(vi, ei));
             // The list puts an item narrower than itself at its left, whichever way the window reads: right to left such a row stood
             // away from its column titles, by the room left over (issue 5608). In a box as wide as the list it stands where they do.
             let row = if name_w.is_some() && gpui::layout_rtl() { div().w_full().flex().child(row).into_any_element() } else { row.into_any_element() };
@@ -14175,6 +14301,9 @@ impl FolderView {
     }
 
     fn render_details(&mut self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.sync_hover_scroll(cx);
+        self.hover_hit.set(None);
+        self.hover_hitboxes.borrow_mut().clear();
         let count = self.visible.len();
         // A refresh or filter can remove the list in the middle of a drag.
         if !can_marquee(self.error.is_some(), count) {
@@ -14472,6 +14601,16 @@ impl FolderView {
                                         if std::mem::take(&mut v.pointer_away) {
                                             cx.notify();
                                         }
+                                        if !v.hover_hitboxes.borrow().is_empty() || v.active_hover.is_some() {
+                                            let next_hover = if v.hover_blocked(cx) {
+                                                None
+                                            } else {
+                                                v.hover_hitboxes.borrow().iter().rev().find(|(_, id)| id.is_hovered(window)).map(|&(item, _)| item)
+                                            };
+                                            if next_hover != v.active_hover {
+                                                v.update_hover(next_hover, window, cx);
+                                            }
+                                        }
                                         if let Some((at, grabbed)) = v.right_press {
                                             if ev.pressed_button != Some(MouseButton::Right) {
                                                 v.right_press = None;
@@ -14509,10 +14648,12 @@ impl FolderView {
                                 });
                                 // The pointer left the window: the items' details cards are put away (`pointer_away`).
                                 let view = me.clone();
-                                window.on_mouse_event(move |_: &MouseExitEvent, _, _, cx| {
+                                window.on_mouse_event(move |_: &MouseExitEvent, _, window, cx| {
                                     let _ = view.update(cx, |v, cx| {
-                                        if !v.pointer_away {
+                                        if !v.pointer_away || v.active_hover.is_some() {
                                             v.pointer_away = true;
+                                            v.update_hover(None, window, cx);
+                                            v.hover_tip_key = None;
                                             crate::hover_tip::dismiss(cx);
                                             cx.notify();
                                         }
@@ -14666,7 +14807,8 @@ impl FolderView {
                         crate::flip_tiles::stop(cx);
                         crate::sound_tiles::stop(cx);
                         this.scroll_tiles_further(ev, window, cx);
-                        if this.grid_hover.take().is_some() {
+                        this.grid_hover = None;
+                        if this.sync_hover_scroll(cx) {
                             cx.notify();
                         }
                     }))
@@ -14714,6 +14856,19 @@ impl FolderView {
                         this.drop_here(paths, cx);
                     }))
                     .children(parent_row)
+                    .child({
+                        let hit = self.hover_hit.clone();
+                        let boxes = self.hover_hitboxes.clone();
+                        canvas(
+                            move |_, _, _| {
+                                hit.set(None);
+                                boxes.borrow_mut().clear();
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_0()
+                    })
                     .child(body)
                     // (after the list, so over it: drawn before it the box was hidden behind the items' fills and pictures, issue 5551)
                     .children(self.render_marquee(p))
@@ -14785,7 +14940,29 @@ impl FolderView {
                     .when(side_bar && cx.global::<crate::settings::Settings>().show_scrollbar, |d| {
                         d.child(Scrollbar::horizontal("list-hscrollbar", &self.scroll.0.borrow().base_handle, scrollbar_mode()))
                     })
-                    .children(sideways),
+                    .children(sideways)
+                    .child({
+                        let me = cx.entity().downgrade();
+                        canvas(
+                            |_, _, _| {},
+                            move |_, _, window, cx| {
+                                let changed = me.upgrade().is_some_and(|v| {
+                                    let v = v.read(cx);
+                                    let next = (!v.hover_blocked(cx)).then(|| v.hover_hit.get()).flatten();
+                                    next != v.active_hover
+                                });
+                                if !changed {
+                                    return;
+                                }
+                                let me = me.clone();
+                                window.defer(cx, move |window, cx| {
+                                    let _ = me.update(cx, |v, cx| v.reconcile_hover(window, cx));
+                                });
+                            },
+                        )
+                        .absolute()
+                        .size_0()
+                    }),
             )
             .into_any_element()
     }
@@ -16665,7 +16842,27 @@ mod tile_tests {
         }
     }
 
-    use super::{grid_hover_step, one_line_text_px, tile_cols};
+    use super::{grid_hover_step, hover_item_still_at, one_line_text_px, scroll_moved, tile_cols};
+
+    #[test]
+    fn hover_item_still_at_detects_replaced_or_removed_entry() {
+        let visible = [10, 20, 30];
+        assert!(hover_item_still_at(&visible, (1, 20)));
+        assert!(!hover_item_still_at(&visible, (1, 99)));
+        assert!(!hover_item_still_at(&visible, (3, 30)));
+    }
+
+    #[test]
+    fn scroll_moved_detects_vertical_and_horizontal_scroll() {
+        use gpui::{point, px};
+        let zero = (point(px(0.), px(0.)), point(px(0.), px(0.)), 0.);
+        assert!(!scroll_moved(zero, zero));
+        assert!(!scroll_moved(zero, (point(px(0.), px(-0.4)), point(px(0.), px(0.)), 0.4)));
+        assert!(scroll_moved(zero, (point(px(0.), px(-0.5)), point(px(0.), px(0.)), 0.)));
+        assert!(scroll_moved(zero, (point(px(-12.), px(0.)), point(px(0.), px(0.)), 0.)));
+        assert!(scroll_moved(zero, (point(px(0.), px(0.)), point(px(-20.), px(0.)), 0.)));
+        assert!(scroll_moved(zero, (point(px(0.), px(0.)), point(px(0.), px(0.)), 1.)));
+    }
 
     /// Issue 8437: an Arabic capacity line goes on one line a little smaller, but never so small that it is hard to read.
     #[test]
