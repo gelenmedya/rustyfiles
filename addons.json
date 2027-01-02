@@ -1749,6 +1749,25 @@
         "https://raw.githubusercontent.com/MrRealORG/rustyicons/v0.7.1/Explore.png",
         "https://raw.githubusercontent.com/MrRealORG/rustyicons/v0.7.1/Guide.png"
       ]
+    },
+    {
+      "id": "agentdash",
+      "name": "AgentDash",
+      "version": "0.1.0",
+      "license": "Apache-2.0",
+      "by": "community",
+      "author": "ccy123abcd",
+      "source": "https://github.com/ccy123abcd/agentdash",
+      "files": {
+        "x64": {
+          "url": "https://github.com/ccy123abcd/agentdash/releases/download/v0.1.0/agentdash-0.1.0-x64.zip",
+          "sha256": "89f8b095c92af72a2f6b104fd9ba248c91b7f7e8a70e0d8289f17132116f9b2c",
+          "size": 1224997
+        }
+      },
+      "icon": "https://github.com/ccy123abcd/agentdash/releases/download/v0.1.0/agentdash-256.png",
+      "summary": "Turn an old phone into an always-on dashboard for your PC. Free core, open source.",
+      "experimental": true
     }
   ]
 }
