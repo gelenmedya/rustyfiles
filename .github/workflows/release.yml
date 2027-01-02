@@ -11,14 +11,24 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write
-  # (the SignPath action reads the uploaded unsigned files back through the Actions API)
-  actions: read
+  contents: read
 
 jobs:
+  # Check dependencies for known advisories before building or publishing a release (issue 9042).
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          command: check advisories
+
   # x64 and ARM64 are built side by side on two runners: one after the other on the same runner they took ~16 + ~15 minutes, and
   # neither needs the other. Each hands its program files to the release job below as an artifact.
   build:
+    needs: deny
     name: build (${{ matrix.arch }})
     runs-on: windows-latest
     strategy:
@@ -37,7 +47,9 @@ jobs:
             out: target/aarch64-pc-windows-msvc/release
             dir: publish-arm64
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Rust
         # the "stable" branch, pinned to its commit (pinned, it needs the toolchain named)
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
@@ -95,7 +107,9 @@ jobs:
       SIGNPATH_PROJECT: rustyfiles
       SIGNPATH_POLICY: ${{ vars.SIGNPATH_POLICY }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Program files (x64)
         # v8.0.2, pinned to its commit
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -287,6 +301,7 @@ jobs:
   # x86_64 and aarch64 (issue 3943) are built side by side, each natively on a runner of its own architecture inside the same
   # Ubuntu 20.04 image. A failed aarch64 build does not hold the x86_64 packages back: the upload below takes whatever was built.
   linux:
+    needs: deny
     name: linux (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     container: ubuntu:20.04
@@ -307,7 +322,9 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends build-essential pkg-config git curl ca-certificates file rpm \
             libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libfreetype-dev libfontconfig1-dev
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Rust
         # the "stable" branch, pinned to its commit (pinned, it needs the toolchain named)
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
@@ -410,6 +427,8 @@ jobs:
   virustotal:
     # The installers go to VirusTotal and the report links into the release notes: see virustotal.yml (needs VT_API_KEY)
     needs: release
+    permissions:
+      contents: write
     uses: ./.github/workflows/virustotal.yml
     with:
       tag: ${{ github.ref_name }}
