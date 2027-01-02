@@ -445,6 +445,11 @@ pub struct MediaView {
     volume: f32,
     muted: bool,
     looping: bool,
+    /// The percentage the playback starts at (from the setting; 0 = from the beginning).
+    start_percent: u8,
+    /// The start-percentage seek has been applied on the Media Foundation or rustdecoder route
+    /// (their duration is known only after opening), so it is not applied again.
+    initial_seek_done: bool,
     controls: bool,
     hovered_controls: bool,
     /// The pointer is on the timeline (its handle shows).
@@ -500,6 +505,7 @@ impl MediaView {
     fn new(path: PathBuf, kind: Kind, cx: &mut Context<Self>) -> Self {
         let s = cx.global::<LookSettings>();
         let (volume, looping, muted) = (s.look_volume.clamp(0.0, 1.0), s.look_loop, s.look_muted);
+        let start_percent = s.look_video_start_percent.min(100);
         let mut v = Self {
             path: path.clone(),
             video: false,
@@ -515,6 +521,8 @@ impl MediaView {
             volume,
             muted,
             looping,
+            start_percent,
+            initial_seek_done: false,
             controls: true,
             hovered_controls: false,
             over_bar: false,
@@ -595,6 +603,11 @@ impl MediaView {
                     p.play();
                 }
                 self.player = Some(p);
+                // (the setting says where playback starts: the player goes to that percentage of
+                // the duration before the first picture is shown)
+                if self.video && self.start_percent > 0 && self.player.as_ref().is_some_and(|p| p.state().duration > 0.0) {
+                    self.seek_fraction(self.start_percent as f64 / 100.0);
+                }
                 self.tick(cx);
             }
             Kind::Mf(dims) => {
@@ -664,6 +677,12 @@ impl MediaView {
             cx.background_executor().timer(Duration::from_millis(80)).await;
             let alive = this.update(cx, |v, cx| {
                 let Some(rd) = v.rd.as_ref() else { return false };
+                // (the setting says where playback starts: rustdecoder's duration is known only
+                // after the window opens, so the player goes to that percentage once it is)
+                if !v.initial_seek_done && v.start_percent > 0 && rd.state().duration > 0.0 {
+                    v.initial_seek_done = true;
+                    rd.seek_fraction(v.start_percent as f64 / 100.0);
+                }
                 let st = rd.state();
                 let events = rd.take_events();
                 let coarse = |s: &rd_video::WindowState| ((s.position * 10.0) as i64, s.playing, s.ended, (s.duration * 10.0) as i64);
@@ -891,6 +910,13 @@ impl MediaView {
             let st = rx.await.ok().flatten();
             let gone = this.update(cx, |v, cx| {
                 v.mf_state = st;
+                // (the setting says where playback starts: the Media Foundation duration is known
+                // only once the media has opened, so the player goes to that percentage then)
+                if !v.initial_seek_done && v.start_percent > 0 && st.is_some_and(|s| s.duration > 0.0) {
+                    v.initial_seek_done = true;
+                    let f = v.start_percent as f64 / 100.0;
+                    rf_win::sta::run_preview(move |_| rf_win::preview_host::media_seek(f));
+                }
                 // Media Foundation de açamadıysa (süre gelmedi): oynatıcı kapanır, açıklama gösterilir
                 if v.failed.is_none() && v.opened_at.elapsed() > v.mf_wait && st.is_none_or(|s| s.duration <= 0.0) {
                     v.mf_failed();

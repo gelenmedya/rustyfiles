@@ -53,6 +53,8 @@ pub struct LookSettings {
     pub look_loop: bool,
     /// Start video previews without audio.
     pub look_muted: bool,
+    /// Start video previews at this percentage of their duration instead of from the beginning (0 = from the start).
+    pub look_video_start_percent: u8,
     pub look_volume: f32,
     pub look_text_line_numbers: bool,
     pub look_text_wrap: bool,
@@ -90,6 +92,7 @@ impl Default for LookSettings {
             look_f3d: false,
             look_loop: false,
             look_muted: false,
+            look_video_start_percent: 0,
             look_volume: 1.0,
             look_text_line_numbers: true,
             look_text_wrap: true,
