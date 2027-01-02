@@ -81,6 +81,8 @@ enum SurfaceKind {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spec {
     pub mon: u32,
+    /// Which of the monitor's bars this is. There are two only while one look takes the other's place, the later one on top.
+    pub turn: u32,
     pub rect: Rect,
     pub edge: DockEdge,
     pub style: Style,
@@ -468,8 +470,8 @@ pub fn lowest_island(hwnds: &[isize]) -> isize {
 
 /// Returns whether the HyperGlass backdrop window on `mon` is attached and has presented its first frame (`GlassState::Running`),
 /// or `true` when it already failed (so fallback can proceed without hanging).
-pub fn glass_ready(mon: u32) -> bool {
-    let hwnd = list().iter().find(|w| w.mon == mon && w.kind == SurfaceKind::Glass).map(|w| w.hwnd);
+pub fn glass_ready(mon: u32, turn: u32) -> bool {
+    let hwnd = list().iter().find(|w| w.mon == mon && w.spec.turn == turn && w.kind == SurfaceKind::Glass).map(|w| w.hwnd);
     match hwnd {
         Some(h) => matches!(crate::glass::state(h), GlassState::Running | GlassState::Failed(_)),
         None => false,
@@ -501,23 +503,21 @@ pub fn render_solid_pixels(width: usize, height: usize, edge: DockEdge, dark: bo
     render_solid_pixels_themed(width, height, edge, dark, None)
 }
 
-/// Moves an existing backdrop window to `(left, top)` preserving its exact size (used during autohide slides).
+/// Moves a monitor's backdrop windows to `(left, top)` preserving their exact size (used during autohide slides).
 pub fn move_monitor_pos(mon: u32, left: i32, top: i32) {
-    let hwnd = {
-        let mut wins = list();
-        let Some(w) = wins.iter_mut().find(|w| w.mon == mon) else { return };
-        let rw = w.spec.rect.width();
-        let rh = w.spec.rect.height();
-        let next = Rect::from_xywh(left, top, rw, rh);
-        if w.spec.rect == next {
-            return;
+    // (two of them only where the dock slides away in the middle of a change of the look)
+    let mut moved = Vec::new();
+    for w in list().iter_mut().filter(|w| w.mon == mon) {
+        let next = Rect::from_xywh(left, top, w.spec.rect.width(), w.spec.rect.height());
+        if w.spec.rect != next {
+            w.spec.rect = next;
+            moved.push(w.hwnd);
         }
-        w.spec.rect = next;
-        w.hwnd
-    };
-    let h = hwnd_of(hwnd);
-    unsafe {
-        let _ = SetWindowPos(h, None, left, top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    }
+    for hwnd in moved {
+        unsafe {
+            let _ = SetWindowPos(hwnd_of(hwnd), None, left, top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        }
     }
 }
 
@@ -731,6 +731,12 @@ fn destroy_win(w: Win) {
         crate::glass::detach(w.hwnd);
     }
     let _ = unsafe { DestroyWindow(h) };
+    let mut kept = KEPT_OUT.lock().unwrap_or_else(|p| p.into_inner());
+    if kept.contains(&w.hwnd) {
+        crate::glass::exclude_from_capture(w.hwnd, false);
+        kept.retain(|k| *k != w.hwnd);
+    }
+    drop(kept);
     list().retain(|x| x.hwnd != w.hwnd);
 }
 
@@ -740,7 +746,7 @@ pub fn sync(want: &[Spec]) {
 
     let mut keep = Vec::new();
     for w in have {
-        let still = want.iter().find(|s| s.mon == w.mon);
+        let still = want.iter().find(|s| s.mon == w.mon && s.turn == w.spec.turn);
         let glass_failed = w.kind == SurfaceKind::Glass && matches!(crate::glass::state(w.hwnd), GlassState::Failed(_));
         if glass_failed && !glass_refused(w.mon) {
             log::warn!("dock: the glass bar was refused on monitor {}; a plain bar is drawn there until the Dock starts again", w.mon);
@@ -760,12 +766,13 @@ pub fn sync(want: &[Spec]) {
         if spec.rect.width() <= 0 || spec.rect.height() <= 0 {
             continue;
         }
-        if let Some(existing) = keep.iter().find(|w| w.mon == spec.mon).copied() {
+        if let Some(existing) = keep.iter().find(|w| w.mon == spec.mon && w.spec.turn == spec.turn).copied() {
             update_existing(existing, spec);
         } else if let Some(win) = create(spec) {
             list().push(win);
         }
     }
+    keep_the_later_on_top(want);
     // the screen's corners (Start, Show desktop) stay over the bar: it covers the whole edge, the corners included (issue 4486)
     if !island::topmost_suppressed() {
         let bands: Vec<isize> = list().iter().map(|w| w.hwnd).collect();
@@ -774,6 +781,40 @@ pub fn sync(want: &[Spec]) {
         }
     }
 }
+
+/// While one look takes the other's place there are two bars on a monitor. The later one lies on the earlier one, and a plain bar is
+/// left out of the picture the glass takes of the screen: the glass over it, or under it, would show that bar and not the desktop.
+fn keep_the_later_on_top(want: &[Spec]) {
+    let wins: Vec<Win> = list().clone();
+    for w in &wins {
+        let pair = wins.iter().find(|o| o.mon == w.mon && o.hwnd != w.hwnd);
+        if let Some(o) = pair.filter(|o| o.spec.turn < w.spec.turn)
+            && island::is_above(o.hwnd, w.hwnd)
+            && let Some(s) = want.iter().find(|s| s.mon == w.mon)
+        {
+            unsafe {
+                let _ = SetWindowPos(hwnd_of(w.hwnd), Some(insert_after(s.behind_hwnd)), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+            }
+        }
+        if w.kind == SurfaceKind::Layered {
+            let out = pair.is_some_and(|o| o.kind == SurfaceKind::Glass);
+            let mut kept = KEPT_OUT.lock().unwrap_or_else(|p| p.into_inner());
+            if out != kept.contains(&w.hwnd) {
+                if out {
+                    crate::glass::exclude_from_capture(w.hwnd, true);
+                    kept.push(w.hwnd);
+                } else {
+                    // (at once: the islands stand on it)
+                    crate::glass::back_into_capture(w.hwnd);
+                    kept.retain(|h| *h != w.hwnd);
+                }
+            }
+        }
+    }
+}
+
+/// The plain bars that are left out of the glass's picture now ([`keep_the_later_on_top`]).
+static KEPT_OUT: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 
 /// Destroys all backdrop windows immediately (detaching any HyperGlass targets cleanly).
 pub fn clear() {
@@ -818,7 +859,8 @@ fn update_existing(existing: Win, spec: Spec) {
                 || existing.spec.shape != spec.shape
                 || (existing.spec.radius_px - spec.radius_px).abs() > 0.05;
             let rim_changed = existing.spec.rim_edges.iter().zip(spec.rim_edges).any(|(a, b)| (a - b).abs() > 0.004);
-            let alpha_changed = (existing.spec.alpha - spec.alpha).abs() > 0.004;
+            // (exact: the steps of a slow fade are smaller than any limit here, and its end was never drawn)
+            let alpha_changed = existing.spec.alpha != spec.alpha;
             if rim_changed || alpha_changed || existing.spec.style != spec.style {
                 crate::glass::set_effects(existing.hwnd, glass_effects_for(spec));
             }
@@ -832,7 +874,7 @@ fn update_existing(existing: Win, spec: Spec) {
                 || existing.spec.style != spec.style
                 || existing.spec.dark != spec.dark
                 || existing.spec.solid_theme != spec.solid_theme;
-            let alpha_changed = (existing.spec.alpha - spec.alpha).abs() > 0.002;
+            let alpha_changed = alpha_byte(existing.spec.alpha) != alpha_byte(spec.alpha);
             let shape_changed = existing.spec.shape != spec.shape || (existing.spec.radius_px - spec.radius_px).abs() > 0.05;
             if content_changed {
                 paint_layered_full(h, spec);
@@ -1134,6 +1176,7 @@ mod tests {
         let island = unsafe { CreateWindowExW(ex, w!("STATIC"), w!(""), WS_POPUP, rect.left, rect.top, 10, 10, None, None, None, None) }.unwrap();
         let spec = Spec {
             mon: 4_000_001,
+            turn: 0,
             rect,
             edge: DockEdge::Bottom,
             style: Style::Solid,
@@ -1168,6 +1211,7 @@ mod tests {
         let rect = Rect::new(-30000, -30000, -29900, -29960);
         let spec = Spec {
             mon: 4_000_002,
+            turn: 0,
             rect,
             edge: DockEdge::Bottom,
             style: Style::Solid,
