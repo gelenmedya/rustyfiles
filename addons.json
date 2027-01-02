@@ -1426,6 +1426,30 @@
       }
     },
     {
+      "id": "rustdeck",
+      "name": "RustDeck Systems",
+      "version": "0.4.0",
+      "license": "MIT",
+      "by": "community",
+      "author": "justbehrad",
+      "experimental": true,
+      "source": "https://github.com/justbehrad/rustdeck-systems",
+      "files": {
+        "x64": {
+          "url": "https://github.com/justbehrad/rustdeck-systems/releases/download/v0.4.0/rustdeck-0.4.0-x64.zip",
+          "sha256": "022c9465389c99989e9ccc4dfac36d05ea793e9956c3fa6020f889f25d29acd9",
+          "size": 2081284
+        }
+      },
+      "icon": "https://raw.githubusercontent.com/justbehrad/rustdeck-systems/v0.4.0/assets/brand/brand.svg",
+      "summary": "Review Windows changes, save profiles and monitor local network traffic.",
+      "description": "Review Windows settings in English or Persian. Apply can change HKCU preferences, power, display, radios, proxies and microphone levels or mute. Optional tests use DNS, TCP and HTTPS for www.microsoft.com or download 5 MB from speed.cloudflare.com. Services see requests and source addresses. Glass processes desktop images locally. Removal leaves Windows changes, exports and %LOCALAPPDATA%\\ControlSurface\\v1 by design.",
+      "usage": "Choose Open, then All controls or Ctrl+K. Review before Apply. Use History for selective undo and Preferences for appearance or data removal. Glass can hide the window from recordings. RustyFiles handles updates.",
+      "screenshots": [
+        "https://raw.githubusercontent.com/justbehrad/rustdeck-systems/v0.4.0/docs/screenshots/mouse-review.png",
+        "https://raw.githubusercontent.com/justbehrad/rustdeck-systems/v0.4.0/docs/screenshots/subnet.png",
+        "https://raw.githubusercontent.com/justbehrad/rustdeck-systems/v0.4.0/docs/screenshots/compare.png"
+      ]
       "id": "rustyfences",
       "name": "RustyFences",
       "version": "0.1.1",
