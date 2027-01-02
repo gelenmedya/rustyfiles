@@ -532,6 +532,8 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("dock_own_notifications", Some(DockTray), Top),
     p("dock_battery_level", Some(DockTray), Top),
     p("dock_battery_block", Some(DockTray), Child),
+    p("dock_device_battery", Some(DockTray), Top),
+    p("dock_devices_hidden", Some(DockTray), State),
     p("dock_network_speed", Some(DockTray), Top),
     p("dock_volume_bar", Some(DockTray), Top),
     p("dock_network_brightness", Some(DockTray), Top),

@@ -51,6 +51,8 @@ mod cc_model;
 pub mod control;
 mod control_centre;
 mod corners;
+pub(crate) mod device_battery;
+pub(crate) mod device_card;
 // the middle island's highlight while an app from the Start panel is dragged over it
 mod drop_hint;
 mod eject_view;

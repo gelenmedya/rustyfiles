@@ -12,6 +12,7 @@ pub mod apps;
 pub mod assoc_watch;
 pub mod package;
 pub mod autoplay;
+pub mod hid_battery;
 pub mod datefmt;
 pub mod folder_procs;
 pub mod helper;

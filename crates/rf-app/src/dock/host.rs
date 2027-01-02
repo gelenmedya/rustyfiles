@@ -3986,6 +3986,7 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
         right.update(cx, |v, cx| {
             v.clock_setting_changed(cx);
             v.network_speed_changed(cx);
+            v.device_battery_changed(cx);
             v.language_setting_changed(cx);
         });
     }
