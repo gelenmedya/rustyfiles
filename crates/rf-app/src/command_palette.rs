@@ -504,6 +504,13 @@ impl CommandPalette {
     }
 }
 
+/// How the palette and Quick jump come in: a short fade, on the picture only. Keys go to the box from the first frame, and nothing waits
+/// for its end. They leave at once: what was picked should be on the screen, not a palette that fades.
+pub(crate) fn fade_in() -> Animation {
+    let length = rf_ui::tokens::motion::QUICK;
+    Animation::new(length).with_easing(move |t| rf_ui::motion::fade(0., 1., length.mul_f32(t), length, true))
+}
+
 impl Render for CommandPalette {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
@@ -606,6 +613,7 @@ impl Render for CommandPalette {
                         d.child(div().p_3().text_sm().text_color(p.text_secondary).child(none))
                     }),
             )
+            .with_animation("palette-in", fade_in(), |el, t| el.opacity(t))
     }
 }
 

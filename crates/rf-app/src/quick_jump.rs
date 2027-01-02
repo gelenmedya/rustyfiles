@@ -678,6 +678,7 @@ impl Render for QuickJump {
                             .when_some(hint_text, |d, h| d.child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().child(h))),
                     ),
             )
+            .with_animation("quick-jump-in", crate::command_palette::fade_in(), |el, t| el.opacity(t))
     }
 }
 
