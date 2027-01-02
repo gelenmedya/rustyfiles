@@ -1019,7 +1019,7 @@ pub struct Workspace {
     /// Compact overlay (small, always-on-top window): the placement to restore on exit.
     compact: Option<CompactRestore>,
     active: usize,
-    closed: Vec<Location>,
+    closed: Vec<ClosedTab>,
     places: Entity<Places>,
     /// Linux: the shares a folder is being opened in (issue 6358). Two connections to one share at once fail in GVfs.
     #[cfg(target_os = "linux")]
@@ -1394,6 +1394,82 @@ impl Global for SessionScrolls {}
 #[derive(Default)]
 struct MainPlacements(std::collections::HashMap<WindowId, MainPlacement>);
 impl Global for MainPlacements {}
+
+/// Maximum number of closed windows remembered for Ctrl+Shift+T during this run.
+const MAX_CLOSED_WINDOWS: usize = 10;
+/// Maximum number of closed tabs kept inside each remembered closed window.
+const MAX_CLOSED_TABS_PER_WINDOW: usize = 50;
+
+#[derive(Clone, Debug, PartialEq)]
+struct ClosedTab {
+    location: Location,
+    /// Monotonic order across closed tabs and closed windows (issue 8765).
+    seq: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ClosedWindow {
+    seq: u64,
+    pub(crate) saved: crate::restart_windows::SavedWindow,
+    closed_tabs: Vec<ClosedTab>,
+    may_save: bool,
+}
+
+#[derive(Default)]
+struct ClosedWindows {
+    next_seq: u64,
+    windows: Vec<ClosedWindow>,
+}
+impl Global for ClosedWindows {}
+
+impl ClosedWindows {
+    fn next_seq(&mut self) -> u64 {
+        self.next_seq += 1;
+        self.next_seq
+    }
+
+    fn push(&mut self, window: ClosedWindow) {
+        if window.saved.session.tabs.is_empty() {
+            return;
+        }
+        let pos = self.windows.partition_point(|w| w.seq < window.seq);
+        self.windows.insert(pos, window);
+        if self.windows.len() > MAX_CLOSED_WINDOWS {
+            let drop_count = self.windows.len() - MAX_CLOSED_WINDOWS;
+            self.windows.drain(..drop_count);
+        }
+    }
+
+    fn pop(&mut self) -> Option<ClosedWindow> {
+        self.windows.pop()
+    }
+
+    fn top_seq(&self) -> Option<u64> {
+        self.windows.last().map(|w| w.seq)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NextReopen {
+    Tab,
+    Window,
+    None,
+}
+
+/// Picks whichever was closed more recently: this window's top closed tab or the last closed window (issue 8765).
+fn next_reopen(tab_seq: Option<u64>, window_seq: Option<u64>) -> NextReopen {
+    match (tab_seq, window_seq) {
+        (Some(t), Some(w)) if w > t => NextReopen::Window,
+        (Some(_), _) => NextReopen::Tab,
+        (None, Some(_)) => NextReopen::Window,
+        (None, None) => NextReopen::None,
+    }
+}
+
+fn recent_closed_tabs(tabs: &[ClosedTab], limit: usize) -> Vec<ClosedTab> {
+    let start = tabs.len().saturating_sub(limit);
+    tabs[start..].to_vec()
+}
 
 fn remember_placement(window: &Window, cx: &mut App) {
     if let Some(placement) = MainPlacement::capture(window, cx) {
@@ -2663,6 +2739,8 @@ pub(crate) enum WindowStart {
     RestoreAndAdd(Location),
     /// A window that was open when rustyfiles restarted itself, as it was.
     Saved(crate::restart_windows::SavedWindow),
+    /// A window closed earlier in this run, reopened with Ctrl+Shift+T (issue 8765).
+    Reopened(ClosedWindow),
 }
 
 impl From<Option<Location>> for WindowStart {
@@ -2676,21 +2754,23 @@ struct OpeningTabs {
     extra_tab: Option<Location>,
     saved: Option<crate::settings::NamedSession>,
     may_save: bool,
+    closed_tabs: Vec<ClosedTab>,
 }
 
 fn opening_tabs(start: WindowStart, prefs: &crate::settings::Settings, named: impl FnOnce() -> Option<crate::settings::NamedSession>) -> OpeningTabs {
     let (start, extra_tab, saved, restart) = match start {
-        WindowStart::WithoutSession => return OpeningTabs { start: Some(Location::Home), extra_tab: None, saved: None, may_save: false },
+        WindowStart::WithoutSession => return OpeningTabs { start: Some(Location::Home), extra_tab: None, saved: None, may_save: false, closed_tabs: Vec::new() },
         WindowStart::Default => (None, None, named(), false),
         WindowStart::At(loc) => (Some(loc), None, None, false),
         WindowStart::RestoreAndAdd(loc) => (None, Some(loc), named(), false),
         WindowStart::Saved(w) => (None, None, Some(w.session), true),
+        WindowStart::Reopened(w) => return OpeningTabs { start: None, extra_tab: None, saved: Some(w.saved.session), may_save: w.may_save, closed_tabs: w.closed_tabs },
     };
     // A named session and a single requested place must not replace the saved tabs (issue 7521).
     let continues = prefs.startup == crate::settings::StartupPref::Continue;
     let had_saved = !prefs.session_tabs.is_empty();
     let restored = restart || (start.is_none() && saved.is_none() && (extra_tab.is_some() || (continues && had_saved)));
-    OpeningTabs { start, extra_tab, saved, may_save: may_save_session(restored, had_saved, continues) }
+    OpeningTabs { start, extra_tab, saved, may_save: may_save_session(restored, had_saved, continues), closed_tabs: Vec::new() }
 }
 
 pub(crate) fn can_restore_win_e_session(prefs: &crate::settings::Settings) -> bool {
@@ -3933,7 +4013,12 @@ impl Workspace {
             // through the window handle, not from what is on screen.
             Self::hide_window(window);
             if let Some(ws) = ws.upgrade() {
-                timed_close_step("saving the session and the settings", || ws.update(cx, |w, cx| w.save_session(window, cx)));
+                timed_close_step("saving the session and the settings", || {
+                    ws.update(cx, |w, cx| {
+                        w.remember_closed_window(window, cx);
+                        w.save_session(window, cx);
+                    })
+                });
             }
             timed_close_step("releasing the preview host", || Self::release_preview_host(window));
             true
@@ -4105,8 +4190,9 @@ impl Workspace {
             _perf_badge_poll: perf_badge_poll,
             _subs: { let mut s = subs; s.push(shelf_sub); s },
         };
-        let OpeningTabs { start, extra_tab, saved, may_save } = opening_tabs(start, &prefs, || PENDING_NAMED.lock().unwrap().take());
+        let OpeningTabs { start, extra_tab, saved, may_save, closed_tabs } = opening_tabs(start, &prefs, || PENDING_NAMED.lock().unwrap().take());
         this.may_save_session = may_save;
+        this.closed = closed_tabs;
         match (start, saved) {
             (Some(loc), _) => {
                 let select = START_SELECT.lock().unwrap().take();
@@ -4126,7 +4212,9 @@ impl Workspace {
             // (two starts in a row ended soon after their tabs came back: Home, or no start would ever get past them, issue 8143.
             // The tabs wait under Ctrl+Shift+T.)
             (None, None) if prefs.startup == crate::settings::StartupPref::Continue && !prefs.session_tabs.is_empty() && crate::start_crashes::take() => {
-                this.closed.extend(prefs.session_tabs.iter().filter_map(|t| parse_location(t)));
+                for loc in prefs.session_tabs.iter().filter_map(|t| parse_location(t)) {
+                    this.push_closed(loc, cx);
+                }
                 this.open_tab(Location::Home, window, cx);
             }
             (None, None) if prefs.startup == crate::settings::StartupPref::Continue && !prefs.session_tabs.is_empty() => {
@@ -5699,6 +5787,66 @@ impl Workspace {
         }
     }
 
+    fn push_closed(&mut self, location: Location, cx: &mut App) {
+        let seq = cx.default_global::<ClosedWindows>().next_seq();
+        self.closed.push(ClosedTab { location, seq });
+    }
+
+    fn remember_closed_window(&self, window: &Window, cx: &mut App) {
+        if self.picker.is_some() || self.tabs.is_empty() {
+            return;
+        }
+        let (tabs, panes, marks) = self.session_now(cx);
+        if tabs.is_empty() {
+            return;
+        }
+        let placement = MainPlacement::capture(window, cx)
+            .or_else(|| cx.try_global::<MainPlacements>().and_then(|m| m.0.get(&window.window_handle().window_id()).cloned()));
+        let (bounds, display) = placement.map_or((None, None), |p| (Some(p.bounds), p.display));
+        let session = crate::settings::NamedSession {
+            name: self.session_name.clone().unwrap_or_default(),
+            tabs,
+            panes,
+            active: self.active,
+            marks,
+        };
+        let closed_tabs = recent_closed_tabs(&self.closed, MAX_CLOSED_TABS_PER_WINDOW);
+        let g = cx.default_global::<ClosedWindows>();
+        let seq = g.next_seq();
+        g.push(ClosedWindow {
+            seq,
+            saved: crate::restart_windows::SavedWindow { session, bounds, display },
+            closed_tabs,
+            may_save: self.may_save_session,
+        });
+    }
+
+    fn has_closed_to_reopen(&self, cx: &App) -> bool {
+        !self.closed.is_empty() || cx.try_global::<ClosedWindows>().is_some_and(|g| !g.windows.is_empty())
+    }
+
+    fn reopen_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tab_seq = self.closed.last().map(|t| t.seq);
+        let window_seq = cx.try_global::<ClosedWindows>().and_then(ClosedWindows::top_seq);
+        match next_reopen(tab_seq, window_seq) {
+            NextReopen::Tab => {
+                if let Some(tab) = self.closed.pop() {
+                    self.open_tab(tab.location, window, cx);
+                }
+            }
+            NextReopen::Window => {
+                if let Some(closed) = cx.default_global::<ClosedWindows>().pop() {
+                    cx.defer(move |cx| {
+                        if crate::open_closed_window(closed.clone(), cx).is_none() {
+                            cx.default_global::<ClosedWindows>().push(closed);
+                        }
+                    });
+                }
+            }
+            NextReopen::None => {}
+        }
+    }
+
     fn close_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         // The index comes from the tab strip as it was last drawn: a second quick click on a close button (or a middle click) can arrive
         // before the strip is drawn again, naming a tab that is already gone ("removal index (is 2) should be < len (is 2)", a panic in
@@ -5732,6 +5880,7 @@ impl Workspace {
             // `remove_window` below does not go through `on_window_should_close`, so hide here: closing the last tab of
             // the last window must vanish at once, before the save and the indexer's shutdown (issue 3699).
             Self::hide_window(window);
+            self.remember_closed_window(window, cx);
             self.save_session(window, cx);
             // (closing the window keeps its tabs for the next start; a tab that was closed itself is not one of them, issue 456)
             if self.may_save_session && self.picker.is_none() {
@@ -5743,7 +5892,7 @@ impl Workspace {
             return;
         }
         let tab = self.tabs.remove(ix);
-        self.closed.push(tab.view().read(cx).location().clone());
+        self.push_closed(tab.view().read(cx).location().clone(), cx);
         // a Settings or Recycle Bin tab of its own, closed while it is in front and still shows that page: the tab it was opened from
         let back = tab
             .back_to
@@ -5785,7 +5934,7 @@ impl Workspace {
         }
         for i in (0..old).rev() {
             let tab = self.tabs.remove(i);
-            self.closed.push(tab.view().read(cx).location().clone());
+            self.push_closed(tab.view().read(cx).location().clone(), cx);
         }
         self.apply_marks(0, &named.marks);
         self.tab_scrolled_to = None;
@@ -5799,7 +5948,7 @@ impl Workspace {
         let keep_left = self.tabs[keep].left.clone();
         for i in others_to_close(&self.pinned_flags(), keep).into_iter().rev() {
             let tab = self.tabs.remove(i);
-            self.closed.push(tab.view().read(cx).location().clone());
+            self.push_closed(tab.view().read(cx).location().clone(), cx);
         }
         self.tab_scrolled_to = None;
         // (the pinned tabs that stay are in front of it)
@@ -5827,7 +5976,7 @@ impl Workspace {
         self.active -= gone.iter().filter(|i| **i < self.active).count();
         for i in gone.into_iter().rev() {
             let tab = self.tabs.remove(i);
-            self.closed.push(tab.view().read(cx).location().clone());
+            self.push_closed(tab.view().read(cx).location().clone(), cx);
         }
         self.tab_scrolled_to = None;
         cx.notify();
@@ -5907,7 +6056,7 @@ impl Workspace {
                 continue;
             }
             let tab = self.tabs.remove(i);
-            self.closed.push(tab.view().read(cx).location().clone());
+            self.push_closed(tab.view().read(cx).location().clone(), cx);
         }
         self.tab_scrolled_to = None;
         let ix = self.tabs.iter().position(|t| Some(&t.left) == home.as_ref()).unwrap_or(0);
@@ -5924,7 +6073,7 @@ impl Workspace {
         let active_left = self.tabs[self.active].left.clone();
         for i in gone.into_iter().rev() {
             let tab = self.tabs.remove(i);
-            self.closed.push(tab.view().read(cx).location().clone());
+            self.push_closed(tab.view().read(cx).location().clone(), cx);
         }
         self.tab_scrolled_to = None;
         let ix = self.tabs.iter().position(|t| t.left == active_left).unwrap_or(0);
@@ -5945,7 +6094,7 @@ impl Workspace {
         let Some(keep_left) = self.tabs.get(ix).map(|t| t.left.clone()) else { return };
         for i in side_to_close(&self.pinned_flags(), ix, right, gpui::layout_rtl()).into_iter().rev() {
             let tab = self.tabs.remove(i);
-            self.closed.push(tab.view().read(cx).location().clone());
+            self.push_closed(tab.view().read(cx).location().clone(), cx);
         }
         self.tab_scrolled_to = None;
         let ix = self.tabs.iter().position(|t| t.left == keep_left).unwrap_or(0);
@@ -6109,12 +6258,10 @@ impl Workspace {
             Item::action(t!("Sekmeyi kapat"), MenuIcon::Lucide(L::X), act(|ws, ix, w, cx| ws.close_tab(ix, w, cx))).hint("Ctrl+W").enabled(!is_pinned),
             Item::Separator,
             Item::action(t!("Kapatılan sekmeyi yeniden aç"), MenuIcon::Lucide(L::RotateCcw), act(|ws, _, w, cx| {
-                if let Some(loc) = ws.closed.pop() {
-                    ws.open_tab(loc, w, cx);
-                }
+                ws.reopen_closed(w, cx);
             }))
             .hint("Ctrl+Shift+T")
-            .enabled(!self.closed.is_empty()),
+            .enabled(self.has_closed_to_reopen(cx)),
             Item::Separator,
             Item::action(t!("Oturumu kaydet…"), MenuIcon::Lucide(L::Save), act(|ws, _, w, cx| ws.save_named_session(w, cx))),
         ];
@@ -6542,9 +6689,9 @@ impl Workspace {
             });
             // a closed tab's name goes through the translation as an open tab's does (`FolderView::title`): `Location::title` is
             // Turkish, so a closed Home tab read "Ana Sayfa" in the English interface
-            let closed = self.closed.iter().enumerate().rev().take(30).map(|(i, loc)| TabEntry {
-                label: crate::i18n::td(&loc.title()),
-                detail: loc.path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+            let closed = self.closed.iter().enumerate().rev().take(30).map(|(i, tab)| TabEntry {
+                label: crate::i18n::td(&tab.location.title()),
+                detail: tab.location.path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
                 closed: true,
                 id: i,
             });
@@ -6592,8 +6739,8 @@ impl Workspace {
                 }
                 PaletteEvent::Tab { closed: true, id } => {
                     if *id < this.closed.len() {
-                        let loc = this.closed.remove(*id);
-                        this.open_tab(loc, window, cx);
+                        let tab = this.closed.remove(*id);
+                        this.open_tab(tab.location, window, cx);
                     }
                 }
             }
@@ -17540,9 +17687,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &SelectTab8, window, cx| this.select_tab_number(8, window, cx)))
             .on_action(cx.listener(|this, _: &SelectTab9, window, cx| this.select_tab_number(9, window, cx)))
             .on_action(cx.listener(|this, _: &ReopenClosedTab, window, cx| {
-                if let Some(loc) = this.closed.pop() {
-                    this.open_tab(loc, window, cx);
-                }
+                this.reopen_closed(window, cx);
             }))
             .on_action(cx.listener(|this, _: &FocusAddress, window, cx| this.begin_address_edit(window, cx)))
             .on_action(cx.listener(|this, _: &FocusNextPane, window, cx| this.cycle_focus(true, window, cx)))
@@ -18445,6 +18590,88 @@ mod launch_tests {
         assert!(named.saved.is_some() && !named.may_save);
         let restart = opening_tabs(WindowStart::Saved(Default::default()), &prefs, || panic!("Use the window saved at restart"));
         assert!(restart.saved.is_some() && restart.may_save);
+    }
+
+    #[test]
+    fn ctrl_shift_t_reopens_whichever_tab_or_window_was_closed_last() {
+        use super::{NextReopen, next_reopen};
+        assert_eq!(next_reopen(None, None), NextReopen::None);
+        assert_eq!(next_reopen(Some(1), None), NextReopen::Tab);
+        assert_eq!(next_reopen(None, Some(1)), NextReopen::Window);
+        assert_eq!(next_reopen(Some(1), Some(2)), NextReopen::Window, "a window closed after the last tab comes back first");
+        assert_eq!(next_reopen(Some(3), Some(2)), NextReopen::Tab, "a tab closed after the last window comes back first");
+    }
+
+    #[test]
+    fn closed_windows_keep_only_the_newest_entries_in_order() {
+        use super::{ClosedTab, ClosedWindow, ClosedWindows, MAX_CLOSED_TABS_PER_WINDOW, MAX_CLOSED_WINDOWS, recent_closed_tabs};
+        let make = |seq: u64, tabs: &[&str]| ClosedWindow {
+            seq,
+            saved: crate::restart_windows::SavedWindow {
+                session: crate::settings::NamedSession {
+                    tabs: tabs.iter().map(|s| (*s).to_string()).collect(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            closed_tabs: Vec::new(),
+            may_save: false,
+        };
+        let mut history = ClosedWindows::default();
+        history.push(make(1, &[]));
+        assert_eq!(history.top_seq(), None, "windows with no tabs are ignored");
+        for i in 1..=(MAX_CLOSED_WINDOWS as u64 + 3) {
+            history.push(make(i, &[r"C:\Work"]));
+        }
+        assert_eq!(history.windows.len(), MAX_CLOSED_WINDOWS);
+        assert_eq!(history.windows.first().unwrap().seq, 4, "the oldest closed windows are dropped first");
+        // Restoring a failed pop puts it back in sequence order without jumping ahead of newer windows.
+        let older = make(5, &[r"C:\Old"]);
+        history.windows.retain(|w| w.seq != 5);
+        history.push(older);
+        assert_eq!(history.windows[1].seq, 5);
+        assert_eq!(history.pop().unwrap().seq, MAX_CLOSED_WINDOWS as u64 + 3);
+
+        let tabs: Vec<ClosedTab> = (0..(MAX_CLOSED_TABS_PER_WINDOW as u64 + 5))
+            .map(|seq| ClosedTab { location: Location::Home, seq })
+            .collect();
+        let kept = recent_closed_tabs(&tabs, MAX_CLOSED_TABS_PER_WINDOW);
+        assert_eq!(kept.len(), MAX_CLOSED_TABS_PER_WINDOW);
+        assert_eq!(kept.first().unwrap().seq, 5);
+        assert_eq!(kept.last().unwrap().seq, MAX_CLOSED_TABS_PER_WINDOW as u64 + 4);
+    }
+
+    #[test]
+    fn a_reopened_window_keeps_its_closed_tabs_and_session_ownership() {
+        use super::{ClosedTab, ClosedWindow, WindowStart, opening_tabs};
+        let prefs = crate::settings::Settings {
+            startup: crate::settings::StartupPref::Continue,
+            session_tabs: vec![r"C:\Saved".into()],
+            ..Default::default()
+        };
+        let closed = ClosedWindow {
+            seq: 7,
+            saved: crate::restart_windows::SavedWindow {
+                session: crate::settings::NamedSession {
+                    name: "Work".into(),
+                    tabs: vec![r"C:\Docs".into(), r"C:\Pics".into()],
+                    active: 1,
+                    ..Default::default()
+                },
+                bounds: Some([10., 20., 900., 600., 0.]),
+                display: None,
+            },
+            closed_tabs: vec![ClosedTab { location: Location::RecycleBin, seq: 3 }],
+            may_save: false,
+        };
+        let opened = opening_tabs(WindowStart::Reopened(closed.clone()), &prefs, || panic!("Use the closed window's session"));
+        assert!(!opened.may_save, "reopening a secondary window must not take over the saved session");
+        assert_eq!(opened.saved.as_ref(), Some(&closed.saved.session));
+        assert_eq!(opened.closed_tabs, closed.closed_tabs);
+
+        let mut primary = closed;
+        primary.may_save = true;
+        assert!(opening_tabs(WindowStart::Reopened(primary), &prefs, || panic!("Use the closed window's session")).may_save);
     }
 
     #[test]

@@ -799,6 +799,14 @@ pub(crate) fn open_saved_window(saved: restart_windows::SavedWindow, cx: &mut Ap
     open_main_window_handle(workspace::WindowStart::Saved(saved), None, None, cx).is_some()
 }
 
+/// Opens a window closed earlier in this run (Ctrl+Shift+T), bringing it to the front.
+pub(crate) fn open_closed_window(
+    closed: workspace::ClosedWindow,
+    cx: &mut App,
+) -> Option<rf_win::switcher::activate::Outcome> {
+    open_main_window_in_front_with_start(workspace::WindowStart::Reopened(closed), None, cx)
+}
+
 /// A new main window for a key the running program caught itself (Win+E while rustyfiles is the default file manager), brought to
 /// the front.
 ///
@@ -928,6 +936,7 @@ fn open_main_window_handle(
             // (a window from before a restart goes back to its own place, also beside the ones that are back already)
             let own = match &start {
                 workspace::WindowStart::Saved(w) => w.bounds.and_then(|b| saved_bounds(b, w.display.as_ref(), cx)),
+                workspace::WindowStart::Reopened(w) => w.saved.bounds.and_then(|b| saved_bounds(b, w.saved.display.as_ref(), cx)),
                 _ => None,
             };
             let placed = own.or_else(|| if workspace::any_main_window(cx) { like_open_window(cx) } else { restored_bounds(cx) });
