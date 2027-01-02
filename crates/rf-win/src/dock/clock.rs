@@ -242,6 +242,27 @@ impl OtherClock {
     }
 }
 
+/// The additional clocks as the Dock shows them beside its own (issue 7240): the time without seconds above the clock's name, with
+/// "+1" or "-1" after the name where it is another day. Reads the registry: not on the interface thread.
+pub fn other_lines() -> Vec<ClockLines> {
+    let clocks = other_clocks();
+    if clocks.is_empty() {
+        return Vec::new();
+    }
+    let (f, here) = (system_formats(), local_time());
+    clocks.iter().filter_map(|c| Some(other_line(&c.name, &c.now()?, &here, &f))).collect()
+}
+
+fn other_line(name: &str, there: &ClockTime, here: &ClockTime, f: &ClockFormats) -> ClockLines {
+    let day = |t: &ClockTime| (t.year, t.month, t.day);
+    let other_day = match day(there).cmp(&day(here)) {
+        std::cmp::Ordering::Less => "-1",
+        std::cmp::Ordering::Equal => "",
+        std::cmp::Ordering::Greater => "+1",
+    };
+    ClockLines { time: format_pattern(&f.time, there, &f.am, &f.pm), date: format!("{} {other_day}", name.trim()).trim().to_string() }
+}
+
 /// The user's local time now.
 pub fn local_time() -> ClockTime {
     use windows::Win32::System::SystemInformation::GetLocalTime;
@@ -351,6 +372,21 @@ mod tests {
 
     fn at(h: u8, m: u8) -> ClockTime {
         ClockTime { year: 2026, month: 11, day: 12, hour: h, minute: m, second: 7, millisecond: 250 }
+    }
+
+    /// Issue 7240: an additional clock is its time above its name, and says when it is another day there.
+    #[test]
+    fn an_additional_clock_has_its_name_and_the_other_day() {
+        let f = ClockFormats::default();
+        let line = |name: &str, there: ClockTime| {
+            let l = other_line(name, &there, &at(18, 0), &f);
+            (l.time, l.date)
+        };
+        assert_eq!(line("LON", at(10, 0)), ("10:00".into(), "LON".into()));
+        assert_eq!(line(" Tokyo ", ClockTime { day: 13, ..at(3, 5) }), ("03:05".into(), "Tokyo +1".into()));
+        assert_eq!(line("LA", ClockTime { day: 11, ..at(23, 0) }), ("23:00".into(), "LA -1".into()));
+        assert_eq!(line("", ClockTime { year: 2027, month: 1, day: 1, ..at(0, 0) }), ("00:00".into(), "+1".into()));
+        assert_eq!(line("", at(10, 0)).1, "", "a clock without a name is its time alone");
     }
 
     fn tr() -> ClockFormats {

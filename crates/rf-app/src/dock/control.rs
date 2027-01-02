@@ -277,6 +277,8 @@ pub struct Keys {
     pub clock_hide_date: bool,
     /// Hide the notification bell on the Dock (issue 8332).
     pub hide_bell: bool,
+    /// Windows' additional clocks beside the clock.
+    pub other_clocks: bool,
     /// The battery's percentage and colour: the right island is drawn again.
     pub battery_level: bool,
     pub battery_block: bool,
@@ -496,6 +498,7 @@ impl Keys {
             start_logo_round: s.dock_start_logo_round,
             clock_hide_date: s.dock_clock_hide_date,
             hide_bell: s.dock_hide_bell,
+            other_clocks: s.dock_other_clocks,
             battery_level: s.dock_battery_level,
             battery_block: s.dock_battery_block,
             network_speed: s.dock_network_speed,
@@ -1020,6 +1023,7 @@ mod tests {
             |s| s.dock_tray_wide = true,
             |s| s.dock_hide_bell = true,
             |s| s.dock_scroll_volume_anywhere = true,
+            |s| s.dock_other_clocks = true,
             |s| s.dock_text_color = "#FFFFFF".into(),
             |s| s.dock_active_accent = true,
             |s| s.font = Some("Inter".into()),

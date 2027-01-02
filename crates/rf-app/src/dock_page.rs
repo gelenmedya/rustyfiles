@@ -1466,6 +1466,16 @@ fn tray_rows() -> Vec<Entry> {
             Control::Switch(|s| !s.dock_clock_hide_date, |s, v| s.dock_clock_hide_date = !v),
         ),
         e(
+            "dock-other-clocks",
+            "dock_other_clocks",
+            Tray,
+            dock,
+            L::Clock,
+            t!("Saatin yanında ek saatler"),
+            Some(t!("Windows'un ek saatleri (en çok iki) Dock'un saatinin yanında, adlarıyla görünür. Saat dilimlerini ve adlarını Windows Ayarları > Zaman ve dil > Tarih ve saat'te seçersiniz.")),
+            Control::Switch(|s| s.dock_other_clocks, |s, v| s.dock_other_clocks = v),
+        ),
+        e(
             "dock-battery-level",
             "dock_battery_level",
             Tray,
@@ -3002,7 +3012,7 @@ mod tests {
         assert_eq!(ids(Section::AltTab), ["shell_own_switcher", "dock_switcher_this_monitor", "dock_switcher_hover_selects", "dock_switcher_glass", "dock_switcher_leave_grave"]);
         assert_eq!(ids(Section::Keys), ["dock_leave_win_shift_s", "dock_leave_win_v"]);
         assert_eq!(ids(Section::HyperTask), ["dock_hypertask"]);
-        assert_eq!(ids(Section::Tray), ["shell_tray_host", "dock_tray_all_icons", "dock_tray_compact", "dock_tray_wide", "dock_tray_two_rows", "dock_tray_chevron_left", "dock_own_control_centre", "dock_monitor_brightness", "dock_volume_preview_sound", "dock_volume_mixer", "dock_volume_right_click_menu", "dock_cc_windows_button", "shell_volume_keys", "shell_volume_indicator", "dock_hide_volume_popup", "dock_own_calendar", "dock_calendar_weeks", "dock_calendar_url", "dock_own_notifications", "dock_hide_bell", "dock_clock_seconds", "dock_clock_hide_date", "dock_battery_level", "dock_battery_block", "dock_network_speed", "dock_volume_bar", "dock_network_brightness", "dock_clock_clips", "dock_show_desktop", "dock_language_hint"]);
+        assert_eq!(ids(Section::Tray), ["shell_tray_host", "dock_tray_all_icons", "dock_tray_compact", "dock_tray_wide", "dock_tray_two_rows", "dock_tray_chevron_left", "dock_own_control_centre", "dock_monitor_brightness", "dock_volume_preview_sound", "dock_volume_mixer", "dock_volume_right_click_menu", "dock_cc_windows_button", "shell_volume_keys", "shell_volume_indicator", "dock_hide_volume_popup", "dock_own_calendar", "dock_calendar_weeks", "dock_calendar_url", "dock_own_notifications", "dock_hide_bell", "dock_clock_seconds", "dock_clock_hide_date", "dock_other_clocks", "dock_battery_level", "dock_battery_block", "dock_network_speed", "dock_volume_bar", "dock_network_brightness", "dock_clock_clips", "dock_show_desktop", "dock_language_hint"]);
     }
 
     /// "Reset to defaults" on a page puts back the settings one sees there: a row that moves to another page takes its reset along.

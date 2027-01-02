@@ -54,6 +54,11 @@ pub struct RightIsland {
     /// What the host's layout last said this island holds (the bell may be gone on a narrow secondary monitor).
     content: Content,
     lines: ClockLines,
+    /// Windows' additional clocks beside it (`dock_other_clocks`, issue 7240; none while that is off), the minute they were last read at,
+    /// and the reading under way.
+    others: Vec<ClockLines>,
+    others_minute: Option<u8>,
+    others_task: Option<Task<()>>,
     /// The clock shows the seconds (`dock_clock_seconds`), as the island last read the setting.
     seconds: bool,
     /// The task that keeps the clock on time; replaced (and so ended) when `seconds` changes.
@@ -101,7 +106,7 @@ pub struct RightIsland {
     controls_from: Option<Status>,
     controls_open: bool,
     /// Measured clock width in dock units for the current time/date text and active dock font.
-    clock_measure: Option<(String, String, Option<String>, f32)>,
+    clock_measure: Option<(ClockLines, Vec<ClockLines>, Option<String>, f32, Vec<f32>)>,
 }
 
 /// A button held on one of the island's own buttons, from the press to the release.
@@ -167,9 +172,10 @@ impl RightIsland {
             })
             .detach();
         }
-        let mut island = RightIsland { glass, mon, content, lines, seconds: clock_seconds_on(cx), clock_task: None, reported, tray_extra: 0.0, focus: None, drives_read: false, status_press: None, lang: Default::default(), lang_task: None, vol_rest: 0.0, bar: None, bar_serial: 0, bright: Bright::default(), clips: Clips::default(), tip_on: None, desktop_hold: None, ime_icons: Default::default(), speed: None, speed_task: None, tray_turn: rf_win::dock::grow::Motion::closed(), controls_from: None, controls_open: false, clock_measure: None };
+        let mut island = RightIsland { glass, mon, content, lines, others: Vec::new(), others_minute: None, others_task: None, seconds: clock_seconds_on(cx), clock_task: None, reported, tray_extra: 0.0, focus: None, drives_read: false, status_press: None, lang: Default::default(), lang_task: None, vol_rest: 0.0, bar: None, bar_serial: 0, bright: Bright::default(), clips: Clips::default(), tip_on: None, desktop_hold: None, ime_icons: Default::default(), speed: None, speed_task: None, tray_turn: rf_win::dock::grow::Motion::closed(), controls_from: None, controls_open: false, clock_measure: None };
         cx.observe_global::<super::sysstate::SysState>(|_, cx| cx.notify()).detach();
         island.start_clock(cx);
+        island.read_others(cx);
         island.network_speed_changed(cx);
         island.language_setting_changed(cx);
         if mon.is_home() && island.lang_task.is_none() {
@@ -205,6 +211,7 @@ impl RightIsland {
             self.seconds = seconds;
             self.start_clock(cx);
         }
+        self.read_others(cx);
         // (the lines are read again either way: the date's switch needs no new timer, and lines that did not change draw nothing)
         self.refresh_clock(cx);
     }
@@ -585,10 +592,46 @@ impl RightIsland {
         cx.notify();
     }
 
-    /// Clock width in dock units: at least `plan::clock_width`, expanded when the active dock font is wider.
+    /// Clock width in dock units: at least `plan::clock_width`, expanded when the active dock font is wider. With the additional clocks
+    /// before it: they are one block, so a click, the tooltip and the menu are the clock's on all of it.
     fn clock_width(&self) -> f32 {
         let base = plan::clock_width(&self.lines);
-        self.clock_measure.as_ref().map_or(base, |(_, _, _, w)| base.max(*w))
+        let own = self.clock_measure.as_ref().map_or(base, |(_, _, _, w, _)| base.max(*w));
+        self.others_width() + own
+    }
+
+    /// What the additional clocks take before the Dock's own, their gaps included.
+    fn others_width(&self) -> f32 {
+        self.other_widths().iter().map(|w| w + plan::OTHER_CLOCK_GAP).sum()
+    }
+
+    /// The additional clocks' widths, as measured, or by their characters until they are.
+    fn other_widths(&self) -> Vec<f32> {
+        let measured = self.clock_measure.as_ref().filter(|(_, others, ..)| *others == self.others).map(|(.., w)| w);
+        self.others.iter().enumerate().map(|(i, o)| plan::other_clock_width(o, measured.and_then(|w| w.get(i).copied()))).collect()
+    }
+
+    /// Reads Windows' additional clocks on a worker (the registry), or puts them away when their switch is off.
+    fn read_others(&mut self, cx: &mut Context<Self>) {
+        if !cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_other_clocks) {
+            (self.others_task, self.others_minute) = (None, None);
+            if !self.others.is_empty() {
+                self.others.clear();
+                cx.notify();
+            }
+            return;
+        }
+        self.others_minute = Some(clock::local_time().minute);
+        self.others_task = Some(cx.spawn(async move |this, cx| {
+            let now = cx.background_executor().spawn(async { clock::other_lines() }).await;
+            let _ = this.update(cx, |me, cx| {
+                if me.others != now {
+                    // (the width follows from the next draw, which measures them)
+                    me.others = now;
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     /// How far the chevron of the hidden tray icons has turned over (0 to 1), and another frame while it is on its way. It goes with the
@@ -607,9 +650,9 @@ impl RightIsland {
 
     fn sync_clock_measure(&mut self, window: &Window, cx: &App) {
         let font = super::host::dock_font(cx);
-        if let Some((t, d, f, _)) = &self.clock_measure
-            && *t == self.lines.time
-            && *d == self.lines.date
+        if let Some((l, o, f, ..)) = &self.clock_measure
+            && *l == self.lines
+            && *o == self.others
             && *f == font
         {
             return;
@@ -627,8 +670,11 @@ impl RightIsland {
             let run = TextRun { len: s.len(), font: style_font.clone(), color: black(), background_color: None, underline: None, strikethrough: None };
             f32::from(ts.layout_line(s, px(size), &[run], None).width)
         };
-        let w = measure(&self.lines.time, plan::CLOCK_TIME_SIZE).max(measure(&self.lines.date, plan::CLOCK_DATE_SIZE)).ceil() + 2.0 * plan::CLOCK_PAD;
-        self.clock_measure = Some((self.lines.time.clone(), self.lines.date.clone(), font, w));
+        let text = |l: &ClockLines| measure(&l.time, plan::CLOCK_TIME_SIZE).max(measure(&l.date, plan::CLOCK_DATE_SIZE)).ceil();
+        let w = text(&self.lines) + 2.0 * plan::CLOCK_PAD;
+        // (a unit more, or a name could end in dots for a rounding)
+        let others = self.others.iter().map(|o| text(o) + 1.0).collect();
+        self.clock_measure = Some((self.lines.clone(), self.others.clone(), font, w, others));
     }
 
     fn show_bell(&self, cx: &App) -> bool {
@@ -643,7 +689,7 @@ impl RightIsland {
             let buttons = self.status_buttons(cx).len();
             let status = plan::status_block(buttons);
             // (the clock's length along the edge is its packed lines' height, never less than the horizontal block's, issue 1932)
-            let clock = plan::vertical_height(&self.lines, self.clock_room(cx)).max(plan::CLOCK_H);
+            let clock = self.vertical_clock_h(cx);
             return 2.0 * plan::SIDE_PAD + status + clock + self.tray_extra + if bell { plan::RIGHT_GAP + plan::BUTTON } else { 0.0 } + if self.mon.is_home() && show_desktop_on(cx) { plan::SHOW_DESKTOP_EXTRA } else { 0.0 };
         }
         let clock_w = self.clock_width();
@@ -668,7 +714,7 @@ impl RightIsland {
     }
 
     fn vertical_clock_h(&self, cx: &App) -> f32 {
-        plan::vertical_height(&self.lines, self.clock_room(cx)).max(plan::CLOCK_H)
+        plan::vertical_height_with(&self.others, &self.lines, self.clock_room(cx)).max(plan::CLOCK_H)
     }
 
     /// The host's layout may have changed what this island holds (the bell, by the monitor's width): true when it did.
@@ -679,6 +725,10 @@ impl RightIsland {
 
     /// Reads the time and the user's formats again (a minute or a second went by, or the system time or zone changed).
     pub fn refresh_clock(&mut self, cx: &mut Context<Self>) {
+        // (the additional clocks have no seconds: once a minute, however often the clock itself is read)
+        if self.others_minute.is_some_and(|m| m != clock::local_time().minute) {
+            self.read_others(cx);
+        }
         let lines = clock_lines(self.seconds, cx);
         if lines != self.lines {
             self.lines = lines;
@@ -2128,16 +2178,25 @@ impl Render for RightIsland {
         // block takes their height, `vertical_clock_h`)
         let (clock_h, clock_lines): (f32, Vec<gpui::AnyElement>) = if vertical {
             let room = self.clock_room(cx);
-            let scale = plan::vertical_scale(&self.lines, room);
-            let lines = plan::vertical_lines(&self.lines, room)
-                .into_iter()
-                .map(|l| {
+            // (the additional clocks above the Dock's own, each at its own scale)
+            let last = self.others.len();
+            let lines = self
+                .others
+                .iter()
+                .chain([&self.lines])
+                .enumerate()
+                .flat_map(|(i, c)| {
+                    let (scale, mut rows) = (plan::vertical_scale(c, room), plan::vertical_lines(c, room));
+                    let end = rows.pop().map(|l| (l, scale, i < last));
+                    rows.into_iter().map(move |l| (l, scale, false)).chain(end)
+                })
+                .map(|(l, scale, gap)| {
                     let (size, line, color) = if l.time {
                         (plan::CLOCK_TIME_SIZE * scale, plan::CLOCK_TIME_LINE * scale, pal.text().hsla())
                     } else {
                         (plan::CLOCK_DATE_SIZE * scale, plan::CLOCK_DATE_LINE * scale, pal.text_secondary().hsla())
                     };
-                    div().text_size(px(size * k)).line_height(px(line * k)).text_color(color).text_center().child(l.text).into_any_element()
+                    div().text_size(px(size * k)).line_height(px(line * k)).text_color(color).text_center().when(gap, |d| d.mb(px(plan::OTHER_CLOCK_GAP * k))).child(l.text).into_any_element()
                 })
                 .collect();
             (self.vertical_clock_h(cx), lines)
@@ -2146,8 +2205,20 @@ impl Render for RightIsland {
         };
         // (its plate, the look of the button under the pointer, has the same room on both sides of the text. The block may be wider, for
         // the room kept so that 9:59 -> 10:00 does not move the island: that rest is left empty before the plate, not inside it)
-        let clock_w = self.clock_measure.as_ref().map_or_else(|| self.clock_width(), |(_, _, _, w)| *w);
+        let clock_w = self.clock_measure.as_ref().map_or_else(|| self.clock_width(), |(_, _, _, w, _)| self.others_width() + *w);
         let clock_rest = self.clock_width() - clock_w;
+        // One clock's two lines, on a horizontal Dock.
+        let two_lines = |d: Div, l: &ClockLines| {
+            d.child(div().max_w_full().truncate().text_size(px(plan::CLOCK_TIME_SIZE * k)).line_height(px(plan::CLOCK_TIME_LINE * k)).child(l.time.clone()))
+                .when(!l.date.is_empty(), |d| {
+                    d.child(div().max_w_full().truncate().text_size(px(plan::CLOCK_DATE_SIZE * k)).line_height(px(plan::CLOCK_DATE_LINE * k)).text_color(pal.text_secondary().hsla()).child(l.date.clone()))
+                })
+        };
+        let others: Vec<Div> = if vertical {
+            Vec::new()
+        } else {
+            self.others.iter().zip(self.other_widths()).map(|(o, w)| two_lines(v_flex().flex_shrink_0().w(px(w * k)).mr(px(plan::OTHER_CLOCK_GAP * k)).items_end(), o)).collect()
+        };
         let clock_label = if self.lines.date.is_empty() { self.lines.time.clone() } else { format!("{} {}", self.lines.time, self.lines.date) };
         let clock = rf_ui::a11y::toggle_button(v_flex().id("dock-clock"), clock_label, open == Some(super::panel::CALENDAR))
             // (the gap after the separator that follows the buttons; without buttons there is no separator)
@@ -2165,10 +2236,14 @@ impl Render for RightIsland {
             .font_features(clock_features())
             .children(clock_lines)
             .when(!vertical, |d| {
-                d.child(div().whitespace_nowrap().text_size(px(plan::CLOCK_TIME_SIZE * k)).line_height(px(plan::CLOCK_TIME_LINE * k)).child(self.lines.time.clone()))
+                let own = v_flex()
+                    .items_end()
+                    .whitespace_nowrap()
+                    .child(div().text_size(px(plan::CLOCK_TIME_SIZE * k)).line_height(px(plan::CLOCK_TIME_LINE * k)).child(self.lines.time.clone()))
                     .when(!self.lines.date.is_empty(), |d| {
-                        d.child(div().whitespace_nowrap().text_size(px(plan::CLOCK_DATE_SIZE * k)).line_height(px(plan::CLOCK_DATE_LINE * k)).text_color(pal.text_secondary().hsla()).child(self.lines.date.clone()))
-                    })
+                        d.child(div().text_size(px(plan::CLOCK_DATE_SIZE * k)).line_height(px(plan::CLOCK_DATE_LINE * k)).text_color(pal.text_secondary().hsla()).child(self.lines.date.clone()))
+                    });
+                d.child(h_flex().items_center().children(others).child(own))
             })
             .on_hover(cx.listener(|me, on: &bool, _, cx| me.own_hover(OwnTip::Clock, *on, cx)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| super::tray_tip::press(cx))
