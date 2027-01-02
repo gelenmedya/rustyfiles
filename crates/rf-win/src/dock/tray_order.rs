@@ -91,26 +91,35 @@ impl StableId {
 /// Where an icon is moved to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dest {
-    /// The strip.
+    /// The left tray strip (before the system status icons).
     Strip,
+    /// The right tray strip (after the system status icons, right beside the clock).
+    RightStrip,
     /// The overflow panel (hidden by the user).
     Hidden,
 }
 
-/// The icons that are there now, arranged: all of them in the user's order, and which of them the user hid. Indexes are into the list the
-/// caller gave (the snapshot's order).
+/// The icons that are there now, arranged: all of them in the user's order, and which of them the user hid or pinned right.
+/// Indexes are into the list the caller gave (the snapshot's order).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Arrangement {
     /// Every present icon, in the user's order (new ones at the end, by their identity, whatever order the snapshot has).
     pub all: Vec<usize>,
     /// `hidden[i]` is true when present icon `i` was moved into the overflow by the user.
     pub hidden: Vec<bool>,
+    /// `right[i]` is true when present icon `i` is pinned to the right corner beside the clock.
+    pub right: Vec<bool>,
 }
 
 impl Arrangement {
-    /// The icons the user left in the strip, in order.
+    /// The icons the user left in the left strip, in order.
     pub fn strip(&self) -> Vec<usize> {
-        self.all.iter().copied().filter(|&i| !self.hidden[i]).collect()
+        self.all.iter().copied().filter(|&i| !self.hidden[i] && !self.right.get(i).copied().unwrap_or(false)).collect()
+    }
+
+    /// The icons the user pinned to the right corner beside the clock, in order.
+    pub fn right_strip(&self) -> Vec<usize> {
+        self.all.iter().copied().filter(|&i| !self.hidden[i] && self.right.get(i).copied().unwrap_or(false)).collect()
     }
 
     /// The icons the user moved into the overflow, in order.
@@ -125,6 +134,8 @@ pub struct TrayOrder {
     hidden: Vec<StableId>,
     /// The icons the user put on the strip. Anything else is in the panel.
     shown: Vec<StableId>,
+    /// The icons the user pinned to the right corner beside the clock.
+    right: Vec<StableId>,
 }
 
 /// Normalizes a single lowercase Windows path segment for app update continuity:
@@ -178,12 +189,20 @@ impl TrayOrder {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.order.is_empty() && self.hidden.is_empty() && self.shown.is_empty()
+        self.order.is_empty() && self.hidden.is_empty() && self.shown.is_empty() && self.right.is_empty()
     }
 
-    /// Where an icon is for: the strip only if the user placed it there (and has not hidden it since), else the panel.
+    /// Where an icon is for: right corner if pinned there (and not hidden), left strip if shown (and not hidden), else the panel.
     pub fn place_of(&self, id: &StableId) -> Dest {
-        if self.shown.contains(id) && !self.hidden.contains(id) { Dest::Strip } else { Dest::Hidden }
+        if self.hidden.contains(id) {
+            Dest::Hidden
+        } else if self.right.contains(id) {
+            Dest::RightStrip
+        } else if self.shown.contains(id) {
+            Dest::Strip
+        } else {
+            Dest::Hidden
+        }
     }
 
     fn is_hidden(&self, id: &StableId) -> bool {
@@ -203,7 +222,7 @@ impl TrayOrder {
         let mut used_stored: HashSet<&'a StableId> = HashSet::new();
         let mut matches = HashMap::new();
         for (i, id) in present.iter().enumerate() {
-            if self.order.contains(id) || self.shown.contains(id) || self.hidden.contains(id) {
+            if self.order.contains(id) || self.shown.contains(id) || self.hidden.contains(id) || self.right.contains(id) {
                 continue;
             }
             let Some(fam) = program_family(id) else { continue };
@@ -216,10 +235,11 @@ impl TrayOrder {
                     && program_family(s).as_deref() == Some(fam.as_str())
             };
             let matched = self
-                .shown
+                .right
                 .iter()
                 .rev()
                 .find(candidate)
+                .or_else(|| self.shown.iter().rev().find(candidate))
                 .or_else(|| self.hidden.iter().rev().find(candidate))
                 .or_else(|| self.order.iter().rev().find(candidate));
             if let Some(m) = matched {
@@ -250,11 +270,12 @@ impl TrayOrder {
             (None, None) => present[a].cmp(&present[b]).then(a.cmp(&b)),
         });
         let hidden = (0..present.len()).map(|i| self.is_hidden(key_at(i))).collect();
-        Arrangement { all, hidden }
+        let right = (0..present.len()).map(|i| self.place_of(key_at(i)) == Dest::RightStrip).collect();
+        Arrangement { all, hidden, right }
     }
 
     /// Moves present icon `who` to `dest`, at place `at` of that list (counted without the icon itself; past the end is the end).
-    /// Moving into the strip shows an icon the user had hidden. Returns whether anything changed (the caller writes the file only then).
+    /// Moving into a strip shows an icon the user had hidden. Returns whether anything changed (the caller writes the file only then).
     pub fn reorder(&mut self, present: &[StableId], who: usize, dest: Dest, at: usize) -> bool {
         if who >= present.len() {
             return false;
@@ -262,14 +283,20 @@ impl TrayOrder {
         let arr = self.arrange(present);
         let before = arr.clone();
         let mut strip: Vec<usize> = arr.strip();
+        let mut right: Vec<usize> = arr.right_strip();
         let mut hid: Vec<usize> = arr.hidden_list();
         strip.retain(|&i| i != who);
+        right.retain(|&i| i != who);
         hid.retain(|&i| i != who);
-        let list = if dest == Dest::Strip { &mut strip } else { &mut hid };
+        let list = match dest {
+            Dest::Strip => &mut strip,
+            Dest::RightStrip => &mut right,
+            Dest::Hidden => &mut hid,
+        };
         list.insert(at.min(list.len()), who);
 
-        // the new order of the icons that are there: the strip, then the overflow
-        let fresh: Vec<StableId> = strip.iter().chain(hid.iter()).map(|&i| present[i].clone()).collect();
+        // the new order of the icons that are there: left strip, right strip, then the overflow
+        let fresh: Vec<StableId> = strip.iter().chain(right.iter()).chain(hid.iter()).map(|&i| present[i].clone()).collect();
         let present_set: HashSet<&StableId> = present.iter().collect();
         let mut next = fresh.iter();
         let mut order: Vec<StableId> = Vec::with_capacity(self.order.len().max(fresh.len()));
@@ -306,13 +333,16 @@ impl TrayOrder {
                 self.order.retain(|s| !stale(s));
                 self.hidden.retain(|s| !stale(s));
                 self.shown.retain(|s| !stale(s));
+                self.right.retain(|s| !stale(s));
             }
         }
         self.hidden.retain(|h| h != id);
         self.shown.retain(|s| s != id);
+        self.right.retain(|r| r != id);
         match dest {
             Dest::Hidden => self.hidden.push(id.clone()),
             Dest::Strip => self.shown.push(id.clone()),
+            Dest::RightStrip => self.right.push(id.clone()),
         }
         self.trim(&present_set);
         // what counts as a change is what the user sees: the first move of a fresh list that puts everything where it was is none (and
@@ -338,13 +368,16 @@ impl TrayOrder {
         self.hidden.truncate(MAX_REMEMBERED);
         self.shown.retain(|s| kept.contains(s) || present.contains(s));
         self.shown.truncate(MAX_REMEMBERED);
+        self.right.retain(|r| kept.contains(r) || present.contains(r));
+        self.right.truncate(MAX_REMEMBERED);
     }
 
     // ---- the file
 
     pub fn to_json(&self) -> String {
         let ids = |l: &[StableId]| l.iter().map(|i| i.0.clone()).collect::<Vec<_>>();
-        let file = FileForm { version: VERSION, order: ids(&self.order), hidden: ids(&self.hidden), shown: Some(ids(&self.shown)) };
+        let right = (!self.right.is_empty()).then(|| ids(&self.right));
+        let file = FileForm { version: VERSION, order: ids(&self.order), hidden: ids(&self.hidden), shown: Some(ids(&self.shown)), right };
         serde_json::to_string_pretty(&file).unwrap_or_else(|_| "{}".into()) + "\n"
     }
 
@@ -377,7 +410,15 @@ impl TrayOrder {
             }
         }
         order.truncate(MAX_REMEMBERED);
-        Some(TrayOrder { order, hidden, shown })
+        let mut seen_r = HashSet::new();
+        let right: Vec<StableId> = file.right.unwrap_or_default().iter().filter_map(|s| StableId::from_stored(s)).filter(|i| seen_r.insert(i.clone())).collect();
+        for r in &right {
+            if seen.insert(r.clone()) {
+                order.push(r.clone());
+            }
+        }
+        order.truncate(MAX_REMEMBERED);
+        Some(TrayOrder { order, hidden, shown, right })
     }
 }
 
@@ -392,6 +433,9 @@ struct FileForm {
     /// Absent in files written before the key existed (see the head of this file); written always now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shown: Option<Vec<String>>,
+    /// Optional right-pinned icons (beside the clock). Omitted when empty for full backward compatibility.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    right: Option<Vec<String>>,
 }
 
 /// What the order file turned out to be.
@@ -817,6 +861,30 @@ mod tests {
         assert_ne!(moved, second);
         assert_eq!(std::fs::read_to_string(&moved).unwrap(), "{ half written");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn right_strip_persists_backward_compatibly_and_roundtrips() {
+        let present = vec![g(1), g(2), g(3)];
+        let mut order = TrayOrder::new();
+        assert!(order.reorder(&present, 0, Dest::Strip, 0));
+        assert!(order.reorder(&present, 1, Dest::RightStrip, 0));
+        assert_eq!(order.place_of(&g(1)), Dest::Strip);
+        assert_eq!(order.place_of(&g(2)), Dest::RightStrip);
+        assert_eq!(order.place_of(&g(3)), Dest::Hidden);
+        let arr = order.arrange(&present);
+        assert_eq!(arr.strip(), vec![0]);
+        assert_eq!(arr.right_strip(), vec![1]);
+        assert_eq!(arr.hidden_list(), vec![2]);
+
+        let parsed = TrayOrder::parse(&order.to_json()).unwrap();
+        assert_eq!(parsed, order);
+        // Legacy JSON without `right` parses cleanly with empty right strip.
+        let id1 = g(1).0;
+        let legacy = format!(r#"{{"version":1,"order":["{id1}"],"hidden":[],"shown":["{id1}"]}}"#);
+        let legacy_parsed = TrayOrder::parse(&legacy).unwrap();
+        assert_eq!(legacy_parsed.place_of(&g(1)), Dest::Strip);
+        assert_eq!(legacy_parsed.arrange(&present).right_strip(), Vec::<usize>::new());
     }
 
     #[test]

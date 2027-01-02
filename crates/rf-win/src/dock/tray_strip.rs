@@ -223,10 +223,9 @@ impl Layout {
         cols_for(self.visible.len(), rows()) as f32 * cell_w() + if self.chevron { CHEVRON_W } else { 0.0 }
     }
 
-    /// What the strip adds to the right island's width: the block and the separator after it. Nothing without a strip (no icons and no
-    /// chevron).
+    /// What the strip adds to the right island's width: the block plus a compact 4 px gap (merged with status icons). Nothing without a strip.
     pub fn extra_width(&self) -> f32 {
-        if self.chevron || !self.visible.is_empty() { self.block_width() + 2.0 * SEP_GAP + SEP_W } else { 0.0 }
+        if self.chevron || !self.visible.is_empty() { self.block_width() + 4.0 } else { 0.0 }
     }
 }
 
@@ -311,6 +310,8 @@ pub fn hit_chevron_rect(glass: Rect, scale: f32, visible: usize) -> Rect {
 pub enum DropTarget {
     /// In the strip, before cell `n` (`n` equal to the number of cells: at the end).
     Strip(usize),
+    /// In the right corner strip (beside the clock), before cell `n`.
+    RightStrip(usize),
     /// On the chevron: into the overflow.
     Chevron,
     /// Elsewhere on the right island's glass (the separator, the status symbols, the clock). Windows 11 takes an icon from its overflow
@@ -407,6 +408,7 @@ pub fn drop_move(visible: &[usize], icon: usize, in_overflow: bool, target: Drop
             let at = if src.is_none() && cap > 0 { at.min(cap - 1) } else { at };
             Some((Dest::Strip, at))
         }
+        DropTarget::RightStrip(raw) => Some((Dest::RightStrip, raw)),
         DropTarget::Overflow if in_overflow => None,
         // An icon dragged OUT of the panel and let go on the chevron is meant for the strip: it becomes the strip's last cell. Since
         // new icons start in the panel the strip is often empty, and an empty strip is only its padding wide: without this there was
@@ -1111,7 +1113,7 @@ mod tests {
         assert!(l.overflow.is_empty());
         assert!(!l.chevron, "the panel holds nothing: there is no chevron");
         assert_eq!(l.block_width(), 3.0 * 24.0);
-        assert_eq!(l.extra_width(), 72.0 + 8.0 + 1.0 + 8.0);
+        assert_eq!(l.extra_width(), 72.0 + 4.0);
     }
 
     #[test]
@@ -1177,7 +1179,7 @@ mod tests {
         assert!(l.overflow.is_empty());
         assert!(!l.chevron);
         assert_eq!(l.block_width(), 12.0 * CELL);
-        assert_eq!(l.extra_width(), 12.0 * CELL + 2.0 * SEP_GAP + SEP_W);
+        assert_eq!(l.extra_width(), 12.0 * CELL + 4.0);
         // a hidden or never placed icon also stands in the strip while the switch is on
         let mut hidden = vec![false; 12];
         hidden[3] = true;

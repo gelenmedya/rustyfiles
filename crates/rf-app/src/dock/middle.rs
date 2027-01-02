@@ -204,6 +204,15 @@ fn bell_duration(cx: &App) -> u32 {
     plan::hover_duration(crate::settings::animations(), plan::animation_speed(cx.try_global::<crate::settings::Settings>()))
 }
 
+/// Spring duration for smoothing the pointer coordinate along the dock at the chosen speed.
+fn pointer_duration(cx: &App) -> u32 {
+    if crate::settings::animations() {
+        plan::paced(magnify::POINTER_SPRING_MS, plan::animation_speed(cx.try_global::<crate::settings::Settings>()))
+    } else {
+        0
+    }
+}
+
 pub struct MiddleIsland {
     glass: Rc<RefCell<IslandGlass>>,
     /// The monitor whose dock this island is on: its scale and size, its apps (`rf_win::dock::monitors`) and its thin state are its own.
@@ -239,6 +248,7 @@ pub struct MiddleIsland {
     /// Where the pointer last was over the dock (logical px from the REST island's left edge); `None` before it first came. It stays
     /// where it was when the pointer leaves, so the bell shrinks away in place.
     pointer_x: Option<f32>,
+    pointer_smooth: magnify::SmoothX,
     /// The x the last frame was drawn with (a press holds that one).
     bell_x: Option<f32>,
     /// Files from another program are being dragged over the island: the magnification follows them (their moves come as drag moves,
@@ -409,6 +419,7 @@ impl MiddleIsland {
             levels_peak: 0.0,
             icon_gen: 0,
             pointer_x: None,
+            pointer_smooth: magnify::SmoothX::new(pointer_duration(cx)),
             bell_x: None,
             drag_over: false,
             drag_raise: None,
@@ -881,12 +892,22 @@ impl MiddleIsland {
         if entering {
             // the setting is looked at when the bell starts, not on every mouse event (it is a system call)
             self.presence.set_duration(bell_duration(cx));
-            self.presence.set_bounce(plan::lively_bounce(cx.try_global::<crate::settings::Settings>()), now);
+            self.pointer_smooth.set_duration(pointer_duration(cx));
+            let hover_anim = cx.try_global::<Settings>().map_or(crate::settings::DockHoverAnim::Wave, |s| s.dock_hover_anim).to_win();
+            let base = plan::lively_bounce(cx.try_global::<Settings>());
+            self.presence.set_bounce(magnify::anim_bounce(hover_anim, base, crate::settings::animations()), now);
+            if self.presence.at_rest(now) {
+                self.pointer_smooth.snap(x, now);
+            } else {
+                self.pointer_smooth.move_to(x, now);
+            }
             self.presence.enter(now);
+        } else {
+            self.pointer_smooth.move_to(x, now);
         }
         self.ensure_leave_watch(cx);
         // a hair of movement while the bell is settled is not worth a frame: the sizes would not differ by a pixel
-        if move_needs_frame(strength, entering, delta, self.presence.settled(now)) {
+        if move_needs_frame(strength, entering, delta, self.presence.settled(now) && self.pointer_smooth.settled(now)) {
             cx.notify();
         }
     }
@@ -2274,6 +2295,8 @@ impl Render for MiddleIsland {
         // the palette follows the tone (what is behind the glass), the fill below it is the island's own while the glass is not running
         let (pal, fallback) = super::host::frame_palette(&self.glass, window);
         let strength = cx.global::<Settings>().dock_hover().strength();
+        let hover_anim = cx.global::<Settings>().dock_hover_anim.to_win();
+        let ignore_att = cx.global::<Settings>().dock_ignore_attention;
         // "Highlight": the icons do not grow, the one under the pointer stands on a plate as on Windows' taskbar
         let highlight = cx.global::<Settings>().dock_hover().highlights();
         // (a file drag that ended or left the window without a drop on an icon: the magnification it held goes)
@@ -2287,8 +2310,8 @@ impl Render for MiddleIsland {
             self.reconcile_pointer(false, cx);
         }
         let now = self.now_ms();
-        if !self.presence.settled(now) && self.frozen.is_none() {
-            // the bell is still coming in or going out: one more frame
+        if (!self.presence.settled(now) || !self.pointer_smooth.settled(now)) && self.frozen.is_none() {
+            // the bell or smoothed pointer is still moving: one more frame
             window.request_animation_frame();
         }
         // What the icons do after a click, and the slides of the icons making room for one in the hand. At rest all of this is empty:
@@ -2343,7 +2366,7 @@ impl Render for MiddleIsland {
         // (a pressed button holds the sizes it went down with)
         let (pointer, height) = match self.frozen {
             Some((x, h)) => (Some(x), h),
-            None => (self.pointer_x, self.presence.value(now)),
+            None => (self.pointer_smooth.value(now).or(self.pointer_x), self.presence.value(now)),
         };
         self.bell_x = pointer;
         // (no bell while the dock is thin; it comes in with the growth, and task buttons do not grow at all)
@@ -2365,7 +2388,7 @@ impl Render for MiddleIsland {
         let prefix_base = (prefix - lead_removed).max(0.0);
         let raw_lead_grow = if merged && !titles && height > 0.0 && strength != magnify::Strength::Off {
             pointer
-                .and_then(|x| host::left_island_on(mon, cx).map(|row| row.read(cx).leading_magnify_extra(x + prefix_base, height, strength, sq.icon, compact, cx)))
+                .and_then(|x| host::left_island_on(mon, cx).map(|row| row.read(cx).leading_magnify_extra(x + prefix_base, height, strength, hover_anim, sq.icon, compact, cx)))
                 .unwrap_or(0.0)
         } else {
             0.0
@@ -2384,11 +2407,11 @@ impl Render for MiddleIsland {
                 if merged && lead_grow > 0.0 && limit < rest_width {
                     let sizes: Vec<f32> = self.slots.iter().zip(&rest)
                         .filter(|(s, _)| **s == Slot::Icon)
-                        .map(|(_, &(sx, sw))| sw * magnify::factor(x - (sx + sw / 2.0), strength, height))
+                        .map(|(_, &(sx, sw))| sw * magnify::factor_for(x - (sx + sw / 2.0), strength, height, hover_anim))
                         .collect();
                     Frame { spans: magnify::fit(&self.slots, &sizes, limit), left: 0.0, width: limit }
                 } else {
-                    magnify::frame(&self.slots, &rest, rest_width, x, height, strength, limit)
+                    magnify::frame_local(&self.slots, &rest, rest_width, x, height, strength, limit, hover_anim, merged)
                 }
             }
             _ => Frame::at_rest(&rest, rest_width),
@@ -2485,7 +2508,13 @@ impl Render for MiddleIsland {
                 };
                 let pressed = self.pressed_ix == Some(ix);
                 draw.grow = pose.grow - if pressed { PRESS_DIP } else { 0.0 } + if held { reorder::LIFT_GROW } else { 0.0 };
-                draw.up = pose.up.min((top_room - w).max(0.0));
+                let mag_up = if !titles && height > 0.0 && strength != magnify::Strength::Off {
+                    let rest_w = rest.get(ix).map_or(w, |r| r.1);
+                    magnify::lift_for(if rest_w > 0.0 { w / rest_w } else { 1.0 }, hover_anim)
+                } else {
+                    0.0
+                };
+                draw.up = (pose.up + mag_up).min((top_room - w).max(0.0));
                 draw.dx = pose.dx;
                 draw.opacity = if pressed { PRESS_DIM } else if held { reorder::LIFT_OPACITY } else { 1.0 };
                 draw.mark = mark;
@@ -2534,7 +2563,7 @@ impl Render for MiddleIsland {
                 let end_px = (glass_px[1] + glass_px[3]) / env.scale;
                 row.update(cx, |v, _| {
                     v.set_shared_room(prefix * k, glass_h);
-                    v.set_shared_magnify(pointer.map(|x| x + prefix_base), height * lead_ratio, strength, sq.icon, compact, baseline);
+                    v.set_shared_magnify(pointer.map(|x| x + prefix_base), height * lead_ratio, strength, hover_anim, sq.icon, compact, baseline);
                 });
                 // (from the window's side facing the desktop to the glass's foot; the row stands its icons at the foot, `left.rs`)
                 let [x, y, w, h] = physical([pic.glass[0] * scale, 0.0, prefix_now * scale, end_px * env.scale]).map(|v| px(v / env.scale));
@@ -2612,7 +2641,10 @@ impl Render for MiddleIsland {
                             .child(plan::initial(&item_name(item)))
                             .into_any_element(),
                     };
-                    let wants = matches!(item, DockItem::App(a) if self.wanting.contains(&a.key));
+                    let wants = !ignore_att && matches!(item, DockItem::App(a) if self.wanting.contains(&a.key)
+                        || super::tray_strip::app_has_tray_badge(&a.key, &a.name, cx)
+                        || window_title_has_unread(item, &self.last_groups)
+                        || (!a.active && super::notif_state::app_has_toast(&a.key, &a.name, cx)));
                     let badge = match item {
                         DockItem::App(a) => self.badges.iter().find(|p| p.key == a.key).and_then(|p| {
                             let (k, side) = rf_win::dock::badges::drawn(p.src, icon_side * scale, p.images.len() as u32);
@@ -2645,7 +2677,7 @@ impl Render for MiddleIsland {
                         .when_some(badge, |d, (img, side)| d.child(gpui::img(img).absolute().top(u(-1.0)).right(u(-1.0)).size(u(side))))
                         .when(wants, |d| {
                             let r = (icon_side * 0.34).clamp(6.0, 9.0);
-                            d.child(div().absolute().bottom(u(-1.0)).right(u(-1.0)).size(u(r)).rounded_full().bg(look::attention_dot().hsla()).border(u(1.0)).border_color(gpui::hsla(0., 0., 1., 0.9)))
+                            d.child(div().absolute().bottom(u(-1.0)).right(u(-1.0)).size(u(r)).rounded_full().bg(gpui::rgb(0xFF4500)))
                         });
                     let hover_bg = pal.hover_fill().hsla();
                     // Worked out once per cell: the accessibility label and the visible title are the same words.
@@ -2787,11 +2819,11 @@ impl Render for MiddleIsland {
                     // with the icon under the pointer; on the resting box they stayed behind while the icon rose over them.
                     let posed = w + 2.0 * grow * w;
                     // an app whose window asks for attention (Discord on a message): a dot at the icon's bottom right, inside its box
-                    let wants = matches!(item, DockItem::App(a) if self.wanting.contains(&a.key));
+                    let wants = !ignore_att && matches!(item, DockItem::App(a) if self.wanting.contains(&a.key)
+                        || super::tray_strip::app_has_tray_badge(&a.key, &a.name, cx)
+                        || window_title_has_unread(item, &self.last_groups)
+                        || (!a.active && super::notif_state::app_has_toast(&a.key, &a.name, cx)));
                     let dot = wants.then(|| (w * 0.26).clamp(7.0, 14.0) * posed / w);
-                    // the badge the app put on its taskbar button (a chat's unread count), at the icon's top right: the outer side of the
-                    // icon on a dock at the bottom and on one at the right, as macOS draws it (issue 3215). The attention dot took the
-                    // bottom right in its place, so an app with both (Discord with an unread count, flashing) shows both
                     let badge = match item {
                         DockItem::App(a) => self.badges.iter().find(|p| p.key == a.key).and_then(|p| {
                             let (k, side) = rf_win::dock::badges::drawn(p.src, posed * scale, p.images.len() as u32);
@@ -2799,21 +2831,20 @@ impl Render for MiddleIsland {
                         }),
                         _ => None,
                     };
+                    let dot_top = badge.is_none();
                     let has_marks = badge.is_some() || dot.is_some();
                     let marks = |d: gpui::Div| {
                         d.when_some(badge, |d, (img, side)| d.child(gpui::img(img).absolute().top(u(0.0)).right(u(0.0)).size(u(side))))
                             .when_some(dot, |d, r| {
-                                d.child(
-                                    div()
-                                        .absolute()
-                                        .bottom(u(0.0))
-                                        .right(u(0.0))
-                                        .size(u(r))
-                                        .rounded_full()
-                                        .bg(look::attention_dot().hsla())
-                                        .border(u((r * 0.14).max(1.0)))
-                                        .border_color(gpui::hsla(0., 0., 1., 0.9)),
-                                )
+                                let el = div()
+                                    .absolute()
+                                    .right(u(0.0))
+                                    .size(u(r))
+                                    .rounded_full()
+                                    .bg(gpui::rgb(0xFF4500));
+                                // Place notification dot at top-right like Windows/macOS unless an overlay badge occupies it.
+                                let el = if dot_top { el.top(u(0.0)) } else { el.bottom(u(0.0)) };
+                                d.child(el)
                             })
                     };
                     // the app's sound level, while the wheel has just been turned over this icon
@@ -3100,6 +3131,48 @@ fn wanting_attention(items: &[DockItem]) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+/// Detects unread indicators like `(3)`, `[12]`, `• `, or `● ` in any window title belonging to `item`.
+fn title_has_unread_token(title: &str) -> bool {
+    let s = title.trim();
+    if s.is_empty() {
+        return false;
+    }
+    if s.starts_with('•') || s.starts_with('●') {
+        return true;
+    }
+    for (open, close) in [('(', ')'), ('[', ']')] {
+        if let Some(rest) = s.strip_prefix(open)
+            && let Some((num, _)) = rest.split_once(close)
+            && !num.is_empty()
+            && num.chars().all(|c| c.is_ascii_digit())
+            && num.parse::<u32>().is_ok_and(|n| n > 0 && n <= 999)
+        {
+            return true;
+        }
+        if let Some(rest) = s.strip_suffix(close)
+            && let Some((_, num)) = rest.rsplit_once(open)
+            && !num.is_empty()
+            && num.chars().all(|c| c.is_ascii_digit())
+            && num.parse::<u32>().is_ok_and(|n| n > 0 && n <= 999)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn window_title_has_unread(item: &DockItem, groups: &[(String, Vec<Task>)]) -> bool {
+    let DockItem::App(a) = item else { return false };
+    if !a.running() {
+        return false;
+    }
+    groups
+        .iter()
+        .filter(|(k, ts)| k == &a.key || ts.iter().any(|t| a.windows.contains(&t.hwnd)))
+        .flat_map(|(_, ts)| ts.iter())
+        .any(|t| title_has_unread_token(&t.title))
 }
 
 /// The feedback identities (`feedback::key_of`) of the apps in `wanting`.
@@ -3744,7 +3817,7 @@ mod tests {
     fn a_middle_click_ends_the_task_only_with_its_switch_on_and_a_running_app() {
         use super::{MiddleClick, middle_click_job};
         use crate::settings::Settings;
-        let s = |end_task: bool| Settings { dock_middle_click_end_task: end_task, ..Default::default() };
+        let s = |end_task: bool| Settings { dock_middle_click_end_task: end_task, dock_middle_click_close: false, ..Default::default() };
         assert_eq!(middle_click_job(None, true), MiddleClick::AnotherInstance, "without settings the middle click is another instance, as it always was");
         assert_eq!(middle_click_job(None, false), MiddleClick::AnotherInstance);
         assert_eq!(middle_click_job(Some(&s(false)), true), MiddleClick::AnotherInstance, "the switch off keeps the middle click as it was");

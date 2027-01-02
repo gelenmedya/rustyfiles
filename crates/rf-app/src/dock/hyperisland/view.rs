@@ -357,7 +357,7 @@ impl Render for HyperView {
             _ => 0,
         };
         // Keep the compact row until the spring has made room for both lines and their hit boxes.
-        let body = if let Activity::AddOn(n) = &a && !n.actions.is_empty() && notice_id != 0 && cap[3] >= 96.0 {
+        let body = if let Activity::AddOn(n) = &a && !n.actions.is_empty() && notice_id != 0 && cap[3] >= 60.0 {
             self.note_track(&a, None);
             let head = capsule(&a, None, minimal.as_ref(), ink);
             notice_card(head, notice_id, &n.actions, &look, cx)
@@ -454,7 +454,7 @@ impl Render for HyperView {
 /// Give the words and the buttons separate lines, inset from the round ends even at maximum label length.
 fn notice_card(head: AnyElement, id: usize, actions: &[rules::notice::Action], look: &Look, cx: &mut Context<HyperView>) -> AnyElement {
     let (hover, pressed) = (look.pal.hover_fill().hsla(), look.pal.pressed_fill().hsla());
-    let mut buttons = h_flex().w_full().gap(px(8.)).justify_center();
+    let mut buttons = h_flex().w_full().gap(px(6.)).justify_center();
     for (i, action) in actions.iter().enumerate() {
         let action = action.clone();
         let button = rf_ui::a11y::button(
@@ -466,7 +466,7 @@ fn notice_card(head: AnyElement, id: usize, actions: &[rules::notice::Action], l
             .min_w_0()
             .max_w(relative(if actions.len() == 2 { 0.48 } else { 1.0 }))
             .h(px(28.))
-            .px(px(12.))
+            .px(px(10.))
             .flex()
             .items_center()
             .justify_center()
@@ -487,8 +487,8 @@ fn notice_card(head: AnyElement, id: usize, actions: &[rules::notice::Action], l
             }));
         buttons = buttons.child(button);
     }
-    v_flex().size_full().px(px(28.)).justify_center().gap(px(10.))
-        .child(div().w_full().h(px(rules::COMPACT_H)).flex_shrink_0().child(head))
+    v_flex().size_full().px(px(14.)).justify_center().gap(px(4.))
+        .child(div().w_full().h(px(30.)).flex_shrink_0().child(head))
         .child(buttons)
         .into_any_element()
 }

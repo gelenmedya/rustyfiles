@@ -20,16 +20,22 @@ pub const REACH_SLOTS: f32 = 2.5;
 pub const REACH: f32 = REACH_SLOTS * (ICON_REST + ICON_GAP);
 /// How long coming in and going out take.
 pub const FADE_MS: u32 = 160;
+/// Spring period for smoothing the pointer coordinate along the dock (ms).
+pub const POINTER_SPRING_MS: u32 = 90;
+/// Pointer spring settle threshold (dock logical px).
+pub const POINTER_EPS: f32 = 0.15;
 /// The least gap two items are squeezed to when the dock has no more room to widen.
 pub const MIN_GAP: f32 = 2.0;
 
-/// How much the icon under the pointer grows (Settings: off / subtle / full).
+/// How much the icon under the pointer grows (Settings: off / subtle / full / large / max).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Strength {
     Off,
     Subtle,
     #[default]
     Full,
+    Large,
+    Max,
 }
 
 impl Strength {
@@ -39,22 +45,79 @@ impl Strength {
             Strength::Off => 1.0,
             Strength::Subtle => 1.25,
             Strength::Full => 1.55,
+            Strength::Large => 1.85,
+            Strength::Max => 2.15,
         }
     }
 }
 
 /// The biggest size factor any strength gives; icon bitmaps are loaded for this.
-pub const MAX_PEAK: f32 = Strength::Full.peak();
+pub const MAX_PEAK: f32 = Strength::Max.peak();
+
+/// Hover animation preset for the dock's middle island.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum HoverAnim {
+    /// Classic macOS cosine wave anchored to the bottom baseline.
+    #[default]
+    Wave,
+    /// Magnifies along the wave while raising hovered icons upward along a smooth arc.
+    Lift,
+    /// Adds elastic overshoot spring bounce on enter plus a gentle lift.
+    Bounce,
+    /// Narrower bell focusing on the hovered icon with light lift and minimal neighbor push.
+    Spotlight,
+}
+
+/// The bell for `anim`: 1 at the pointer, 0 beyond reach (narrower for `Spotlight`).
+pub fn bell_for(distance: f32, anim: HoverAnim) -> f32 {
+    let reach = match anim {
+        HoverAnim::Spotlight => 1.4 * (ICON_REST + ICON_GAP),
+        _ => REACH,
+    };
+    let u = (distance.abs() / reach).min(1.0);
+    0.5 * (1.0 + (std::f32::consts::PI * u).cos())
+}
 
 /// The bell: 1 at the pointer, 0 at `REACH` px and beyond, a raised cosine between (zero slope at both ends, so no kink).
 pub fn bell(distance: f32) -> f32 {
-    let u = (distance.abs() / REACH).min(1.0);
-    0.5 * (1.0 + (std::f32::consts::PI * u).cos())
+    bell_for(distance, HoverAnim::Wave)
+}
+
+/// Vertical lift offset (dock logical px) for an icon whose current scale factor is `scale_factor`.
+pub fn lift_for(scale_factor: f32, anim: HoverAnim) -> f32 {
+    if !scale_factor.is_finite() {
+        return 0.0;
+    }
+    let extra = (scale_factor - 1.0).max(0.0);
+    match anim {
+        HoverAnim::Wave => 0.0,
+        HoverAnim::Lift => (extra * 26.0).min(24.0),
+        HoverAnim::Bounce => (extra * 18.0).min(18.0),
+        HoverAnim::Spotlight => (extra * 16.0).min(16.0),
+    }
+}
+
+/// Resolves spring bounce for `anim` respecting the global animations switch and `base_bounce` (lively setting).
+pub fn anim_bounce(anim: HoverAnim, base_bounce: f32, animations_on: bool) -> f32 {
+    if !animations_on {
+        return 0.0;
+    }
+    let base = if base_bounce.is_finite() { base_bounce.max(0.0) } else { 0.0 };
+    match anim {
+        HoverAnim::Bounce => base.max(0.42),
+        _ => base,
+    }
+}
+
+/// The size factor of an icon whose rest centre is `distance` px from the pointer under `anim`.
+pub fn factor_for(distance: f32, strength: Strength, presence: f32, anim: HoverAnim) -> f32 {
+    let p = if presence.is_finite() { presence.clamp(0.0, 1.0) } else { 0.0 };
+    1.0 + (strength.peak() - 1.0) * p * bell_for(distance, anim)
 }
 
 /// The size factor of an icon whose rest centre is `distance` px from the pointer. `presence` is the bell's height, 0 to 1.
 pub fn factor(distance: f32, strength: Strength, presence: f32) -> f32 {
-    1.0 + (strength.peak() - 1.0) * presence.clamp(0.0, 1.0) * bell(distance)
+    factor_for(distance, strength, presence, HoverAnim::Wave)
 }
 
 /// The width of a row of items for these icon sizes, with the usual gap between every two items.
@@ -138,6 +201,11 @@ impl Frame {
 /// The icons' sizes are their rest sizes times [`factor`] of their rest centre's distance from the pointer. The glass is the rest width
 /// plus what the icons grew (or `max_width`, below which the gaps and then the icons give way), centred on the rest island's centre.
 pub fn frame(slots: &[Slot], rest: &[(f32, f32)], rest_width: f32, pointer_x: f32, presence: f32, strength: Strength, max_width: f32) -> Frame {
+    frame_for(slots, rest, rest_width, pointer_x, presence, strength, max_width, HoverAnim::Wave)
+}
+
+/// Same as [`frame`], using the selected [`HoverAnim`] bell curve.
+pub fn frame_for(slots: &[Slot], rest: &[(f32, f32)], rest_width: f32, pointer_x: f32, presence: f32, strength: Strength, max_width: f32, anim: HoverAnim) -> Frame {
     if slots.is_empty() || rest.len() != slots.len() {
         return Frame::at_rest(rest, rest_width);
     }
@@ -145,9 +213,107 @@ pub fn frame(slots: &[Slot], rest: &[(f32, f32)], rest_width: f32, pointer_x: f3
         .iter()
         .zip(rest)
         .filter(|(s, _)| **s == Slot::Icon)
-        .map(|(_, &(x, w))| w * factor(pointer_x - (x + w / 2.0), strength, presence))
+        .map(|(_, &(x, w))| w * factor_for(pointer_x - (x + w / 2.0), strength, presence, anim))
         .collect();
     frame_with_sizes(slots, rest, rest_width, &sizes, max_width)
+}
+
+/// Localised dock magnification: icons grow in place around their rest centres and only push immediate neighbours
+/// when gaps compress below `push_gap(i)`, so distant icons stay completely stationary instead of drifting with the row.
+#[allow(clippy::too_many_arguments)]
+pub fn frame_local(
+    slots: &[Slot],
+    rest: &[(f32, f32)],
+    rest_width: f32,
+    pointer_x: f32,
+    presence: f32,
+    strength: Strength,
+    max_width: f32,
+    anim: HoverAnim,
+    pin_leading: bool,
+) -> Frame {
+    let n = slots.len();
+    if n == 0 || rest.len() != n || !pointer_x.is_finite() || !presence.is_finite() || presence <= 0.0 || strength == Strength::Off {
+        return Frame::at_rest(rest, rest_width);
+    }
+    let mut w = Vec::with_capacity(n);
+    let mut x = Vec::with_capacity(n);
+    let mut icon_sizes = Vec::with_capacity(n);
+    let mut rc = Vec::with_capacity(n);
+    for (s, &(rx, rw)) in slots.iter().zip(rest) {
+        let center = rx + rw / 2.0;
+        let sw = match s {
+            Slot::Icon => {
+                let sz = rw * factor_for(pointer_x - center, strength, presence, anim);
+                icon_sizes.push(sz);
+                sz
+            }
+            Slot::Separator => rw,
+        };
+        w.push(sw);
+        x.push(rx + (rw - sw) / 2.0);
+        rc.push(center);
+    }
+    let push_gap = |i: usize| -> f32 {
+        let rest_gap = (rest[i + 1].0 - (rest[i].0 + rest[i].1)).max(MIN_GAP);
+        MIN_GAP.min(rest_gap)
+    };
+    let push_right_from = |x: &mut [f32], start: usize| {
+        for i in start..n.saturating_sub(1) {
+            let min_next = x[i] + w[i] + push_gap(i);
+            if x[i + 1] < min_next {
+                x[i + 1] = min_next;
+            }
+        }
+    };
+    let push_left_from = |x: &mut [f32], start: usize| {
+        for i in (1..=start).rev() {
+            let max_prev = x[i] - push_gap(i - 1) - w[i - 1];
+            if x[i - 1] > max_prev {
+                x[i - 1] = max_prev;
+            }
+        }
+    };
+    if n > 1 {
+        if pointer_x <= rc[0] {
+            push_right_from(&mut x, 0);
+        } else if pointer_x >= rc[n - 1] {
+            push_left_from(&mut x, n - 1);
+        } else {
+            let p = (0..n - 1).find(|&i| pointer_x <= rc[i + 1]).unwrap_or(n - 2);
+            let span = (rc[p + 1] - rc[p]).max(1e-4);
+            let t = ((pointer_x - rc[p]) / span).clamp(0.0, 1.0);
+            let overlap = (x[p] + w[p] + push_gap(p) - x[p + 1]).max(0.0);
+            x[p] -= t * overlap;
+            x[p + 1] += (1.0 - t) * overlap;
+            push_right_from(&mut x, p + 1);
+            push_left_from(&mut x, p);
+        }
+    }
+    let max_width = max_width.max(rest_width);
+    let (min_left, max_right) = if pin_leading {
+        (0.0, max_width)
+    } else {
+        let half = (max_width - rest_width) / 2.0;
+        (-half, rest_width + half)
+    };
+    if x[0] < min_left + DOCK_PADDING {
+        x[0] = min_left + DOCK_PADDING;
+        push_right_from(&mut x, 0);
+    }
+    if x[n - 1] + w[n - 1] > max_right - DOCK_PADDING {
+        x[n - 1] = max_right - DOCK_PADDING - w[n - 1];
+        push_left_from(&mut x, n - 1);
+    }
+    if x[0] < min_left + DOCK_PADDING - 1e-3 {
+        let spans = fit(slots, &icon_sizes, max_width).into_iter().map(|(sx, sw)| (sx + min_left, sw)).collect();
+        return Frame { spans, left: min_left, width: max_width };
+    }
+    let left = (x[0] - DOCK_PADDING).min(0.0).max(min_left);
+    let right = (x[n - 1] + w[n - 1] + DOCK_PADDING).max(rest_width).min(max_right);
+    let width = (right - left).max(rest_width);
+    let spans = x.into_iter().zip(w).collect();
+    Frame { spans, left, width }
 }
 
 /// The glass and the items for these icon sizes (one per icon): the rest width plus what the icons grew, within `max_width`, centred.
@@ -279,6 +445,89 @@ impl Presence {
     }
 }
 
+/// Smoothly follows the pointer coordinate along the dock using a critically damped closed-form spring.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SmoothX {
+    from: f32,
+    vel: f32,
+    to: Option<f32>,
+    started_ms: u64,
+    duration_ms: u32,
+    settle_ms: u32,
+}
+
+impl SmoothX {
+    pub fn new(duration_ms: u32) -> SmoothX {
+        SmoothX { from: 0.0, vel: 0.0, to: None, started_ms: 0, duration_ms, settle_ms: 0 }
+    }
+
+    pub fn set_duration(&mut self, duration_ms: u32) {
+        if self.duration_ms != duration_ms {
+            self.duration_ms = duration_ms;
+            self.settle_ms = 0;
+        }
+    }
+
+    pub fn snap(&mut self, x: f32, now_ms: u64) {
+        if !x.is_finite() {
+            return;
+        }
+        self.from = x;
+        self.vel = 0.0;
+        self.to = Some(x);
+        self.started_ms = now_ms;
+        self.settle_ms = 0;
+    }
+
+    pub fn move_to(&mut self, x: f32, now_ms: u64) {
+        if !x.is_finite() {
+            return;
+        }
+        if self.to.is_none() || self.duration_ms == 0 {
+            self.snap(x, now_ms);
+            return;
+        }
+        if self.to == Some(x) {
+            return;
+        }
+        let Some((cur, vel)) = self.state(now_ms) else {
+            self.snap(x, now_ms);
+            return;
+        };
+        if !cur.is_finite() || !vel.is_finite() {
+            self.snap(x, now_ms);
+            return;
+        }
+        self.from = cur;
+        self.vel = vel;
+        self.to = Some(x);
+        self.started_ms = now_ms;
+        self.settle_ms = self.spring().settle_ms(cur - x, vel, POINTER_EPS).ceil().min(10_000.0) as u32;
+    }
+
+    fn spring(&self) -> super::spring::Spring {
+        super::spring::Spring::smooth(self.duration_ms as f32)
+    }
+
+    fn state(&self, now_ms: u64) -> Option<(f32, f32)> {
+        let to = self.to?;
+        let elapsed = now_ms.saturating_sub(self.started_ms);
+        if self.duration_ms == 0 || elapsed >= u64::from(self.settle_ms) {
+            return Some((to, 0.0));
+        }
+        let (e, v) = self.spring().at(self.from - to, self.vel, elapsed as f32);
+        Some((to + e, v))
+    }
+
+    pub fn value(&self, now_ms: u64) -> Option<f32> {
+        self.state(now_ms).map(|(x, _)| x)
+    }
+
+    pub fn settled(&self, now_ms: u64) -> bool {
+        self.to.is_none() || self.duration_ms == 0 || now_ms.saturating_sub(self.started_ms) >= u64::from(self.settle_ms)
+    }
+}
+
 /// The room the glass may widen into, logical px in all (half of it on each side): the least of what the window has set aside and what
 /// the neighbouring islands leave, never negative. `reserve` is each side's own, `gap_left` / `gap_right` the free distance to the
 /// neighbours (already without their minimum gap).
@@ -329,12 +578,21 @@ mod tests {
         assert_eq!(Strength::Off.peak(), 1.0);
         assert_eq!(Strength::Subtle.peak(), 1.25);
         assert_eq!(Strength::Full.peak(), 1.55);
+        assert_eq!(Strength::Large.peak(), 1.85);
+        assert_eq!(Strength::Max.peak(), 2.15);
         assert_eq!(Strength::default(), Strength::Full);
         assert_eq!(factor(0.0, Strength::Full, 1.0), 1.55);
         assert_eq!(factor(0.0, Strength::Full, 0.0), 1.0, "bell at height 0: rest");
         assert_eq!(factor(0.0, Strength::Off, 1.0), 1.0);
         assert!((factor(0.0, Strength::Subtle, 0.5) - 1.125).abs() < 1e-6);
         assert_eq!(factor(10.0, Strength::Full, 7.0), factor(10.0, Strength::Full, 1.0), "presence is cut to 0..1");
+        // HoverAnim presets
+        assert_eq!(lift_for(1.55, HoverAnim::Wave), 0.0);
+        assert!(lift_for(1.55, HoverAnim::Lift) > lift_for(1.55, HoverAnim::Bounce));
+        assert!(lift_for(1.55, HoverAnim::Spotlight) > 0.0);
+        assert!(bell_for(60.0, HoverAnim::Spotlight) < bell_for(60.0, HoverAnim::Wave));
+        assert!(anim_bounce(HoverAnim::Bounce, 0.0, true) >= 0.42);
+        assert_eq!(anim_bounce(HoverAnim::Bounce, 0.45, false), 0.0);
     }
 
     #[test]
@@ -648,5 +906,67 @@ mod tests {
             assert!((x.0 - y.0).abs() < 1e-3 && (x.1 - y.1).abs() < 1e-3);
         }
         assert!(fit(&[], &[], 100.0).is_empty());
+    }
+
+    #[test]
+    fn smooth_x_snaps_glides_settles_and_guards_nan() {
+        let mut s = SmoothX::new(POINTER_SPRING_MS);
+        assert_eq!(s.value(0), None);
+        assert!(s.settled(0));
+        s.snap(100.0, 10);
+        assert_eq!(s.value(10), Some(100.0));
+        assert!(s.settled(10));
+        s.move_to(f32::NAN, 20);
+        assert_eq!(s.value(20), Some(100.0));
+        s.move_to(200.0, 20);
+        assert!(!s.settled(20));
+        let mid = s.value(45).unwrap();
+        assert!(mid > 100.0 && mid < 200.0, "mid={mid}");
+        assert!(s.settled(20 + 250));
+        assert_eq!(s.value(20 + 250), Some(200.0));
+        s.set_duration(0);
+        assert!(s.settled(30));
+        s.move_to(50.0, 30);
+        assert_eq!(s.value(30), Some(50.0));
+    }
+
+    #[test]
+    fn frame_local_keeps_distant_icons_still_and_is_continuous() {
+        let (slots, rest, w) = icons_only(12);
+        let center = rest[5].0 + rest[5].1 / 2.0;
+        let f = frame_local(&slots, &rest, w, center, 1.0, Strength::Full, w + 200.0, HoverAnim::Wave, false);
+        assert!((f.spans[0].0 - rest[0].0).abs() < 1e-3, "far left moved: {} vs {}", f.spans[0].0, rest[0].0);
+        assert!((f.spans[11].0 - rest[11].0).abs() < 1e-3, "far right moved: {} vs {}", f.spans[11].0, rest[11].0);
+        for pair in f.spans.windows(2) {
+            assert!(pair[1].0 - (pair[0].0 + pair[0].1) >= MIN_GAP - 1e-3, "overlap: {pair:?}");
+        }
+        // Symmetry at exact centre
+        let mid = w / 2.0;
+        let sym = frame_local(&slots, &rest, w, mid, 1.0, Strength::Full, w + 200.0, HoverAnim::Wave, false);
+        for i in 0..6 {
+            let (a, b) = (sym.spans[i], sym.spans[11 - i]);
+            assert!((a.1 - b.1).abs() < 1e-3);
+            let mx = w - (b.0 + b.1);
+            assert!((a.0 - mx).abs() < 1e-2, "slot {i} not symmetric: {} vs {mx}", a.0);
+        }
+        // C0 continuity across slot centres and midpoints
+        let mut prev = frame_local(&slots, &rest, w, -10.0, 1.0, Strength::Full, w + 200.0, HoverAnim::Wave, false);
+        let mut p = -10.0;
+        while p < w + 10.0 {
+            p += 0.5;
+            let cur = frame_local(&slots, &rest, w, p, 1.0, Strength::Full, w + 200.0, HoverAnim::Wave, false);
+            for (a, b) in prev.spans.iter().zip(&cur.spans) {
+                assert!((a.0 - b.0).abs() < 1.5, "jump at p={p}: {a:?} -> {b:?}");
+            }
+            for pair in cur.spans.windows(2) {
+                assert!(pair[1].0 - (pair[0].0 + pair[0].1) >= MIN_GAP - 1e-3);
+            }
+            prev = cur;
+        }
+        // pin_leading keeps left == 0 and respects max_width
+        let max_w = w + 40.0;
+        let pinned = frame_local(&slots, &rest, w, rest[0].0 + 10.0, 1.0, Strength::Max, max_w, HoverAnim::Wave, true);
+        assert_eq!(pinned.left, 0.0);
+        assert!(pinned.width <= max_w + 1e-3);
     }
 }

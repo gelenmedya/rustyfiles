@@ -634,8 +634,8 @@ mod tests {
 
     #[test]
     fn the_room_above_the_dock_follows_how_far_its_icons_grow() {
-        let full = super::icon_gap_with(1.0, 1.55);
-        assert_eq!(full, super::ICON_GAP, "full growth keeps the room it always had");
+        let full = super::icon_gap_with(1.0, crate::dock::magnify::MAX_PEAK);
+        assert_eq!(full, super::ICON_GAP, "max growth keeps the full room");
         let subtle = super::icon_gap_with(1.0, 1.25);
         assert!(subtle > super::ICON_GAP - super::ICON_GROW && subtle < full, "{subtle}");
         assert_eq!(super::icon_gap_with(1.0, 1.0), super::ICON_GAP - super::ICON_GROW, "no growth: only the pop-up's own distance");

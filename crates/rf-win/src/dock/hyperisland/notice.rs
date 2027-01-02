@@ -336,16 +336,16 @@ mod tests {
         island.push(Activity::AddOn(n), 10);
         island.hover_notice(true, 100);
         assert_eq!(island.next_deadline(), Some(1500));
-        assert!(island.tick(5000));
+        assert!(island.tick(3500));
         assert_eq!(island.form(), Form::Compact);
         assert_eq!(island.next_deadline(), Some(100 + super::super::MAX_HOVER_MS), "held, but not for ever");
-        island.hover_notice(false, 6000);
-        assert_eq!(island.next_deadline(), Some(8200));
-        assert!(island.tick(8200));
+        island.hover_notice(false, 3800);
+        assert_eq!(island.next_deadline(), Some(4700));
+        assert!(island.tick(4700));
         let v1 = read(r#"{"v":1,"app":"x","title":"ok"}"#).unwrap();
         island.push(Activity::AddOn(v1), 9000);
         island.hover_notice(true, 9100);
-        assert_eq!(island.next_deadline(), Some(13000));
+        assert_eq!(island.next_deadline(), Some(11200));
     }
 
     #[test]
@@ -361,8 +361,8 @@ mod tests {
         assert!(!island.tick(held - 1));
         island.tick(held);
         assert!(!island.notice_hovered());
-        assert_eq!(island.next_deadline(), Some(held + 2000));
-        assert!(island.tick(held + 2000));
+        assert_eq!(island.next_deadline(), Some(held + 900));
+        assert!(island.tick(held + 900));
         assert_eq!(island.compact(), None);
     }
 
@@ -375,7 +375,7 @@ mod tests {
             icon: Icon::Check, open: Some(r"C:\file.gif".into()), ms: 5300,
         });
         let n = read(r#"{"v":1,"app":"test-2","title":"ok"}"#).unwrap();
-        assert_eq!((n.ms, n.icon, n.subtitle, n.open), (4000, Icon::Info, None, None));
+        assert_eq!((n.ms, n.icon, n.subtitle, n.open), (2200, Icon::Info, None, None));
     }
 
     #[test]
@@ -451,13 +451,13 @@ mod tests {
         n.title = "b".into();
         island.push(Activity::AddOn(n.clone()), 100);
         assert_eq!(island.compact(), Some(&Activity::AddOn(n.clone())));
-        assert_eq!(island.next_deadline(), Some(6350));
+        assert_eq!(island.next_deadline(), Some(3600));
         n.app = "y".into();
         island.push(Activity::AddOn(n), 200);
         assert_eq!(island.form(), Form::Compact);
         island.expand();
         island.collapse(9000);
-        assert!(!island.tick(15249));
-        assert!(island.tick(15250));
+        assert!(!island.tick(12499));
+        assert!(island.tick(12500));
     }
 }

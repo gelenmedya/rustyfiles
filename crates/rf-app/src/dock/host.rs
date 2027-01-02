@@ -5146,10 +5146,10 @@ mod tests {
     fn the_assumed_margins_follow_the_size() {
         use super::Insets;
         let m = Insets::assumed(Kind::Middle, 1.0);
-        assert_eq!((m.margins, m.growth), ([44.0, 34.0, 44.0, 4.0], 40.0), "the default size is the dock as it was (34 above: `layout::WINDOW_HEADROOM`)");
+        assert_eq!((m.margins, m.growth), ([44.0, 58.0, 44.0, 4.0], 40.0), "the default size is the dock as it was (58 above: `layout::WINDOW_HEADROOM`)");
         assert_eq!(Insets::assumed(Kind::Left, 1.0).margins, [4.0; 4]);
         let big = Insets::assumed(Kind::Middle, 1.4);
-        assert!((big.margins[0] - 61.6).abs() < 1e-4 && (big.margins[1] - 47.6).abs() < 1e-4 && (big.growth - 56.0).abs() < 1e-4, "{big:?}");
+        assert!((big.margins[0] - 61.6).abs() < 1e-4 && (big.margins[1] - 81.2).abs() < 1e-4 && (big.growth - 56.0).abs() < 1e-4, "{big:?}");
     }
 
     #[test]

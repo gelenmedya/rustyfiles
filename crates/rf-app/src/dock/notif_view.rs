@@ -321,7 +321,15 @@ impl NotifView {
         let groups = notif_model::keep_group_order(&prev_keys, &prev_ids, &snap.toasts, raw_groups);
         let order = toasts::draw_order(&snap.toasts, &groups);
         self.cursor = toasts::keep_cursor(&self.order, self.cursor, &order);
-        notif_state::told_by_panel(snap.access, snap.toasts.len(), cx);
+        let mut toast_apps: Vec<(String, String)> = snap
+            .toasts
+            .iter()
+            .map(|t| (t.app_id.trim().to_ascii_lowercase(), t.app.trim().to_ascii_lowercase()))
+            .filter(|(a, d)| !a.is_empty() || !d.is_empty())
+            .collect();
+        toast_apps.sort();
+        toast_apps.dedup();
+        notif_state::told_by_panel(snap.access, snap.toasts.len(), toast_apps, cx);
         // (a notification that left and is no longer listed is done with)
         self.leaving.retain(|(id, _, _)| snap.toasts.iter().any(|t| t.id == *id));
         self.groups = std::rc::Rc::new(groups);

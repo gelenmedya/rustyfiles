@@ -439,6 +439,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("dock_window_title_size", Some(DockLook), Child),
     p("dock_backdrop_hide_maximized", Some(DockLook), Child),
     p("dock_magnify", Some(DockLook), Top),
+    p("dock_hover_anim", Some(DockLook), Top),
     p("dock_thin_when_maximized", Some(DockLook), Top),
     p("dock_keep_thin_on_hover", Some(DockLook), Child),
     p("dock_compact_when_thin", Some(DockLook), Child),

@@ -231,7 +231,7 @@ pub fn items(spot: Spot, right: bool, home: bool, offered: &[Status], tray: bool
             v.extend([Row::AutoHide, Row::LockIcons, Row::Labels].map(Item::Row));
             v.push(Item::Separator);
             v.push(Item::Header(Head::Magnify));
-            v.extend([DockMagnify::Off, DockMagnify::Highlight, DockMagnify::Subtle, DockMagnify::Full].map(|m| Item::Row(Row::Magnify(m))));
+            v.extend([DockMagnify::Off, DockMagnify::Highlight, DockMagnify::Subtle, DockMagnify::Full, DockMagnify::Large, DockMagnify::Max].map(|m| Item::Row(Row::Magnify(m))));
             if right && home && !offered.is_empty() {
                 v.push(Item::Separator);
                 v.push(Item::Header(Head::Symbols));
@@ -1052,6 +1052,8 @@ fn label(row: Row) -> (Option<L>, String, Option<&'static str>) {
         Row::Magnify(DockMagnify::Highlight) => (None, t!("Yalnızca vurgu").to_string(), None),
         Row::Magnify(DockMagnify::Subtle) => (None, t!("Hafif").to_string(), None),
         Row::Magnify(DockMagnify::Full) => (None, t!("Tam").to_string(), None),
+        Row::Magnify(DockMagnify::Large) => (None, t!("Büyük").to_string(), None),
+        Row::Magnify(DockMagnify::Max) => (None, t!("Max").to_string(), None),
         Row::DockSettings => (Some(L::Settings), t!("Dock ayarları").to_string(), None),
         Row::Page(Page::Language) => (Some(L::Languages), t!("Dil ve klavye ayarları").to_string(), None),
         Row::Page(Page::Network) => (Some(L::Network), t!("Ağ ve İnternet ayarları").to_string(), None),
@@ -1296,7 +1298,7 @@ mod tests {
         assert_eq!(m.last(), Some(&Row::DockSettings));
         assert!(!super::offered(false, true).contains(&Status::Language), "one keyboard layout: no language symbol to offer");
         // a secondary monitor's right island has no symbols, tray or strip, only the dock's switches
-        let quick = [Row::AutoHide, Row::LockIcons, Row::Labels, Row::Magnify(DockMagnify::Off), Row::Magnify(DockMagnify::Highlight), Row::Magnify(DockMagnify::Subtle), Row::Magnify(DockMagnify::Full)];
+        let quick = [Row::AutoHide, Row::LockIcons, Row::Labels, Row::Magnify(DockMagnify::Off), Row::Magnify(DockMagnify::Highlight), Row::Magnify(DockMagnify::Subtle), Row::Magnify(DockMagnify::Full), Row::Magnify(DockMagnify::Large), Row::Magnify(DockMagnify::Max)];
         let plain: Vec<Row> = [Row::TaskManager, Row::ShowDesktop].into_iter().chain(quick).chain([Row::DockSettings]).collect();
         assert_eq!(rows(&items(Spot::Glass, true, false, &offered, true)), plain);
         assert!(!rows(&items(Spot::Glass, true, true, &offered, false)).contains(&Row::TrayCompact), "no tray strip: no tray rows");
@@ -1329,7 +1331,7 @@ mod tests {
         assert_eq!(step(&m, None, 1), Some(Row::TaskManager));
         assert_eq!(step(&m, None, -1), Some(Row::DockSettings));
         assert_eq!(step(&m, Some(Row::ShowDesktop), 1), Some(Row::AutoHide), "over the separator and the title");
-        assert_eq!(step(&m, Some(Row::Magnify(DockMagnify::Full)), 1), Some(Row::Shown(Status::Network)));
+        assert_eq!(step(&m, Some(Row::Magnify(DockMagnify::Max)), 1), Some(Row::Shown(Status::Network)));
         assert_eq!(step(&m, Some(Row::DockSettings), 1), Some(Row::TaskManager), "round");
         assert_eq!(height(&[Item::Row(Row::TaskManager), Item::Separator]), 2.0 * PAD + ROW_H + SEPARATOR_H);
     }

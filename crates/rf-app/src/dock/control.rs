@@ -231,6 +231,7 @@ pub struct Keys {
     /// Frost, tint, refraction, saturation.
     pub look: [u8; 4],
     pub magnify: crate::settings::DockMagnify,
+    pub hover_anim: crate::settings::DockHoverAnim,
     pub animations: crate::settings::AnimPref,
     /// Whether the logo and the search field open our own Start panel, and the right island's symbols our own control centre: the dock
     /// reads both from the file when it opens a panel, so a switch in Settings must reach it.
@@ -467,6 +468,7 @@ impl Keys {
             weather_fahrenheit: s.dock_weather_fahrenheit,
             look: [s.hg_frost, s.hg_tint, s.hg_refraction, s.hg_saturation],
             magnify: s.dock_magnify,
+            hover_anim: s.dock_hover_anim,
             animations: s.animations,
             own_start: s.dock_own_start,
             emoji_panel: s.emoji_panel,
@@ -984,6 +986,7 @@ mod tests {
             |s| s.hg_refraction = 100,
             |s| s.hg_saturation = 0,
             |s| s.dock_magnify = crate::settings::DockMagnify::Off,
+            |s| s.dock_hover_anim = crate::settings::DockHoverAnim::Lift,
             |s| s.animations = crate::settings::AnimPref::Off,
             |s| s.dock_own_start = false,
             |s| s.emoji_panel = true,

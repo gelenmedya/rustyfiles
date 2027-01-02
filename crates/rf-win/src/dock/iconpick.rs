@@ -240,21 +240,24 @@ mod tests {
 
     #[test]
     fn the_size_needed_is_rest_times_peak_times_the_unit() {
+        let full = Strength::Full.peak();
         // 44 x 1.55 = 68.2 -> 69 at 100 %
-        assert_eq!(peak_px(1.0, MAX_PEAK), 69);
+        assert_eq!(peak_px(1.0, full), 69);
+        // 44 x 2.15 = 94.6 -> 95 at 100 % (MAX_PEAK)
+        assert_eq!(peak_px(1.0, MAX_PEAK), 95);
         // 125 %, 150 %, 200 % of the monitor at the default dock size
-        assert_eq!(peak_px(1.25, MAX_PEAK), 86);
-        assert_eq!(peak_px(1.5, MAX_PEAK), 103);
-        assert_eq!(peak_px(2.0, MAX_PEAK), 137);
+        assert_eq!(peak_px(1.25, full), 86);
+        assert_eq!(peak_px(1.5, full), 103);
+        assert_eq!(peak_px(2.0, full), 137);
         // the dock's size multiplies it: Küçük 0.85, Büyük 1.2, Çok büyük 1.4 (on a 150 % monitor the unit is the product)
-        assert_eq!(peak_px(0.85, MAX_PEAK), 58);
-        assert_eq!(peak_px(1.2, MAX_PEAK), 82);
-        assert_eq!(peak_px(1.4 * 1.5, MAX_PEAK), 144);
+        assert_eq!(peak_px(0.85, full), 58);
+        assert_eq!(peak_px(1.2, full), 82);
+        assert_eq!(peak_px(1.4 * 1.5, full), 144);
         // the subtle setting and no magnification at all need less
         assert_eq!(peak_px(1.0, Strength::Subtle.peak()), 55);
         assert_eq!(peak_px(1.0, Strength::Off.peak()), 44);
         // nonsense reads as the default, and the answer stays in range
-        assert_eq!(peak_px(0.0, MAX_PEAK), 69);
+        assert_eq!(peak_px(0.0, full), 69);
         assert_eq!(peak_px(f32::NAN, f32::NAN), 44);
         assert_eq!(peak_px(100.0, MAX_PEAK), MAX_PX);
         assert_eq!(rest_px(1.0), 44);
