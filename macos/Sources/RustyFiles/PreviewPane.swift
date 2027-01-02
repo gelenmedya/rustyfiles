@@ -3,6 +3,7 @@ import AVFoundation
 import AVKit
 import ImageIO
 import Quartz
+import UniformTypeIdentifiers
 
 /// The preview / details pane at the right of the list (preview.rs): a large picture of the
 /// focused item, its name, and its properties. Quick Look draws the picture, so pictures,
@@ -16,6 +17,11 @@ final class PreviewPane: FlippedView {
 
     private let visualBox = FlippedView()
     private var quickLook: QLPreviewView?
+    /// Plays a video while the file details are off, with its controls under it (issue 9403).
+    /// Quick Look draws in another process, so its player can't be worked from here.
+    private let videoView = AVPlayerView()
+    private let videoBar = PreviewVideoBar()
+    private var videoSize = NSSize.zero
     private let iconView = NSImageView()
     private let nameLabel = NSTextField(wrappingLabelWithString: "")
     private let rows = FlippedView()
@@ -37,7 +43,13 @@ final class PreviewPane: FlippedView {
         visualBox.layer?.cornerRadius = Metrics.radius
         visualBox.layer?.masksToBounds = true
         iconView.imageScaling = .scaleProportionallyUpOrDown
-        visualBox.addSubview(iconView)
+        videoView.controlsStyle = .minimal
+        videoView.allowsVideoFrameAnalysis = false
+        videoView.wantsLayer = true
+        videoView.layer?.cornerRadius = Metrics.radiusSmall
+        videoView.layer?.masksToBounds = true
+        videoView.isHidden = true
+        [iconView, videoView, videoBar].forEach(visualBox.addSubview)
         nameLabel.font = NSFont.systemFont(ofSize: 14, weight: .semibold)
         nameLabel.maximumNumberOfLines = 4
         nameLabel.isSelectable = true
@@ -103,6 +115,9 @@ final class PreviewPane: FlippedView {
             let w = scroll.contentSize.width, h = scroll.contentSize.height
             visualBox.frame = NSRect(x: 12, y: 12, width: w - 24, height: h - 24)
             quickLook?.frame = visualBox.bounds
+            (videoView.frame, videoBar.frame) = PreviewVideoBar.frames(in: visualBox.bounds.size, video: videoSize)
+            // over the picture the glass is dark with light buttons, whatever the picture is
+            videoBar.appearance = videoBar.frame.intersects(videoView.frame) ? NSAppearance(named: .darkAqua) : nil
             iconView.frame = NSRect(x: (w - 24 - 96) / 2, y: (h - 24 - 96) / 2, width: 96, height: 96)
             content.frame = NSRect(x: 0, y: 0, width: w, height: h)
             return
@@ -162,6 +177,9 @@ final class PreviewPane: FlippedView {
     func show(_ url: URL?) {
         guard url != shown || url == nil else { return }
         rememberPlace()
+        videoBar.player = nil
+        videoView.player = nil
+        videoView.isHidden = true
         shown = url
         generation += 1
         let none = url == nil
@@ -199,15 +217,14 @@ final class PreviewPane: FlippedView {
                 }
             }
         } else {
-            if quickLook == nil, let q = QLPreviewView(frame: visualBox.bounds, style: .compact) {
-                q.autostarts = false
-                q.shouldCloseWithWindow = false
-                visualBox.addSubview(q)
-                quickLook = q
-            }
-            quickLook?.isHidden = false
             iconView.isHidden = true
-            quickLook?.previewItem = url as NSURL
+            if !AppSettings.previewDetails, UTType(filenameExtension: url.pathExtension)?.conforms(to: .movie) == true {
+                quickLook?.isHidden = true
+                quickLook?.previewItem = nil
+                showVideo(url, gen: generation)
+            } else {
+                showQuickLook(url)
+            }
             if let r = Self.resume, r.url == url { putBack(at: r.at, gen: generation, tries: 20) }
         }
         setProperties(Self.quickProperties(url, folder: folder))
@@ -226,8 +243,44 @@ final class PreviewPane: FlippedView {
         needsLayout = true
     }
 
-    /// Quick Look's player, when the shown item is a sound or a video it has loaded.
+    private func showQuickLook(_ url: URL) {
+        if quickLook == nil, let q = QLPreviewView(frame: visualBox.bounds, style: .compact) {
+            q.autostarts = false
+            q.shouldCloseWithWindow = false
+            visualBox.addSubview(q)
+            quickLook = q
+        }
+        quickLook?.isHidden = false
+        quickLook?.previewItem = url as NSURL
+    }
+
+    /// The video in the pane's own player, or in Quick Look when macOS can't play it.
+    private func showVideo(_ url: URL, gen: Int) {
+        Task { [weak self] in
+            let asset = AVURLAsset(url: url)
+            var size = NSSize.zero, length = 0.0
+            if (try? await asset.load(.isPlayable)) == true, let track = try? await asset.loadTracks(withMediaType: .video).first,
+                let (natural, turn) = try? await track.load(.naturalSize, .preferredTransform),
+                let duration = try? await asset.load(.duration), duration.isNumeric
+            {
+                length = duration.seconds
+                size = CGRect(origin: .zero, size: natural).applying(turn).size
+            }
+            guard let self, self.generation == gen else { return }
+            guard size.width > 0, size.height > 0 else { return self.showQuickLook(url) }
+            self.videoSize = size
+            let player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+            self.videoView.player = player
+            self.videoView.isHidden = false
+            self.videoBar.duration = length
+            self.videoBar.player = player
+            self.needsLayout = true
+        }
+    }
+
+    /// The pane's player, or Quick Look's when the shown item is a sound or a video it has loaded.
     private var player: AVPlayer? {
+        if let own = videoView.player { return own }
         func find(_ v: NSView) -> AVPlayerView? {
             if let p = v as? AVPlayerView { return p }
             for s in v.subviews { if let p = find(s) { return p } }
@@ -341,6 +394,12 @@ final class PreviewPane: FlippedView {
         return out
     }
 
+    /// A length or a place in a recording: "1:05", "1:02:03".
+    nonisolated static func clock(_ seconds: Double) -> String {
+        let s = Int(seconds.rounded())
+        return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) : String(format: "%d:%02d", s / 60, s % 60)
+    }
+
     /// What the "Contains" row says.
     nonisolated static func containsText(_ folder: URL) -> String {
         guard let n = try? FileManager.default.contentsOfDirectory(atPath: folder.path).count else {
@@ -384,9 +443,7 @@ final class PreviewPane: FlippedView {
             }
             _ = semaphore.wait(timeout: .now() + 2)
             if seconds > 0 {
-                let s = Int(seconds.rounded())
-                let text = s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) : String(format: "%d:%02d", s / 60, s % 60)
-                out.append((String(localized: "Length"), text))
+                out.append((String(localized: "Length"), clock(seconds)))
             }
         }
         if let tags = try? url.resourceValues(forKeys: [.tagNamesKey]).tagNames, !tags.isEmpty {
