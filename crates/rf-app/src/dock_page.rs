@@ -1773,16 +1773,33 @@ pub(crate) fn as_the_dock_is(s: &Settings) -> std::borrow::Cow<'_, Settings> {
 /// it is never left out, so it is found by the search and the user sees where it is. `size_slider` is the size row's slider, built by
 /// the caller (it needs the app's focus handles); without one the row shows the value.
 pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>, side_card: Option<AnyElement>, opacity_slider: Option<AnyElement>) -> Vec<AnyElement> {
+    page_for(p, s, size_slider, side_card, opacity_slider, None)
+}
+
+/// One sub-page's sections of the Dock page, built without the other sub-pages' rows (the search still
+/// builds the whole page through [`page`], so its index sees every row).
+pub(crate) fn page_for(
+    p: &Palette,
+    s: &Settings,
+    size_slider: Option<AnyElement>,
+    side_card: Option<AnyElement>,
+    opacity_slider: Option<AnyElement>,
+    only: Option<crate::settings_nav::Sub>,
+) -> Vec<AnyElement> {
     let shell_holds_dock = shell_holds_dock_on();
     let s = &*as_the_dock_is(s);
-    let mut out: Vec<AnyElement> = vec![div().pb_1().text_sm().text_color(p.text_secondary).child(intro()).into_any_element()];
+    let mut out: Vec<AnyElement> = if only.is_none_or(|sub| sub == crate::settings_nav::Sub::DockGeneral) {
+        vec![div().pb_1().text_sm().text_color(p.text_secondary).child(intro()).into_any_element()]
+    } else {
+        Vec::new()
+    };
     let mut size_slider = size_slider;
     let mut side_card = side_card;
     let mut opacity_slider = opacity_slider;
     // (the file as a table once for the page: every row's Modified bar compares its field with the default)
     let changes = Changes::of(s);
     // (the HyperTask add-on's row is drawn on its own page, `rows_of`)
-    for (sec, rows) in grouped(&entries()).into_iter().filter(|(sec, _)| !matches!(sec, Section::HyperTask | Section::Keys)) {
+    for (sec, rows) in grouped(&entries()).into_iter().filter(|(sec, _)| !matches!(sec, Section::HyperTask | Section::Keys) && only.is_none_or(|sub| sec.sub() == sub)) {
         crate::settings_view::part_at(out.len(), sec.sub());
         // (a section whose first setting starts a group has the group's heading on top, not the section's as well)
         if !rows.first().is_some_and(|e| group_heading(e.field).is_some()) {
