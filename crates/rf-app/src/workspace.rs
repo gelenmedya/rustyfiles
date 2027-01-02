@@ -5138,12 +5138,19 @@ impl Workspace {
             self.open_place_tab(loc, shift, window, cx);
             return;
         };
+        self.open_place_across(&other, loc, window, cx);
+    }
+
+    /// A place of the sidebar in `other`, the pane that is not in use.
+    fn open_place_across(&mut self, other: &Entity<FolderView>, loc: Location, window: &mut Window, cx: &mut Context<Self>) {
         self.narrow_sidebar_open = false;
         // (a pinned folder of a network share has no path before the share is connected, issue 6358)
         #[cfg(target_os = "linux")]
         if self.open_pinned_address(&loc, Some(FolderEvent::OpenInOtherPane), window, cx) {
             return;
         }
+        #[cfg(not(target_os = "linux"))]
+        let _ = window;
         other.update(cx, |v, cx| v.open_place(loc, cx));
         cx.notify();
     }
@@ -9582,13 +9589,23 @@ impl Workspace {
                     crate::open_main_window_in_front_at(Some(Location::Path(p)), Some(WindowBounds::Windowed(b)), cx);
                 });
             })),
+        ];
+        // (only while there is another pane, as in the file list's menu: discussion 7669)
+        if self.other_pane(self.active_tab()).is_some() {
+            items.push(Item::action(t!("Diğer panelde aç"), MenuIcon::Lucide(L::Columns2), with(|ws, p, w, cx| {
+                if let Some(other) = ws.other_pane(ws.active_tab()) {
+                    ws.open_place_across(&other, Location::Path(p), w, cx);
+                }
+            })));
+        }
+        items.extend([
             Item::Separator,
             if is_pinned {
                 Item::action(t!("Kenar çubuğundan kaldır"), MenuIcon::Lucide(L::PinOff), with(|ws, p, _, cx| ws.set_pinned(p, false, cx)))
             } else {
                 Item::action(t!("Kenar çubuğuna sabitle"), MenuIcon::Lucide(L::Pin), with(|ws, p, _, cx| ws.set_pinned(p, true, cx)))
             },
-        ];
+        ]);
         // (a folder of a group has the same name of its own without being pinned, issue 4628)
         let grouped = {
             let s = cx.global::<crate::settings::Settings>();
