@@ -37,7 +37,8 @@ pub mod mft;
 /// 8: `usbstop` and `usbresume` are confirmed by the helper itself, as `deleteshared` and shortcut changes are.
 /// 9: the `mft` answer says each file's size on disk (wire version 2, #1155).
 /// 10: a shared shortcut's new hotkey is confirmed, and an icon on another computer is refused.
-pub const HELPER_VERSION: u32 = 10;
+/// 11: the `watchwinkey` request (forwards `Win`, `Win+S`, and `Win+Q` from elevated foreground windows to the Dock).
+pub const HELPER_VERSION: u32 = 11;
 
 /// Whether `path` names a place on another computer (`\\server\share`, with either slash, also behind `\\?\UNC\`). Any other `\\?\`
 /// or `\\.\` form counts as one too: no icon needs it. Variables are expanded by Windows later, so one at the start is taken for one
@@ -109,7 +110,7 @@ fn xml_escape(s: &str) -> String {
 }
 
 /// The scheduled task: runs `exe serve` as the user `sid` with the highest rights the account has, only when started (no trigger),
-/// never on battery rules or idle rules, at most one at a time, for an hour at most.
+/// never on battery rules or idle rules, at most one at a time, with no execution time limit (idle-exits on its own when unused).
 pub fn task_xml(sid: &str, exe: &str) -> String {
     format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
@@ -139,7 +140,7 @@ pub fn task_xml(sid: &str, exe: &str) -> String {
     <Enabled>true</Enabled>
     <Hidden>false</Hidden>
     <RunOnlyIfIdle>false</RunOnlyIfIdle>
-    <ExecutionTimeLimit>PT1H</ExecutionTimeLimit>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
     <Priority>7</Priority>
   </Settings>
   <Actions Context="Author">
@@ -205,6 +206,25 @@ pub enum Request {
     UsbStop(char),
     /// Enable again the USB device node with this device instance id (`USB\...`), as returned by [`Request::UsbStop`].
     UsbResume(String),
+    /// Watch `Win`, `Win+S`, and `Win+Q` only while an elevated window has focus and forward them to the Dock's named pipe.
+    WatchWinKey { dock_pid: u32, pipe: String, start_tap: bool, search_chord: bool },
+}
+
+/// Parses the helper's `"ok <pid>"` reply to `watchwinkey`.
+pub fn parse_watch_ok_pid(ans: &str) -> Option<u32> {
+    let mut it = ans.split_whitespace();
+    if it.next()? != "ok" {
+        return None;
+    }
+    let pid: u32 = it.next()?.parse().ok()?;
+    (pid > 0 && it.next().is_none()).then_some(pid)
+}
+
+/// Pure validator for the Dock's named pipe accepted by `watchwinkey`.
+pub fn valid_dock_pipe(pipe: &str) -> bool {
+    pipe.starts_with(r"\\.\pipe\rustyfiles-dock-")
+        && pipe.len() <= 128
+        && pipe[r"\\.\pipe\".len()..].bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
 /// The most items one `deleteshared` request may name.
@@ -298,6 +318,24 @@ impl Request {
         if let Some(rest) = line.strip_prefix("usbresume ") {
             return valid_usb_id(rest).then(|| Request::UsbResume(rest.to_string()));
         }
+        if let Some(rest) = line.strip_prefix("watchwinkey ") {
+            let parts: Vec<&str> = rest.split(' ').collect();
+            if parts.len() != 3 {
+                return None;
+            }
+            let dock_pid: u32 = parts[0].parse().ok()?;
+            let flags: u8 = parts[1].parse().ok()?;
+            let pipe = parts[2];
+            if dock_pid == 0 || flags > 3 || !valid_dock_pipe(pipe) {
+                return None;
+            }
+            return Some(Request::WatchWinKey {
+                dock_pid,
+                pipe: pipe.to_string(),
+                start_tap: (flags & 1) != 0,
+                search_chord: (flags & 2) != 0,
+            });
+        }
         if let Some(rest) = line.strip_prefix("deleteshared\t") {
             let paths: Option<Vec<String>> = rest.split('\t').map(hex_decode).collect();
             let paths = paths?;
@@ -347,6 +385,10 @@ impl Request {
             Request::Mft(l) => format!("mft {l}"),
             Request::UsbStop(l) => format!("usbstop {l}"),
             Request::UsbResume(id) => format!("usbresume {id}"),
+            Request::WatchWinKey { dock_pid, pipe, start_tap, search_chord } => {
+                let flags = u8::from(*start_tap) | (u8::from(*search_chord) << 1);
+                format!("watchwinkey {dock_pid} {flags} {pipe}")
+            }
             Request::DeleteShared(paths) => format!("deleteshared\t{}", paths.iter().map(|p| hex_encode(p)).collect::<Vec<_>>().join("\t")),
             Request::Shortcut(s) => format!(
                 "shortcut\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
@@ -560,7 +602,7 @@ mod tests {
     fn the_helper_version_was_raised_for_the_usb_requests() {
         // 7 brought the USB requests, 8 the helper's own question before them, 9 the size on disk in the file table answer: an
         // installed copy older than that is replaced
-        assert_eq!(HELPER_VERSION, 10);
+        assert_eq!(HELPER_VERSION, 11);
     }
 
     #[test]
@@ -804,5 +846,36 @@ mod tests {
             &roots
         ));
         assert!(!is_allowed_shortcut_path(std::path::Path::new(r"C:\Users\Public\Desktop"), &roots));
+    }
+
+    #[test]
+    fn watch_win_key_roundtrips_and_rejects_bad_inputs() {
+        for start_tap in [false, true] {
+            for search_chord in [false, true] {
+                let req = Request::WatchWinKey {
+                    dock_pid: 48876,
+                    pipe: r"\\.\pipe\rustyfiles-dock-user".into(),
+                    start_tap,
+                    search_chord,
+                };
+                assert_eq!(Request::parse(&req.line()), Some(req));
+            }
+        }
+        assert_eq!(parse_watch_ok_pid("ok 1234"), Some(1234));
+        assert_eq!(parse_watch_ok_pid("ok 0"), None);
+        assert_eq!(parse_watch_ok_pid("ok"), None);
+        assert_eq!(parse_watch_ok_pid("ok 12 extra"), None);
+        assert_eq!(parse_watch_ok_pid("err caller"), None);
+        for bad in [
+            "watchwinkey",
+            "watchwinkey 0 3 \\\\.\\pipe\\rustyfiles-dock-user",
+            "watchwinkey 123 4 \\\\.\\pipe\\rustyfiles-dock-user",
+            "watchwinkey 123 3 \\\\.\\pipe\\other-pipe",
+            "watchwinkey 123 3 \\\\.\\pipe\\rustyfiles-dock-user extra",
+            "watchwinkey 123 3 \\\\.\\pipe\\rustyfiles-dock-..\\bad",
+            "watchwinkey abc 1 \\\\.\\pipe\\rustyfiles-dock-user",
+        ] {
+            assert_eq!(Request::parse(bad), None, "{bad:?}");
+        }
     }
 }

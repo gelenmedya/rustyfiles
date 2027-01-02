@@ -952,6 +952,322 @@ fn serve_usb_resume(pipe: HANDLE, id: &str) {
     }
 }
 
+static WINKEY_ACTIVE: AtomicBool = AtomicBool::new(false);
+static WATCH_FLAGS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static WATCH_TARGET: std::sync::Mutex<Option<(u32, String)>> = std::sync::Mutex::new(None);
+static WINKEY_TX: std::sync::OnceLock<std::sync::mpsc::Sender<&'static str>> = std::sync::OnceLock::new();
+
+/// Whether `pid` is still running (works from Medium IL even for elevated processes).
+pub fn process_alive(pid: u32) -> bool {
+    const STILL_ACTIVE: u32 = 259;
+    if pid == 0 {
+        return false;
+    }
+    unsafe {
+        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return false;
+        };
+        let mut code = 0u32;
+        let ok = GetExitCodeProcess(h, &mut code).is_ok();
+        let _ = CloseHandle(h);
+        ok && code == STILL_ACTIVE
+    }
+}
+
+fn serve_watch_winkey(pipe: HANDLE, dock_pid: u32, dock_pipe: &str, start_tap: bool, search_chord: bool) {
+    if dock_pid == 0 || !crate::valid_dock_pipe(dock_pipe) {
+        write_line(pipe, "err bad");
+        return;
+    }
+    let client_ok = unsafe {
+        use windows::Win32::System::Pipes::GetNamedPipeClientProcessId;
+        let mut cpid = 0u32;
+        if GetNamedPipeClientProcessId(pipe, &mut cpid).is_err() || cpid == 0 || cpid != dock_pid {
+            false
+        } else if let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, cpid) {
+            let mut buf = [0u16; 1024];
+            let mut len = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
+            let _ = CloseHandle(p);
+            if ok && len > 0 {
+                let s = String::from_utf16_lossy(&buf[..len as usize]);
+                Path::new(&s).file_name().is_some_and(|n| n.eq_ignore_ascii_case("rustyfiles.exe"))
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    };
+    if !client_ok {
+        write_line(pipe, "err caller");
+        return;
+    }
+    let flags = u8::from(start_tap) | (u8::from(search_chord) << 1);
+    WATCH_FLAGS.store(flags, Ordering::SeqCst);
+    if flags == 0 {
+        *WATCH_TARGET.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        write_line(pipe, &format!("ok {}", std::process::id()));
+        return;
+    }
+    *WATCH_TARGET.lock().unwrap_or_else(|e| e.into_inner()) = Some((dock_pid, dock_pipe.to_string()));
+    if !WINKEY_ACTIVE.swap(true, Ordering::SeqCst) {
+        let spawned = std::thread::Builder::new().name("rf-elev-winkey".into()).spawn(run_elev_winkey_hook);
+        if spawned.is_err() {
+            WINKEY_ACTIVE.store(false, Ordering::SeqCst);
+            write_line(pipe, "err spawn");
+            return;
+        }
+    }
+    write_line(pipe, &format!("ok {}", std::process::id()));
+}
+
+fn ensure_winkey_tx() -> &'static std::sync::mpsc::Sender<&'static str> {
+    WINKEY_TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<&'static str>();
+        let _ = std::thread::Builder::new().name("rf-elev-winkey-tx".into()).spawn(move || {
+            use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+            while let Ok(cmd) = rx.recv() {
+                let target = WATCH_TARGET.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let Some((_, dock_pipe)) = target else { continue };
+                unsafe {
+                    let _ = AllowSetForegroundWindow(ASFW_ANY);
+                }
+                let name = HSTRING::from(dock_pipe.as_str());
+                let mut h = unsafe {
+                    CreateFileW(&name, FILE_GENERIC_WRITE.0, FILE_SHARE_NONE, None, OPEN_EXISTING, Default::default(), None)
+                };
+                if let Err(ref e) = h
+                    && e.code() == ERROR_PIPE_BUSY.to_hresult()
+                {
+                    let _ = unsafe { WaitNamedPipeW(&name, 500) };
+                    h = unsafe {
+                        CreateFileW(&name, FILE_GENERIC_WRITE.0, FILE_SHARE_NONE, None, OPEN_EXISTING, Default::default(), None)
+                    };
+                }
+                if let Ok(pipe) = h {
+                    let mut data = cmd.as_bytes().to_vec();
+                    data.push(b'\n');
+                    let mut written = 0u32;
+                    let _ = unsafe { WriteFile(pipe, Some(&data), Some(&mut written), None) };
+                    let _ = unsafe { CloseHandle(pipe) };
+                }
+            }
+        });
+        tx
+    })
+}
+
+fn dock_pid_alive(pid: u32) -> bool {
+    use windows::Win32::Foundation::WAIT_TIMEOUT;
+    use windows::Win32::System::Threading::PROCESS_SYNCHRONIZE;
+    let Ok(h) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }) else {
+        return false;
+    };
+    let alive = unsafe { WaitForSingleObject(h, 0) } == WAIT_TIMEOUT;
+    let _ = unsafe { CloseHandle(h) };
+    alive
+}
+
+#[derive(Default)]
+struct ElevWinKeyState {
+    win_down: bool,
+    win_dirty: bool,
+    win_masked: bool,
+    swallowed_vk: u32,
+    fg_cache: (u32, bool),
+}
+
+thread_local! {
+    static ELEV_KB_STATE: std::cell::RefCell<ElevWinKeyState> = std::cell::RefCell::new(ElevWinKeyState::default());
+}
+
+fn elev_async_down(vk: i32) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    (unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000) != 0
+}
+
+fn elev_fg_is_elevated(state: &mut ElevWinKeyState) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.0.is_null() {
+        return false;
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(fg, Some(&mut pid)) };
+    if pid == 0 {
+        return false;
+    }
+    if pid == state.fg_cache.0 {
+        return state.fg_cache.1;
+    }
+    let elev = unsafe {
+        match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            Ok(p) => {
+                let mut token = HANDLE::default();
+                let res = match OpenProcessToken(p, TOKEN_QUERY, &mut token) {
+                    Ok(()) => {
+                        let mut e = TOKEN_ELEVATION::default();
+                        let mut len = 0u32;
+                        let got = GetTokenInformation(
+                            token,
+                            TokenElevation,
+                            Some(&mut e as *mut _ as *mut _),
+                            size_of::<TOKEN_ELEVATION>() as u32,
+                            &mut len,
+                        )
+                        .is_ok();
+                        let _ = CloseHandle(token);
+                        got && e.TokenIsElevated != 0
+                    }
+                    // Anti-cheat / protected processes refuse token queries even from an elevated helper.
+                    Err(e) => e.code() == windows::Win32::Foundation::E_ACCESSDENIED,
+                };
+                let _ = CloseHandle(p);
+                res
+            }
+            Err(e) => e.code() == windows::Win32::Foundation::E_ACCESSDENIED,
+        }
+    };
+    state.fg_cache = (pid, elev);
+    elev
+}
+
+fn elev_key_input(vk: u16, flags: windows::Win32::UI::Input::KeyboardAndMouse::KEYBD_EVENT_FLAGS) -> windows::Win32::UI::Input::KeyboardAndMouse::INPUT {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, VIRTUAL_KEY};
+    const MASK_TAG: usize = 0x5246_4B59;
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: MASK_TAG } },
+    }
+}
+
+fn elev_send_mask_only() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, SendInput};
+    const MASK_VK: u16 = 0xE8;
+    let inputs = [elev_key_input(MASK_VK, KEYBD_EVENT_FLAGS(0)), elev_key_input(MASK_VK, KEYEVENTF_KEYUP)];
+    let _ = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+}
+
+fn elev_send_tap_mask(win_vk: u16) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput};
+    const MASK_VK: u16 = 0xE8;
+    if !matches!(win_vk, 0x5B | 0x5C) {
+        return false;
+    }
+    let inputs = [
+        elev_key_input(MASK_VK, KEYBD_EVENT_FLAGS(0)),
+        elev_key_input(MASK_VK, KEYEVENTF_KEYUP),
+        elev_key_input(win_vk, KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY),
+    ];
+    unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) as usize == inputs.len() }
+}
+
+unsafe extern "system" fn elev_kb_proc(code: i32, wparam: windows::Win32::Foundation::WPARAM, lparam: windows::Win32::Foundation::LPARAM) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::UI::WindowsAndMessaging::{CallNextHookEx, KBDLLHOOKSTRUCT, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP};
+    if code < 0 {
+        return unsafe { CallNextHookEx(None, code, wparam, lparam) };
+    }
+    // SAFETY: valid for WH_KEYBOARD_LL when code >= 0.
+    let kb = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+    const LLKHF_INJECTED: u32 = 0x10;
+    if kb.flags.0 & LLKHF_INJECTED != 0 {
+        return unsafe { CallNextHookEx(None, code, wparam, lparam) };
+    }
+    let msg = wparam.0 as u32;
+    let down = matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN);
+    let up = matches!(msg, WM_KEYUP | WM_SYSKEYUP);
+    if !down && !up {
+        return unsafe { CallNextHookEx(None, code, wparam, lparam) };
+    }
+    let vk = kb.vkCode;
+    let flags = WATCH_FLAGS.load(Ordering::Relaxed);
+    let want_start = (flags & 1) != 0;
+    let want_search = (flags & 2) != 0;
+    let swallow = ELEV_KB_STATE.with(|cell| {
+        let mut st = cell.borrow_mut();
+        if up && st.swallowed_vk != 0 && vk == st.swallowed_vk {
+            st.swallowed_vk = 0;
+            return true;
+        }
+        let other_mod = elev_async_down(0x10) || elev_async_down(0x11) || elev_async_down(0x12);
+        let is_win = matches!(vk, 0x5B | 0x5C);
+        if is_win && down {
+            if (want_start || want_search) && !st.win_down && elev_fg_is_elevated(&mut st) {
+                st.win_down = true;
+                st.win_dirty = other_mod;
+                st.win_masked = false;
+            }
+            return false;
+        }
+        if !is_win && down && st.win_down {
+            if want_search && matches!(vk, 0x53 | 0x51) && !other_mod {
+                st.win_dirty = true;
+                if !st.win_masked {
+                    elev_send_mask_only();
+                    st.win_masked = true;
+                }
+                unsafe {
+                    use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+                    let _ = AllowSetForegroundWindow(ASFW_ANY);
+                }
+                st.swallowed_vk = vk;
+                let _ = ensure_winkey_tx().send("elev-search");
+                return true;
+            }
+            st.win_dirty = true;
+            return false;
+        }
+        if is_win && up && st.win_down {
+            let clean_tap = want_start && !st.win_dirty && !other_mod;
+            st.win_down = false;
+            st.win_dirty = false;
+            st.win_masked = false;
+            if clean_tap && elev_send_tap_mask(vk as u16) {
+                unsafe {
+                    use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+                    let _ = AllowSetForegroundWindow(ASFW_ANY);
+                }
+                let _ = ensure_winkey_tx().send("elev-start");
+                return true;
+            }
+            return false;
+        }
+        false
+    });
+    if swallow {
+        windows::Win32::Foundation::LRESULT(1)
+    } else {
+        unsafe { CallNextHookEx(None, code, wparam, lparam) }
+    }
+}
+
+fn run_elev_winkey_hook() {
+    use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, KillTimer, MSG, SetTimer, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_TIMER};
+    let _ = ensure_winkey_tx();
+    let Ok(hook) = (unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(elev_kb_proc), None, 0) }) else {
+        WINKEY_ACTIVE.store(false, Ordering::SeqCst);
+        return;
+    };
+    let timer = unsafe { SetTimer(None, 0, 1000, None) };
+    let mut msg = MSG::default();
+    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
+        if msg.message == WM_TIMER {
+            let pid = WATCH_TARGET.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(p, _)| *p).unwrap_or(0);
+            if pid == 0 || !dock_pid_alive(pid) {
+                break;
+            }
+        }
+        let _ = unsafe { TranslateMessage(&msg) };
+        unsafe { DispatchMessageW(&msg) };
+    }
+    if timer != 0 {
+        let _ = unsafe { KillTimer(None, timer) };
+    }
+    let _ = unsafe { UnhookWindowsHookEx(hook) };
+    WINKEY_ACTIVE.store(false, Ordering::SeqCst);
+}
+
 /// `serve`: what the task runs. Listens on the user's pipe, answers one request per connection, exits after a minute without one.
 /// The pipe is made as the first and only instance of its name: if another program holds the name already, the helper does not
 /// serve (and the app, which checks the other end, does not believe that program either).
@@ -984,7 +1300,7 @@ pub fn serve() -> u32 {
             loop {
                 std::thread::sleep(Duration::from_secs(5));
                 let idle = (started.elapsed().as_millis() as u64).saturating_sub(last.load(Ordering::Relaxed));
-                if idle > crate::IDLE_EXIT_MS && !busy.load(Ordering::Relaxed) {
+                if idle > crate::IDLE_EXIT_MS && !busy.load(Ordering::Relaxed) && !WINKEY_ACTIVE.load(Ordering::Relaxed) {
                     std::process::exit(exit::OK as i32);
                 }
             }
@@ -1027,6 +1343,11 @@ pub fn serve() -> u32 {
             Some(Request::DeleteShared(ref paths)) => {
                 busy.store(true, Ordering::Relaxed);
                 serve_delete_shared(pipe, paths);
+                busy.store(false, Ordering::Relaxed);
+            }
+            Some(Request::WatchWinKey { dock_pid, pipe: ref dock_pipe, start_tap, search_chord }) => {
+                busy.store(true, Ordering::Relaxed);
+                serve_watch_winkey(pipe, dock_pid, dock_pipe, start_tap, search_chord);
                 busy.store(false, Ordering::Relaxed);
             }
             None => {

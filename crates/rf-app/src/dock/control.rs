@@ -48,6 +48,10 @@ pub enum Command {
     ToggleCalendar,
     /// A test run only (as `ToggleNotifications`): open or close Start, whose button follows the real pointer too.
     ToggleStart,
+    /// Admin helper forwarded a bare `Win` tap from an elevated foreground window.
+    ElevStart,
+    /// Admin helper forwarded `Win+S` or `Win+Q` from an elevated foreground window.
+    ElevSearch,
     /// "ping", the hello of a second `--dock` launch, or anything unknown: nothing to do.
     Nothing,
 }
@@ -57,6 +61,8 @@ pub fn parse_command(line: &str) -> Command {
         "stop" => Command::Stop,
         "restart" => Command::Restart,
         "reload" => Command::Reload,
+        "elev-start" => Command::ElevStart,
+        "elev-search" => Command::ElevSearch,
         crate::snip::ARG => Command::Snip,
         START_ARG => Command::Start,
         "notifications" if rf_win::toasts::fake_from_env().is_some() => Command::ToggleNotifications,
@@ -1164,5 +1170,11 @@ mod tests {
         assert!(!may_still_be_starting(Some(t0), t0 + Duration::from_secs(9)));
         // a clock that went back is not "starting for ever"
         assert!(may_still_be_starting(Some(t0 + Duration::from_secs(5)), t0));
+    }
+
+    #[test]
+    fn elevated_win_key_commands_parse() {
+        assert_eq!(parse_command("elev-start"), Command::ElevStart);
+        assert_eq!(parse_command("elev-search"), Command::ElevSearch);
     }
 }

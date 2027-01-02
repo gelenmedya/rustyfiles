@@ -3704,6 +3704,95 @@ fn settled_fullscreen(seen: bool, hidden: bool, since: &mut Option<Instant>, now
 
 // ---------------------------------------------------------------- the settings
 
+/// Keeps the optional admin helper's `Win`, `Win+S`, and `Win+Q` bridge registered and self-healed whenever the helper
+/// exits or restarts, matching the current settings. Never wakes the helper when both shortcuts are off.
+fn sync_elevated_winkey(cx: &App) {
+    #[cfg(windows)]
+    {
+        use std::sync::atomic::{AtomicU8, Ordering};
+        use std::sync::{OnceLock, mpsc};
+        static DESIRED: AtomicU8 = AtomicU8::new(0);
+        static WAKE: OnceLock<mpsc::Sender<()>> = OnceLock::new();
+        let s = cx.try_global::<Settings>();
+        let start_tap = s.is_some_and(|s| {
+            crate::shell::keylayer::wanted(s).0
+                || crate::shell::keylayer::search_tap_wanted(crate::shell::keylayer::Role::Dock, s, s.dock_enabled)
+        });
+        let search_chord = s.is_some_and(|s| crate::shell::keylayer::wanted(s).0 && s.dock_win_search);
+        let flags = u8::from(start_tap) | (u8::from(search_chord) << 1);
+        DESIRED.store(flags, Ordering::SeqCst);
+        let wake = WAKE.get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<()>();
+            let _ = std::thread::Builder::new().name("rf-elev-winkey-watch".into()).spawn(move || {
+                let mut last_sent: u8 = u8::MAX;
+                let mut helper_pid: u32 = 0;
+                let mut no_task = false;
+                loop {
+                    let wait;
+                    let flags = DESIRED.load(Ordering::SeqCst);
+                    if flags == 0 {
+                        no_task = false;
+                        if last_sent != 0 && last_sent != u8::MAX && rf_elevate::win::process_alive(helper_pid) {
+                            let req = rf_elevate::Request::WatchWinKey {
+                                dock_pid: std::process::id(),
+                                pipe: rf_win::single_instance::pipe_name(control::APP),
+                                start_tap: false,
+                                search_chord: false,
+                            };
+                            let _ = rf_elevate::win::call(&req);
+                        }
+                        last_sent = 0;
+                        helper_pid = 0;
+                        if rx.recv().is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                    let alive = helper_pid != 0 && rf_elevate::win::process_alive(helper_pid);
+                    if (!no_task || last_sent != flags) && (last_sent != flags || !alive) {
+                        no_task = false;
+                        let req = rf_elevate::Request::WatchWinKey {
+                            dock_pid: std::process::id(),
+                            pipe: rf_win::single_instance::pipe_name(control::APP),
+                            start_tap: (flags & 1) != 0,
+                            search_chord: (flags & 2) != 0,
+                        };
+                        match rf_elevate::win::call(&req) {
+                            Ok(ans) if ans == "ok" || rf_elevate::parse_watch_ok_pid(&ans).is_some() => {
+                                helper_pid = rf_elevate::parse_watch_ok_pid(&ans).unwrap_or(0);
+                                last_sent = flags;
+                                wait = Duration::from_secs(5);
+                                log::info!("keys: elevated Win/Win+S/Win+Q bridge synced (flags={flags}, pid={helper_pid})");
+                            }
+                            Ok(ans) => {
+                                wait = Duration::from_secs(30);
+                                log::warn!("keys: elevated Win key bridge rejected ({ans})");
+                            }
+                            Err(rf_elevate::win::CallError::NoTask) => {
+                                no_task = true;
+                                last_sent = flags;
+                                helper_pid = 0;
+                                wait = Duration::from_secs(30);
+                            }
+                            Err(_) => {
+                                wait = Duration::from_secs(30);
+                                log::debug!("keys: elevated Win key bridge unavailable");
+                            }
+                        }
+                    } else {
+                        wait = Duration::from_secs(5);
+                    }
+                    if matches!(rx.recv_timeout(wait), Err(mpsc::RecvTimeoutError::Disconnected)) {
+                        break;
+                    }
+                }
+            });
+            tx
+        });
+        let _ = wake.send(());
+    }
+}
+
 /// The settings changed (a `reload` message, or the file's time changed): read them and apply what the dock acts on. The file is
 /// read on a worker thread (a locked file is retried for a moment) and is never touched: this process only follows it.
 fn reload(cx: &mut App) {
@@ -4002,6 +4091,7 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     }
     crate::shell::cover::on_settings(cx);
     crate::shell::keylayer::on_settings(cx);
+    sync_elevated_winkey(cx);
     crate::shell::trayhost::on_settings(cx);
     if !taskbar_first {
         crate::shell::taskbar_hide::on_settings(cx);
@@ -4511,12 +4601,15 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
                     Command::ToggleNotifications => cx.update(|cx| super::panel::toggle_notifications_on(MonId::HOME, cx)),
                     Command::ToggleCalendar => cx.update(|cx| super::panel::toggle_calendar_on(MonId::HOME, cx)),
                     Command::ToggleStart => cx.update(|cx| super::panel::toggle_start_on(MonId::HOME, cx)),
+                    Command::ElevStart => cx.update(|cx| { crate::dock::toggle_start(cx); }),
+                    Command::ElevSearch => cx.update(|cx| { crate::dock::open_search(cx); }),
                     Command::Size(m) => cx.update(|cx| on_size_message(m, cx)),
                     Command::Nothing => {}
                 }
             }
         })
         .detach();
+        sync_elevated_winkey(cx);
     }
 
     // the glass of each island: looked at often until it runs, then now and then (a glass lost later is noticed)
