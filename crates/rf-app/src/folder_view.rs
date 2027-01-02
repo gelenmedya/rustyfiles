@@ -1082,6 +1082,34 @@ fn marquee_cols(x0: f32, x1: f32, pad: f32, width: f32, cw: f32, cols: usize, rt
     (first <= last).then_some((first, last))
 }
 
+/// The horizontal span `(left, right)` of a Details row in list-content coordinates, or `None` before the list width is measured.
+/// Keeps a selection box in the empty space beside the columns from selecting rows (issue 9459).
+fn details_row_span(content_w: f32, gutter: f32, name_w: Option<f32>, used_w: f32, rtl: bool) -> Option<(f32, f32)> {
+    if content_w <= 0. {
+        return None;
+    }
+    let pad = 6.;
+    let avail = (content_w - 20. - gutter).max(0.);
+    let row_w = match name_w {
+        Some(w) => (w + used_w).min(avail) + 8.,
+        None => avail + 8.,
+    };
+    if rtl {
+        let right = (content_w - pad).max(0.);
+        Some(((right - row_w).max(0.), right))
+    } else {
+        Some((pad, pad + row_w))
+    }
+}
+
+/// The columns of the List filled column by column that a selection box from `x0` to `x1` touches `(first, last)`,
+/// `None` when the box lies only in the empty space beside or between them (issue 9459).
+fn list_cols_in(cols: &[(f32, f32)], x0: f32, x1: f32) -> Option<(usize, usize)> {
+    let first = cols.partition_point(|&(cx0, w)| cx0 + w < x0);
+    let last = cols.partition_point(|&(cx0, _)| cx0 <= x1);
+    (first < last).then(|| (first, last - 1))
+}
+
 /// The selection a box gives: the items under it (`band`) join `base`, or with Ctrl (`toggle`) flip against it (issue 4633).
 fn marquee_selection(base: &HashSet<u32>, band: HashSet<u32>, toggle: bool) -> HashSet<u32> {
     // With no initial selection the box's set is already the result, with or without Ctrl.
@@ -1138,6 +1166,36 @@ mod marquee_ctrl_tests {
         assert_eq!(cols(20., 70., true), None);
         assert_eq!(cols(495., 500., true), None);
         assert_eq!((cols(0., 500., false), cols(0., 500., true)), (Some((0, 3)), Some((0, 3))));
+    }
+
+    #[test]
+    fn details_row_span_stops_at_the_columns_and_gutter() {
+        use super::details_row_span;
+        assert_eq!(details_row_span(0., 24., Some(300.), 200., false), None, "unmeasured list width keeps no clip");
+        // fixed Name width: 6 px list pad + 4 px row pad + 396 Name + 330 other columns + 4 px row pad = 740
+        assert_eq!(details_row_span(1200., 24., Some(396.), 330., false), Some((6., 740.)));
+        assert_eq!(details_row_span(1200., 24., Some(396.), 330., true), Some((460., 1194.)));
+        // columns wider than the pane are capped at the pane minus the gutter
+        assert_eq!(details_row_span(1200., 24., Some(480.), 1000., false), Some((6., 1170.)));
+        assert_eq!(details_row_span(1200., 24., Some(480.), 1000., true), Some((30., 1194.)));
+        // flexible Name column fills up to the gutter
+        assert_eq!(details_row_span(1200., 24., None, 330., false), Some((6., 1170.)));
+        assert_eq!(details_row_span(1200., 24., None, 330., true), Some((30., 1194.)));
+    }
+
+    #[test]
+    fn list_marquee_selects_only_columns_the_box_touches() {
+        use super::list_cols_in;
+        let cols = [(6., 140.), (150., 180.)];
+        assert_eq!(list_cols_in(&[], 10., 50.), None);
+        assert_eq!(list_cols_in(&cols, 0., 5.), None, "left of the first column");
+        assert_eq!(list_cols_in(&cols, 5., 6.), Some((0, 0)), "touching the left edge of the first column");
+        assert_eq!(list_cols_in(&cols, 20., 100.), Some((0, 0)));
+        assert_eq!(list_cols_in(&cols, 146., 146.), Some((0, 0)), "touching the right edge of the first column");
+        assert_eq!(list_cols_in(&cols, 147., 149.), None, "strictly inside the gap between columns");
+        assert_eq!(list_cols_in(&cols, 140., 160.), Some((0, 1)), "spanning both columns");
+        assert_eq!(list_cols_in(&cols, 330., 400.), Some((1, 1)), "touching the right edge of the last column");
+        assert_eq!(list_cols_in(&cols, 331., 600.), None, "right of the last column");
     }
 
     #[test]
@@ -8937,11 +8995,6 @@ impl FolderView {
         w
     }
 
-    /// The column of the List filled column by column under content x `x` (the nearest one).
-    fn list_col_at(&self, x: f32) -> usize {
-        self.list_cols.partition_point(|&(cx0, w)| cx0 + w < x).min(self.list_cols.len().saturating_sub(1))
-    }
-
     /// Brings the item at `vi` into view after the selection moved by anything but the arrow keys, which call
     /// [`Self::reveal_list_column`] themselves: the same sideways scroll in the List filled column by column, so an item at the
     /// edge has its whole outline, or a row scroll in the other layouts.
@@ -10725,6 +10778,11 @@ impl FolderView {
                 if y1 < pad || rows == 0 {
                     return BandKey::Empty;
                 }
+                if let Some((left, right)) = details_row_span(f32::from(self.content_width), self.gutter(), self.name_fixed(cx), self.used_width(cx), gpui::layout_rtl())
+                    && (x1 < left || x0 > right)
+                {
+                    return BandKey::Empty;
+                }
                 let first = ((y0 - pad).max(0.0) / h) as usize;
                 let last = (((y1 - pad) / h) as usize).min(rows - 1);
                 if first > last {
@@ -10764,7 +10822,10 @@ impl FolderView {
                     let r0 = ((y0 - pt).max(0.0) / rh) as usize;
                     let r1 = (((y1 - pt) / rh) as usize).min(rows - 1);
                     // (a box starting below the last row still names that row of each column it touches, as it always has)
-                    BandKey::Rect { kind: BandKind::List { rows }, r0, r1: r1.max(r0), c0: self.list_col_at(x0), c1: self.list_col_at(x1) }
+                    match list_cols_in(&self.list_cols, x0, x1) {
+                        Some((c0, c1)) => BandKey::Rect { kind: BandKind::List { rows }, r0, r1: r1.max(r0), c0, c1 },
+                        None => BandKey::Empty,
+                    }
                 } else if self.photos() {
                     if y1 < pt || x1 < pl {
                         BandKey::Empty
