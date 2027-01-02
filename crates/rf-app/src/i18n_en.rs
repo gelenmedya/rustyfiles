@@ -4704,6 +4704,9 @@ pub const EN: &[(&str, &str)] = &[
     // Click empty wallpaper to toggle Show Desktop (desktop_page.rs)
     ("Boş masaüstüne tıklayınca masaüstünü göster", "Click wallpaper to reveal desktop"),
     ("Masaüstünün boş bir yerine tek tıklamak açık pencereleri gizler; tekrar tıklamak pencereleri geri getirir.", "Clicking empty space on the desktop hides open windows; clicking again restores them."),
+    // Read file properties in network folders (settings_view.rs, issue 7928)
+    ("Ağ klasörlerinde dosya özelliklerini oku", "Read file properties in network folders"),
+    ("Çekim tarihi, süre ve diğer sütunlarla sıralama ve gruplama ağ paylaşımlarında da çalışır. Kapalıyken bunlar yalnızca yerel sürücülerde okunur.", "Lets you sort, group and show columns by Date taken, duration and other properties on network shares too. When off, these are read on local drives only."),
 
     // Linux executable permission (issue 4512)
     ("Çalıştırılabilir", "Executable"),

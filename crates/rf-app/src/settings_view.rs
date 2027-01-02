@@ -7105,6 +7105,13 @@ fn layout(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Diğer sütunlar sağ kenarda durur; pencere genişleyince adlara daha çok yer kalır, daralınca önce Ad sütunu daralır.")),
         sw("name-fills", p, s.name_column_fills, |s, v| s.name_column_fills = v),
     ));
+    v.push(card(
+        p,
+        L::Network,
+        t!("Ağ klasörlerinde dosya özelliklerini oku"),
+        Some(t!("Çekim tarihi, süre ve diğer sütunlarla sıralama ve gruplama ağ paylaşımlarında da çalışır. Kapalıyken bunlar yalnızca yerel sürücülerde okunur.")),
+        sw("props-on-network", p, s.properties_on_network, |s, v| s.properties_on_network = v),
+    ));
     v
 }
 
