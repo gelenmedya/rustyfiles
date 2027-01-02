@@ -501,6 +501,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("dock_app_badges", Some(DockApps), Top),
     p("dock_pins_left", Some(DockApps), Top),
     p("dock_running_divider", Some(DockApps), Top),
+    p("dock_combine", Some(DockApps), Top),
     p("dock_recent_apps", Some(DockApps), Top),
     p("dock_hide_recycle_bin", Some(DockApps), Top),
     p("dock_hide_downloads", Some(DockApps), Top),

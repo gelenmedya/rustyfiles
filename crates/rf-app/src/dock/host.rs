@@ -867,6 +867,29 @@ pub fn popup_glass_rect_on(mon: MonId, cx: &App) -> Option<Rect> {
     Some(layout::edge_axes_back(rf_win::dock::thin::popup_glass(layout::edge_axes(glass, edge), stays_low, &sq, unit), edge))
 }
 
+/// The most room the middle island can have on this monitor's dock, in its units (issue 3428). On another monitor's dock the side
+/// islands give way to it (`Host::content_of`), so the room is counted with the search field a button and the bell gone.
+/// `last`: the room the row was fitted to until now (`plan::steady_room`).
+pub fn middle_room_on(mon: MonId, last: Option<f32>, cx: &App) -> Option<f32> {
+    let host = cx.try_global::<Host>()?;
+    let dock = host.dock(mon)?;
+    let (geo, edge) = (dock.geo?, host.prefs.position);
+    // (in one island the left island's row stands in the middle one's glass, in its units, and has no rectangle of its own)
+    let (left, right) = if mon.is_home() {
+        (if geo.merged { layout::px(dock.widths.left, geo.unit) } else { layout::edge_axes(geo.islands.left, edge).width() }, layout::edge_axes(geo.islands.right, edge).width())
+    } else {
+        let left = plan::left_length(false, Search::Button, edge.is_vertical(), geo.merged, None, None);
+        let (_, right) = plan::secondary_lengths(edge.is_vertical(), Search::Button, host.clock_width, false);
+        (layout::px(left + super::left::pins_extra(dock.left_pins), if geo.merged { geo.unit } else { geo.side_unit }), layout::px(right, geo.side_unit))
+    };
+    Some(plan::steady_room(last, middle_room(geo.area_width, left, right, geo.unit), geo.side_unit / geo.unit.max(0.01)))
+}
+
+fn middle_room(area: i32, left: i32, right: i32, unit: f32) -> f32 {
+    let taken = left + right + 2 * layout::px(layout::MARGIN_SIDE, unit) + 2 * layout::px(layout::MIN_GAP, unit);
+    if unit > 0.0 { (area - taken).max(0) as f32 / unit } else { 0.0 }
+}
+
 /// Whether this monitor's dock is away from the screen (auto-hide tucked, or hidden for a full-screen program): no icon of it is on
 /// screen to fly a minimized window to (issue 2759). `false` while the host or the dock is unknown, which tells nothing about away.
 pub fn dock_away_on(mon: MonId, cx: &App) -> bool {
@@ -5169,6 +5192,15 @@ mod tests {
         // the other desktops' windows (issue 5261): only when asked for, and then the apps are listed again
         assert!(!Prefs::of(&Settings::default()).all_desktops);
         assert_eq!(changes(&base, &Prefs { all_desktops: true, ..base.clone() }), changes(&base, &main_pins));
+    }
+
+    /// Issue 3428: the room the middle island fits its buttons to is what the side islands, the two margins and the two gaps leave.
+    #[test]
+    fn the_middle_islands_room_is_what_the_side_islands_leave() {
+        use super::middle_room;
+        assert_eq!(middle_room(1920, 300, 400, 1.0), 1920.0 - 700.0 - 2.0 * 12.0 - 2.0 * 8.0);
+        assert_eq!(middle_room(2880, 450, 600, 1.5), (2880.0 - 1050.0 - 2.0 * 18.0 - 2.0 * 12.0) / 1.5, "in dock units at 150 %");
+        assert_eq!(middle_room(600, 400, 400, 1.0), 0.0, "never less than nothing");
     }
 
     #[test]

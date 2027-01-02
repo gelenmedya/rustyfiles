@@ -56,6 +56,9 @@ const LOOK_EVERY: Duration = Duration::from_millis(100);
 /// What the middle island tells about the icon the pointer is on.
 #[derive(Clone)]
 pub struct IconInfo {
+    /// What the preview is known by: the app's key, or a further button's own when each window has one (the key with its window),
+    /// so that going from one button of an app to the next shows the other window.
+    pub id: String,
     pub app: DockApp,
     /// The app's picture for the big icon of a window with no live picture (48 px), if the island has it by now.
     pub icon: Option<Arc<RenderImage>>,
@@ -157,15 +160,15 @@ pub fn icon_hover(info: Option<IconInfo>, cx: &mut App) {
     }
     let input = match info {
         Some(i) => {
-            let key = i.app.key.clone();
+            let key = i.id.clone();
             let mut refs = winops::refs(&i.app.windows);
             let host = host_g(cx);
             // (the app's list follows which of its windows was in front last; the cards do not)
             let now: Vec<isize> = refs.iter().map(|r| r.hwnd).collect();
-            let order = preview::keep_order(host.orders.entry(key.clone()).or_default(), &now);
+            let order = preview::keep_order(host.orders.entry(i.app.key.clone()).or_default(), &now);
             refs.sort_by_key(|r| order.iter().position(|h| *h == r.hwnd).unwrap_or(usize::MAX));
             if refs.is_empty() {
-                host.orders.remove(&key);
+                host.orders.remove(&i.app.key);
             }
             host.refs = refs;
             host.info = Some(i);
@@ -178,7 +181,7 @@ pub fn icon_hover(info: Option<IconInfo>, cx: &mut App) {
 
 /// DeleteTab can leave the window alive and visible while its card is open (#5642). Follow the same
 /// island's task list, keeping the surviving cards in place even when the foreground window changes.
-pub fn windows_changed(glass: &Rc<RefCell<IslandGlass>>, items: &[DockItem], cx: &mut App) {
+pub fn windows_changed(glass: &Rc<RefCell<IslandGlass>>, items: &[DockItem], each_window: bool, cx: &mut App) {
     if !cx.has_global::<PreviewHost>() {
         return;
     }
@@ -187,10 +190,7 @@ pub fn windows_changed(glass: &Rc<RefCell<IslandGlass>>, items: &[DockItem], cx:
     if h.machine.shown().is_none() && h.machine.deadline().is_none() {
         return;
     }
-    let Some(app) = items.iter().find_map(|item| match item {
-        DockItem::App(a) if a.key == info.app.key && a.running() => Some(a),
-        _ => None,
-    }) else {
+    let Some(app) = hovered_button(items, &info.app, each_window) else {
         dismiss(cx);
         return;
     };
@@ -204,10 +204,21 @@ pub fn windows_changed(glass: &Rc<RefCell<IslandGlass>>, items: &[DockItem], cx:
     before.clone_from(&app.windows);
     if refs != h.refs {
         h.refs = refs;
-        if h.machine.shown() == Some(key) {
-            act(Output::Swap(key.clone()), cx);
+        // (the preview is known by its button, which with a button for each window is not always the app's key)
+        if h.machine.shown() == Some(&info.id) {
+            act(Output::Swap(info.id.clone()), cx);
         }
     }
+}
+
+/// The item of `items` that is the button the preview of `hovered` belongs to: the running one with its app's key. With a button for
+/// `each_window` (issue 3428) an app has several: then the one with a window of `hovered`'s, and none when that window closed (the
+/// first of them would show another window's card under the pointer).
+fn hovered_button<'a>(items: &'a [DockItem], hovered: &DockApp, each_window: bool) -> Option<&'a DockApp> {
+    items.iter().find_map(|item| match item {
+        DockItem::App(a) if a.key == hovered.key && a.running() && (!each_window || a.windows.iter().any(|w| hovered.windows.contains(w))) => Some(a),
+        _ => None,
+    })
 }
 
 // Keep the original process check. Only a newly listed window gets a new reference: a card closed
@@ -386,7 +397,7 @@ fn show_now(key: String, started: Instant, cx: &mut App) {
         // closed or swapped meanwhile
         return;
     }
-    let Some(info) = h.info.clone().filter(|i| i.app.key == key) else { return };
+    let Some(info) = h.info.clone().filter(|i| i.id == key) else { return };
     if host::is_fullscreen(cx) {
         dismiss(cx);
         return;
@@ -1049,6 +1060,30 @@ mod tests {
         assert_eq!(hidden, [main]);
         let restored = updated_cards(&hidden, &[1, 3], &[1, 3, 2], |h| (h == 2).then_some(pet));
         assert_eq!(restored, [main, pet]);
+    }
+
+    /// Issue 3428: with a button for each window the open preview follows the button it was opened from, not the first of its app's.
+    #[test]
+    fn an_open_preview_follows_its_own_button_among_its_apps() {
+        use super::{DockApp, DockItem, hovered_button};
+        let button = |key: &str, windows: &[isize]| DockApp { key: key.into(), name: key.into(), pinned: false, launch: None, icon: rf_win::dock::IconSource::Window(0), windows: windows.to_vec(), active: false };
+        let row = |buttons: &[DockApp]| buttons.iter().cloned().map(DockItem::App).collect::<Vec<_>>();
+        let windows = |items: &[DockItem], hovered: &DockApp| hovered_button(items, hovered, true).map(|a| a.windows.clone());
+        // the second of three buttons is hovered: its own item, not the first with the app's key
+        let three = row(&[button("a", &[1]), button("a", &[2]), button("a", &[3]), button("b", &[9])]);
+        assert_eq!(windows(&three, &button("a", &[2])), Some(vec![2]));
+        // the first window closes and the hovered button is the app's first now: still its own
+        let two = row(&[button("a", &[2]), button("a", &[3]), button("b", &[9])]);
+        assert_eq!(windows(&two, &button("a", &[2])), Some(vec![2]));
+        // its own window closes: the preview goes, the others' cards do not take its place
+        assert_eq!(windows(&two, &button("a", &[1])), None);
+        assert_eq!(windows(&two[1..], &button("a", &[2])), None, "also when one other button is left");
+        // the app goes back to one button ("When the Dock is full"): that one, with all the windows
+        let whole = row(&[button("a", &[3, 2]), button("b", &[9])]);
+        assert_eq!(windows(&whole, &button("a", &[2])), Some(vec![3, 2]));
+        // an app an item ("Always"): its item whatever its windows are now, as before; none when it no longer runs
+        assert_eq!(hovered_button(&whole, &button("a", &[7]), false).map(|a| a.windows.clone()), Some(vec![3, 2]));
+        assert_eq!(windows(&row(&[button("a", &[]), button("b", &[9])]), &button("a", &[2])), None);
     }
 
     #[test]

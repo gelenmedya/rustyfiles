@@ -71,6 +71,8 @@ pub enum Spot {
     Downloads,
     /// Task Manager's icon on the middle island (PR #583's option).
     TaskManager,
+    /// The middle island's overflow button (issue 3428): the windows that have no button in the row, and nothing else.
+    Windows,
 }
 
 /// A page of Windows' Settings (or Windows Security) a row opens.
@@ -145,6 +147,22 @@ pub enum Row {
     ImeSwitch(u8),
     /// The foot of the input language's list, as Windows' own has it: the language and keyboard settings.
     MoreKeyboard,
+    /// One of the windows behind the middle island's overflow button (the index into the list [`open_windows`] was given): a click
+    /// brings it to the front.
+    Window(u16),
+}
+
+/// A window behind the overflow button, as its row shows it: its app's picture and its title.
+#[derive(Clone)]
+pub struct WindowRow {
+    pub window: rf_win::dock::winops::WinRef,
+    pub title: String,
+    pub icon: Option<std::sync::Arc<gpui::RenderImage>>,
+}
+
+/// Opens the list of the windows behind the middle island's overflow button, above the button (`anchor_x`: its centre, device px).
+pub fn open_windows(mon: MonId, anchor_x: f32, glass: Rc<RefCell<IslandGlass>>, windows: Vec<WindowRow>, cx: &mut App) {
+    open_with(MenuRequest { kind: host::Kind::Middle, spot: Spot::Windows, mon, offered: Vec::new(), tray: false, anchor_x, glass, ime: None }, windows, cx);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,6 +210,8 @@ pub fn offered(languages: bool, battery: bool) -> Vec<Status> {
 pub fn items(spot: Spot, right: bool, home: bool, offered: &[Status], tray: bool) -> Vec<Item> {
     let mut v = Vec::new();
     match spot {
+        // (its rows are the windows, put in when it opens: `open_now`)
+        Spot::Windows => return v,
         Spot::Status(s) => {
             if s == Status::Volume {
                 // (as Windows' own right click on its sound symbol, and as the network symbol's menu here: its settings
@@ -384,8 +404,9 @@ struct MenuHost {
     been_front: bool,
     mouse_was_down: bool,
     watcher: Option<Task<()>>,
-    /// The open menu is the list the language button opens, and when a click last put that list away.
-    language_list: bool,
+    /// The open menu is the list a left click on a button opens (the language button, the overflow button), and when a click last put
+    /// that list away.
+    button_list: bool,
     list_clicked_away: Option<Instant>,
 }
 
@@ -407,11 +428,11 @@ pub fn is_open_on(kind: host::Kind, cx: &App) -> bool {
     cx.try_global::<MenuHost>().is_some_and(|h| h.open && h.kind == Some(kind))
 }
 
-/// Whether the language button's list was open on `mon` when the button that is going down now went down. The press on the button is a
-/// click outside the list too, so the watch may have put it away a moment before the press gets here: that counts as open, or the
-/// release would open it again.
-pub fn language_list_pressed(mon: MonId, cx: &App) -> bool {
-    cx.try_global::<MenuHost>().is_some_and(|h| h.mon == Some(mon) && list_pressed(h.open && h.language_list, h.list_clicked_away.map(|t| t.elapsed())))
+/// Whether the list of the `kind` island's button (the right one's language button, the middle one's overflow button) was open on `mon`
+/// when the button that is going down now went down. The press on the button is a click outside the list too, so the watch may have put
+/// it away a moment before the press gets here: that counts as open, or the release would open it again.
+pub fn button_list_pressed(kind: host::Kind, mon: MonId, cx: &App) -> bool {
+    cx.try_global::<MenuHost>().is_some_and(|h| (h.kind, h.mon) == (Some(kind), Some(mon)) && list_pressed(h.open && h.button_list, h.list_clicked_away.map(|t| t.elapsed())))
 }
 
 fn list_pressed(open: bool, clicked_away: Option<Duration>) -> bool {
@@ -438,8 +459,13 @@ pub fn shutdown(cx: &mut App) {
 
 /// Opens the menu (or moves the open one). Safe from a click handler: the work is done from the message loop.
 pub fn open(req: MenuRequest, cx: &mut App) {
+    open_with(req, Vec::new(), cx);
+}
+
+/// [`open`], with the windows of the `Row::Window` rows (the middle island's overflow button).
+fn open_with(req: MenuRequest, windows: Vec<WindowRow>, cx: &mut App) {
     cx.spawn(async move |cx| {
-        cx.update(|cx| open_now(req, cx));
+        cx.update(|cx| open_now(req, windows, cx));
     })
     .detach();
 }
@@ -461,7 +487,7 @@ fn on_window_close(cx: &mut App) {
     close(CloseCause::WindowClose, cx);
 }
 
-fn open_now(req: MenuRequest, cx: &mut App) {
+fn open_now(req: MenuRequest, windows: Vec<WindowRow>, cx: &mut App) {
     if host::is_fullscreen(cx) {
         return;
     }
@@ -495,7 +521,7 @@ fn open_now(req: MenuRequest, cx: &mut App) {
         p.basis = Some((scale, work, glass_top));
         p.mon = Some(req.mon);
         p.kind = Some(req.kind);
-        p.language_list = req.spot == Spot::Status(Status::Language) && req.ime.is_some();
+        p.button_list = req.spot == Spot::Windows || req.spot == Spot::Status(Status::Language) && req.ime.is_some();
         p.list_clicked_away = None;
         p.serial
     };
@@ -523,9 +549,18 @@ fn open_now(req: MenuRequest, cx: &mut App) {
             items.splice(0..0, rows);
         }
     }
+    // the overflow button's windows: a row each (a list higher than the room above the Dock is shortened to it, and scrolls)
+    if req.spot == Spot::Windows {
+        items = (0..windows.len().min(usize::from(u16::MAX))).map(|i| Item::Row(Row::Window(i as u16))).collect();
+    }
     let (w, h) = (width(&items), height(&items));
     let ime = req.ime.clone();
-    let _ = handle.update(cx, |v, _, cx| v.on_open(items, ime, req.glass.clone(), cx));
+    let _ = handle.update(cx, |v, _, cx| {
+        v.windows = windows;
+        // (the view is kept, and with it where the last list was scrolled to)
+        v.scroll = ScrollHandle::new();
+        v.on_open(items, ime, req.glass.clone(), cx)
+    });
     let k = if req.kind == host::Kind::Middle { host::size_on(req.mon, cx) } else { host::side_size_on(req.mon, cx) };
     // (a right click on the empty glass of a bottom dock opens the menu at the pointer, as a context menu: placed above the glass as from
     // an icon, it stood the room an icon grows into and the pointer's height in the glass above the click, issue 2069)
@@ -619,7 +654,7 @@ pub fn close(cause: CloseCause, cx: &mut App) {
     {
         let h = cx.global_mut::<MenuHost>();
         h.open = false;
-        h.list_clicked_away = (h.language_list && cause == CloseCause::ClickOutside).then(Instant::now);
+        h.list_clicked_away = (h.button_list && cause == CloseCause::ClickOutside).then(Instant::now);
         h.serial += 1;
         h.watcher = None;
     }
@@ -655,6 +690,9 @@ pub struct MenuView {
     hot: Option<Row>,
     /// The IME's rows' window, mode and settings (`ImeMenu`), while the menu is the IME mode button's or the input language's list.
     ime: Option<ImeMenu>,
+    /// The windows of the `Row::Window` rows (the middle island's overflow button), and where their list is scrolled to.
+    windows: Vec<WindowRow>,
+    scroll: ScrollHandle,
 }
 
 impl MenuView {
@@ -671,6 +709,8 @@ impl MenuView {
             items: Vec::new(),
             hot: None,
             ime: None,
+            windows: Vec::new(),
+            scroll: ScrollHandle::new(),
         }
     }
 
@@ -847,6 +887,16 @@ impl MenuView {
                     super::actions::run_rustyfiles(rf_win::inputlang::settings_args(tool));
                 }
             }
+            Row::Window(i) => {
+                if let Some(hwnd) = self.windows.get(usize::from(i)).filter(|w| w.window.is_still()).map(|w| w.window.hwnd) {
+                    // (after the menu is away, as the input methods' rows: it is in front until then)
+                    cx.spawn(async move |_, cx| {
+                        cx.background_executor().timer(Duration::from_millis(u64::from(geo::ANIM_MS) + 60)).await;
+                        cx.background_executor().spawn(async move { rf_win::dock::launch::activate(hwnd) }).await;
+                    })
+                    .detach();
+                }
+            }
             Row::Quit => {
                 // the main app ends everything (`background::quit_all`); with no main app running the dock ends itself
                 std::thread::spawn(|| {
@@ -888,6 +938,10 @@ impl MenuView {
             "home" => self.hot = step(&self.items, None, 1),
             "end" => self.hot = step(&self.items, None, -1),
             _ => return,
+        }
+        // (the windows' list may be longer than its window: the row the keys are on is brought into view)
+        if let Some(Row::Window(i)) = self.hot {
+            self.scroll.scroll_to_item(usize::from(i));
         }
         cx.notify();
     }
@@ -969,6 +1023,8 @@ fn label(row: Row) -> (Option<L>, String, Option<&'static str>) {
         // (drawn as a row of Windows' own list, with the input method's names: `MenuView::render`)
         Row::ImeSwitch(_) => (None, String::new(), None),
         Row::MoreKeyboard => (None, t!("Diğer klavye ayarları").to_string(), None),
+        // (the window's own picture and title go in at drawing: `MenuView::windows`)
+        Row::Window(_) => (Some(L::AppWindow), String::new(), None),
     }
 }
 
@@ -1063,10 +1119,15 @@ impl Render for MenuView {
                         let name = self.ime.as_ref().and_then(|ime| ime.tools.get(usize::from(i))).map_or("IME", |t| t.name.as_str());
                         text_of = text_of.replace("{ime}", name);
                     }
-                    let lead: AnyElement = match (tick, glyph) {
-                        (Some(true), _) => Icon::new(L::Check).size(icon::MD).text_color(text).into_any_element(),
-                        (Some(false), _) | (None, None) => div().size(px(16.)).into_any_element(),
-                        (None, Some(g)) => Icon::new(g).size(icon::MD).text_color(text).into_any_element(),
+                    let own = if let Row::Window(i) = row { self.windows.get(usize::from(i)) } else { None };
+                    if let Some(w) = own {
+                        text_of = if w.title.trim().is_empty() { t!("(adsız)").to_string() } else { w.title.clone() };
+                    }
+                    let lead: AnyElement = match (own.and_then(|w| w.icon.clone()), tick, glyph) {
+                        (Some(picture), _, _) => gpui::img(picture).size(px(16.)).into_any_element(),
+                        (None, Some(true), _) => Icon::new(L::Check).size(icon::MD).text_color(text).into_any_element(),
+                        (None, Some(false), _) | (None, None, None) => div().size(px(16.)).into_any_element(),
+                        (None, None, Some(g)) => Icon::new(g).size(icon::MD).text_color(text).into_any_element(),
                     };
                     rf_ui::a11y::menu_item(h_flex().id(SharedString::from(format!("island-menu-{row:?}"))), text_of.clone(), true, tick, None, self.hot == Some(row))
                         .h(px(ROW_H))
@@ -1127,7 +1188,8 @@ impl Render for MenuView {
                     this.key(key, ev.keystroke.modifiers.shift, cx);
                 }
             }))
-            .child(column)
+            // (the windows' list scrolls when it is higher than the room it was given; the other menus are as high as their rows)
+            .child(if self.windows.is_empty() { column.into_any_element() } else { column.id("island-menu-windows").overflow_y_scroll().track_scroll(&self.scroll).into_any_element() })
             .into_any_element()
     }
 }

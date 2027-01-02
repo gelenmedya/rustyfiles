@@ -510,7 +510,7 @@ impl RightIsland {
             return;
         }
         let Some(at) = geo::cursor() else { return };
-        let list_open = which == Status::Language && super::island_menu::language_list_pressed(self.mon, cx);
+        let list_open = which == Status::Language && super::island_menu::button_list_pressed(Kind::Right, self.mon, cx);
         self.status_press = Some(StatusPress { which, press: Press { button: PointerButton::Left, count, at, dragging: false }, target: None, list_open });
         cx.spawn(async move |this, cx| {
             loop {

@@ -331,6 +331,8 @@ pub struct Keys {
     pub middle_shape: (bool, bool, bool, String, bool, bool, bool),
     /// What the Task Manager place starts, and so its icon (issue 6649).
     pub task_manager: (bool, String),
+    /// One button for an app or one for each window: the island is built again too.
+    pub combine: crate::settings::DockCombine,
     /// Which of the dock's six parts run (`parts::run_flags`), in this order: desktop cover, hiding Windows' taskbar, the Windows key,
     /// Alt+Tab, the tray host, the volume keys. The dock starts or stops each of them when it reads the file, so the reload must not wait for its 5 s
     /// look at the file's date. These are the RESULT of the one switch and each part's own value, so the one switch moves all five.
@@ -513,6 +515,7 @@ impl Keys {
             apps_where: s.dock_apps_where,
             middle_shape: (s.dock_hide_recycle_bin, s.dock_hide_downloads, s.dock_running_divider, s.dock_ignored_apps.clone(), s.dock_show_task_manager, s.dock_recent_apps, s.dock_places_main_only),
             task_manager: (s.dock_hypertask, s.dock_task_manager_program.clone()),
+            combine: s.dock_combine,
             pins_main_only: s.dock_pins_main_only,
             all_desktops: s.dock_all_desktops,
             shell: super::parts::run_flags(s),
@@ -1006,6 +1009,7 @@ mod tests {
             |s| s.dock_apps_where = crate::settings::DockAppsWhere::Window,
             |s| s.dock_pins_main_only = true,
             |s| s.dock_all_desktops = true,
+            |s| s.dock_combine = crate::settings::DockCombine::Never,
             // the right island's own buttons (their order, a hidden one) and the side islands' height
             |s| s.dock_status_order = vec!["volume".into(), "network".into()],
             |s| s.dock_status_hidden = vec!["security".into()],

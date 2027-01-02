@@ -271,6 +271,18 @@ impl Feedback {
         }
     }
 
+    /// The windows that ask for attention under the first identity of each of `moved` did so under its others until now: the bounce
+    /// goes on there (the latest of theirs), and one that was another window's does not (issue 3428).
+    pub fn attention_moved(&mut self, moved: &[(String, Vec<String>)]) {
+        let attention = |m: &(Motion, u64)| matches!(m, (Motion::Attention, _));
+        let latest: Vec<_> = moved.iter().map(|(_, from)| from.iter().filter_map(|key| self.entries.get(key)?.motion.filter(attention)).max_by_key(|m| m.1)).collect();
+        for ((to, _), motion) in moved.iter().zip(latest) {
+            if motion.is_some() || self.entries.get(to).is_some_and(|e| e.motion.as_ref().is_some_and(attention)) {
+                self.entries.entry(to.clone()).or_insert(Entry { motion: None, starting: None, failed: None }).motion = motion;
+            }
+        }
+    }
+
     /// A start of this app is under way (and has not timed out).
     pub fn start_pending(&self, key: &str, now: u64) -> bool {
         self.entries.get(key).and_then(|e| e.starting).is_some_and(|since| start_state(since, now, false, false) == StartEnd::Pending)

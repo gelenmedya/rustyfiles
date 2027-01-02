@@ -17,7 +17,7 @@ use rf_ui::{FluentBuilder as _, h_flex, v_flex};
 
 use crate::dock::{parts, parts_status};
 use crate::dock::size_pref::DockSizePref;
-use crate::settings::{self, DockAppsWhere, DockMagnify, DockMaximizedBackdrop, Settings};
+use crate::settings::{self, DockAppsWhere, DockCombine, DockMagnify, DockMaximizedBackdrop, Settings};
 use crate::settings_spec::{Changes, Needs, RowMenu, RowState, card_for, dimmed, inert_switch, inert_value, note_line, reason_line};
 use crate::settings_view::{SliderDefault, SliderSpec, button, card_body, dropdown, dropdown_with_disabled, hg_focus, section, shell, slider_dragged, slider_with_default, sw};
 use crate::t;
@@ -1130,6 +1130,17 @@ fn apps_rows() -> Vec<Entry> {
             t!("Sabitlenenlerle çalışanlar arasında ayırıcı"),
             Some(t!("Sabitlenmiş uygulamalarla sabitlenmemiş çalışan uygulamalar arasına bir çizgi konur.")),
             Control::Switch(|s| s.dock_running_divider, |s, v| s.dock_running_divider = v),
+        ),
+        // (issue 3428)
+        e(
+            "dock-combine",
+            "dock_combine",
+            Apps,
+            dock,
+            L::Layers,
+            t!("Aynı uygulamanın pencerelerini birleştir"),
+            Some(t!("Her zaman: bir uygulamanın, kaç penceresi olursa olsun, tek düğmesi olur. Dock doluyken: sığdıkları sürece her pencerenin kendi düğmesi olur; sığmazlarsa önce en çok penceresi olan uygulama tek düğmeye döner, sonra sıradaki. Hiçbir zaman: pencereler hiç birleştirilmez. Yine de yer bulamayan pencereler sıranın sonundaki bir düğmenin arkasında listelenir.")),
+            Control::Pick(combine_of, set_combine, combine_choices),
         ),
         e(
             "dock-all-desktops",
@@ -2354,6 +2365,28 @@ fn card_preview(e: &Entry) -> Option<fn(&Palette, crate::settings_cards::View, u
     }
 }
 
+/// `Settings::dock_combine` as a number for the dropdown, in the order Windows' own setting lists them: 0 always, 1 when the Dock
+/// is full, 2 never.
+fn combine_of(s: &Settings) -> u8 {
+    match s.dock_combine {
+        DockCombine::Always => 0,
+        DockCombine::Full => 1,
+        DockCombine::Never => 2,
+    }
+}
+
+fn set_combine(s: &mut Settings, v: u8) {
+    s.dock_combine = match v {
+        1 => DockCombine::Full,
+        2 => DockCombine::Never,
+        _ => DockCombine::Always,
+    };
+}
+
+fn combine_choices() -> Vec<(u8, String)> {
+    vec![(0, t!("Her zaman").into()), (1, t!("Dock doluyken").into()), (2, t!("Hiçbir zaman").into())]
+}
+
 /// The wait before an auto-hidden dock comes up, in tens of milliseconds (`Settings::dock_reveal_delay`).
 fn reveal_delay_choices() -> Vec<(u8, String)> {
     vec![(0, t!("Hemen").into()), (15, "150 ms".into()), (30, "300 ms".into()), (50, "500 ms".into())]
@@ -2940,7 +2973,7 @@ mod tests {
         assert_eq!(ids(Section::Look), ["dock_backdrop_always", "dock_maximized_backdrop", "dock_bar_app_theme", "dock_window_titles", "dock_window_title_size", "dock_backdrop_hide_maximized", "dock_corner_radius", "dock_panel_radius", "dock_search_radius", "dock_icon_gap", "dock_labels", "dock_text_color", "dock_windows_font", "dock_active_accent", "dock_magnify", "dock_lively", "dock_animation_speed", "dock_start_grow", "dock_lock_icons", "dock_thin_when_maximized", "dock_keep_thin_on_hover", "dock_thin_when_idle", "dock_compact_when_thin", "dock_middle_low"]);
         assert_eq!(ids(Section::Glass), ["dock_opaque", "dock_opacity", "dock_adaptive_tone", "dock_icon_shadow", "dock_performance"]);
         assert_eq!(ids(Section::Start), ["dock_apps_left", "dock_left_centre_space", "dock_left_width", "dock_own_start", "dock_start_icon", "dock_start_logo_round", "dock_start_app_overview", "dock_start_recommended", "dock_start_size", "dock_power_skip_confirmation", "shell_win_key", "dock_win_search", "dock_leave_digits", "dock_search", "dock_search_hypersearch", "dock_search_history", "dock_search_home", "dock_weather_city", "dock_weather_colors"]);
-        assert_eq!(ids(Section::Apps), ["dock_hyperisland", "dock_hyperisland_lock_keys", "dock_hyperisland_hide_music_fullscreen", "dock_hover_previews", "dock_preview_size", "dock_preview_open_ms", "dock_preview_switch_ms", "dock_preview_close_ms", "dock_preview_near", "dock_preview_controls", "dock_preview_middle_close", "dock_middle_click_end_task", "dock_app_menu", "dock_middle_click_close", "dock_click_next_window", "dock_attention_bounce", "dock_ignore_attention", "dock_app_badges", "dock_pins_left", "dock_running_divider", "dock_all_desktops", "dock_recent_apps", "dock_hide_recycle_bin", "dock_hide_downloads", "dock_show_task_manager", "dock_task_manager_program", "dock_ignored_apps", "dock_scroll_volume", "dock_scroll_volume_step"]);
+        assert_eq!(ids(Section::Apps), ["dock_hyperisland", "dock_hyperisland_lock_keys", "dock_hyperisland_hide_music_fullscreen", "dock_hover_previews", "dock_preview_size", "dock_preview_open_ms", "dock_preview_switch_ms", "dock_preview_close_ms", "dock_preview_near", "dock_preview_controls", "dock_preview_middle_close", "dock_middle_click_end_task", "dock_app_menu", "dock_middle_click_close", "dock_click_next_window", "dock_attention_bounce", "dock_ignore_attention", "dock_app_badges", "dock_pins_left", "dock_running_divider", "dock_combine", "dock_all_desktops", "dock_recent_apps", "dock_hide_recycle_bin", "dock_hide_downloads", "dock_show_task_manager", "dock_task_manager_program", "dock_ignored_apps", "dock_scroll_volume", "dock_scroll_volume_step"]);
         assert_eq!(ids(Section::AltTab), ["shell_own_switcher", "dock_switcher_hover_selects", "dock_switcher_glass", "dock_switcher_leave_grave"]);
         assert_eq!(ids(Section::Keys), ["dock_leave_win_shift_s", "dock_leave_win_v"]);
         assert_eq!(ids(Section::HyperTask), ["dock_hypertask"]);
@@ -2969,6 +3002,22 @@ mod tests {
         for sec in [Section::Look, Section::Apps, Section::Tray] {
             let rows = &grouped(&all).into_iter().find(|(s, _)| *s == sec).unwrap().1;
             assert!(group_heading(rows[0].field).is_some(), "{sec:?} starts with rows that belong to no group");
+        }
+    }
+
+    /// Issue 3428: a settings file from before the choice, or with a value this version does not know, means "Always".
+    #[test]
+    fn a_file_without_the_combine_choice_or_with_an_unknown_one_means_always() {
+        use crate::settings::DockCombine;
+        let read = |text: &str| Settings::parse_lenient_pub(text).unwrap().dock_combine;
+        assert_eq!(Settings::default().dock_combine, DockCombine::Always);
+        assert_eq!(read("theme = \"dark\"\n"), DockCombine::Always, "a file from before it");
+        assert_eq!(read("dock_combine = \"sometimes\"\n"), DockCombine::Always, "an unknown value");
+        // (the dropdown's three numbers, in Windows' order, each back to its own value, also through the file)
+        for (n, value) in [(0, DockCombine::Always), (1, DockCombine::Full), (2, DockCombine::Never)] {
+            let mut s = Settings::default();
+            super::set_combine(&mut s, n);
+            assert_eq!((s.dock_combine, super::combine_of(&s), read(&toml::to_string_pretty(&s).unwrap())), (value, n, value));
         }
     }
 
