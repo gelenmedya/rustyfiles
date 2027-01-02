@@ -32,6 +32,9 @@ pub const EXTENSIONS: &[&str] = &[
 /// Tam görüntünün en uzun kenarı (GPU doku sınırının altında).
 pub(super) const MAX_SIDE: u32 = 8192;
 const RAW_PREVIEW_SIDE: u32 = 2560;
+/// How long a picture may take before the window says that it is loading. Most are there sooner, and the words only flashed
+/// while stepping from one to the next (#9359).
+const LOADING_WORDS_AFTER: Duration = Duration::from_millis(250);
 /// How often a playing film asks whether its window can be seen, and so how soon it goes on once it can.
 const LOOK_EVERY: Duration = Duration::from_millis(250);
 
@@ -84,6 +87,7 @@ impl Viewer for ImageViewer {
         self.view = Some(cx.new(|cx| ImageView::new(path, dims, raw, active, cx)));
         let (w, h) = dims.map_or((800.0, 600.0), |(w, h)| (w as f32, h as f32));
         let title = match dims {
+            _ if rf_win::design::only_small_picture(&f.head) => format!("{name} ({})", t!("yalnızca dosyadaki küçük resim")),
             // (a design file's picture is its preview, not the design's size)
             _ if rf_win::design::is_design_ext(&f.ext) => name,
             Some((w, h)) => format!("{w}×{h}: {name}"),
@@ -225,6 +229,8 @@ pub struct ImageView {
     has_alpha: bool,
     exif: Vec<(String, String)>,
     state: State,
+    /// The picture has taken `LOADING_WORDS_AFTER` and is still not here: the window says so.
+    loading_words: bool,
     /// None = sığdır.
     zoom: Option<f32>,
     offset: (f32, f32),
@@ -404,6 +410,24 @@ fn checker(dark: bool) -> Arc<RenderImage> {
     })
 }
 
+/// From this many pixels on, pictures are decoded one at a time (about 160 MB once decoded).
+const HEAVY_PIXELS: u64 = 40_000_000;
+
+fn is_heavy((w, h): (u32, u32)) -> bool {
+    u64::from(w) * u64::from(h) >= HEAVY_PIXELS
+}
+
+/// The right to decode a very large picture, held until it is decoded; nothing for any other picture.
+///
+/// WHY. A decoder cannot be stopped half way. Stepping through 15000 x 15000 pictures left one running for every picture passed, each
+/// with hundreds of MB, until the memory was gone (issue 8952). A picture that is passed while it waits here is never decoded: its
+/// view drops the task.
+async fn turn_to_decode(path: &Path, dims: Option<(f32, f32)>) -> Option<futures::lock::MutexGuard<'static, ()>> {
+    static TURN: futures::lock::Mutex<()> = futures::lock::Mutex::new(());
+    let dims = dims.map(|(w, h)| (w as u32, h as u32)).or_else(|| rf_win::look::decode::dimensions(path))?;
+    if is_heavy(dims) { Some(TURN.lock().await) } else { None }
+}
+
 impl ImageView {
     fn new(path: PathBuf, dims: Option<(u32, u32)>, raw: bool, active: Rc<Cell<bool>>, cx: &mut Context<Self>) -> Self {
         let mut v = Self {
@@ -419,6 +443,7 @@ impl ImageView {
             has_alpha: false,
             exif: Vec::new(),
             state: State::Loading,
+            loading_words: false,
             zoom: None,
             offset: (0.0, 0.0),
             drag: None,
@@ -443,6 +468,15 @@ impl ImageView {
             }
         })
         .detach();
+        v._tasks.push(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LOADING_WORDS_AFTER).await;
+            let _ = this.update(cx, |v, cx| {
+                if matches!(v.state, State::Loading) {
+                    v.loading_words = true;
+                    cx.notify();
+                }
+            });
+        }));
         if raw {
             let load = cx.background_spawn(async move {
                 let stamp = FileStamp::read(&path);
@@ -498,7 +532,9 @@ impl ImageView {
         }));
         let path = self.path.clone();
         let decode = if raw { decode_picture } else { decode_full };
+        let dims = self.dims;
         let full = cx.background_spawn(async move {
+            let _turn = turn_to_decode(&path, dims).await;
             match ready_to_play(&path) {
                 Some(film) => Ok(film),
                 None => decode(&path, MAX_SIDE).map(ready),
@@ -974,7 +1010,7 @@ impl Render for ImageView {
                     .children(self.exif.iter().map(|(k, v)| h_flex().gap_2().child(div().opacity(0.7).child(k.clone())).child(v.clone()))),
             );
         }
-        root.when(matches!(self.state, State::Loading) && self.thumb.is_none(), |d| {
+        root.when(self.loading_words && matches!(self.state, State::Loading) && self.thumb.is_none(), |d| {
             d.child(div().absolute().inset_0().flex().items_center().justify_center().text_color(fg).opacity(0.6).child(t!("Yükleniyor…")))
         })
     }
@@ -991,6 +1027,22 @@ mod tests {
 
     fn probe(path: std::path::PathBuf) -> Probe {
         Probe { ext: Probe::ext_of(&path), path, head: Vec::new(), is_dir: false, exists: true, saved_picture: false }
+    }
+
+    /// Issue 8952: of two very large pictures the second waits, one that is passed meanwhile gives its place up, and a picture of an
+    /// ordinary size never waits.
+    #[test]
+    fn very_large_pictures_are_decoded_one_at_a_time() {
+        use futures::FutureExt;
+        let path = std::path::Path::new("no such picture.png");
+        let first = super::turn_to_decode(path, Some((15000., 15000.))).now_or_never().flatten();
+        assert!(first.is_some());
+        let mut passed = Box::pin(super::turn_to_decode(path, Some((15000., 15000.))));
+        assert!(passed.as_mut().now_or_never().is_none());
+        assert!(super::turn_to_decode(path, Some((6000., 4000.))).now_or_never().is_some_and(|turn| turn.is_none()));
+        drop(passed);
+        drop(first);
+        assert!(super::turn_to_decode(path, Some((15000., 15000.))).now_or_never().flatten().is_some());
     }
 
     /// The 3×2 picture `1 2 3 / 4 5 6` turned, as its width, its height and the first byte of each pixel.

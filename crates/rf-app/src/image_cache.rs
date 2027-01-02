@@ -163,9 +163,11 @@ pub(crate) fn picture_generation(dir: &Path, name: &str) -> u32 {
 /// "pending" and the pane would wait behind the list again (no size is shared today; this keeps it so).
 /// Includes both `file_size` and the folder's F5 refresh generation alongside modification and creation times so external tools that
 /// rewrite images while preserving `Date Modified` (issue #4192) get fresh thumbnails and previews.
-fn file_picture_key(pane: bool, dir: &Path, name: &str, timestamps: &impl Hash, file_size: u64, size: impl Hash) -> u64 {
-    // (a program's or a shortcut's picture is asked for again after F5, as its row icon is)
-    let generation = if rf_win::thumbs::has_own_picture(name) { FOLDER_ICON_GEN.load(std::sync::atomic::Ordering::Relaxed) } else { 0 };
+fn file_picture_key(pane: bool, dir: &Path, name: &str, ext: &str, timestamps: &impl Hash, file_size: u64, size: impl Hash) -> u64 {
+    // (a program's or a shortcut's picture is asked for again after F5, as its row icon is; `ext` is the entry's
+    // lower-case extension, so the name is not parsed again for every tile, and on Linux no file has such a picture)
+    let own_picture = cfg!(windows) && matches!(ext, "exe" | "ico" | "lnk" | "url" | "msi");
+    let generation = if own_picture { FOLDER_ICON_GEN.load(std::sync::atomic::Ordering::Relaxed) } else { 0 };
     let dir_gen = picture_generation(dir, name);
     key_of(&[&(if pane { "pane" } else { "thumb" }), &dir, &name, timestamps, &file_size, &size, &generation, &dir_gen])
 }
@@ -173,7 +175,7 @@ fn file_picture_key(pane: bool, dir: &Path, name: &str, timestamps: &impl Hash, 
 #[cfg(windows)]
 fn cached_thumbnail_key(pane: bool, dir: &Path, e: &Entry, size: (u32, Option<u32>, bool)) -> u64 {
     // Refresh Windows' cached picture on F5 too (#4192), separately from the cloud fallback.
-    file_picture_key(pane, dir, &e.name, &(e.modified_ms, e.created_ms, "cached-thumb"), e.size, size)
+    file_picture_key(pane, dir, &e.name, &e.ext, &(e.modified_ms, e.created_ms, "cached-thumb"), e.size, size)
 }
 
 fn shell_state_key(parsing: &str, px: u32, state: u8, fit: Option<u32>) -> u64 {
@@ -380,6 +382,18 @@ pub fn refresh_folder_icons() {
 
 /// Folders given an icon in our Properties since the start.
 static ICON_GIVEN: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+/// How many such folders are remembered before the set starts over: it grew for the whole
+/// session, one path per folder whose icon was changed. Forgetting the oldest only means the
+/// tree draws the plain folder until that branch is read again, as it did before issue 349.
+const ICON_GIVEN_LIMIT: usize = 4096;
+
+fn remember_icon_given(set: &Mutex<HashSet<PathBuf>>, folder: &Path) {
+    let mut set = set.lock().unwrap();
+    if set.len() >= ICON_GIVEN_LIMIT && !set.contains(folder) {
+        set.clear();
+    }
+    set.insert(folder.to_path_buf());
+}
 
 /// A folder's icon was set (or taken away) in our Properties: its picture is asked for again everywhere.
 ///
@@ -388,7 +402,7 @@ static ICON_GIVEN: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
 /// listing until the branch is read again. A folder that gets its FIRST icon was listed without the mark, so the tree went on
 /// drawing the plain folder; one that already had an icon changed at once. [`folder_icon_given`] is what the tree asks as well.
 pub fn folder_icon_changed(folder: &Path) {
-    ICON_GIVEN.get_or_init(|| Mutex::new(HashSet::new())).lock().unwrap().insert(folder.to_path_buf());
+    remember_icon_given(ICON_GIVEN.get_or_init(|| Mutex::new(HashSet::new())), folder);
     refresh_folder_icons();
 }
 
@@ -795,9 +809,10 @@ impl ImageCache {
         // extensionless file's icon, and theirs its (issue 1884). It gets a picture of its own.
         let printer = !e.is_dir() && rf_win::network::server_root(dir).is_some();
         let unique = (shell_own_picture(e) || printer) && !remote;
-        let path = picture_path(dir, e, remote, unique);
         if !unique && !e.is_dir() {
-            let r = self.type_icon("ext", ext, size, |key| Request::new(key, path, size, Kind::Icon));
+            // (the path is made inside the closure, which `type_icon` only calls on a miss: a tile whose icon is
+            // already here, or shared with its type, joins no path on this frame)
+            let r = self.type_icon("ext", ext, size, |key| Request::new(key, picture_path(dir, e, remote, unique), size, Kind::Icon));
             self.release_evicted(cx);
             return r;
         }
@@ -814,7 +829,7 @@ impl ImageCache {
             key_of(&[&"path", &dir, &&*e.name, &e.modified_ms, &size, &generation])
         };
         // Per-file icons (exe/lnk/…) are unbounded in number: keep them in the LRU too.
-        let r = self.lookup(key, || Request::new(key, path, size, Kind::Icon), unique);
+        let r = self.lookup(key, || Request::new(key, picture_path(dir, e, remote, unique), size, Kind::Icon), unique);
         self.evict_over_budget();
         self.release_evicted(cx);
         r
@@ -1022,24 +1037,29 @@ impl ImageCache {
 
     /// Pack artwork for an entry, or `Native` when the shell owns it. Nothing reads a pack file or `desktop.ini` here.
     fn themed_picture_async(&mut self, dir: &Path, e: &Entry, skip_thumbnail_kinds: bool, px: u32, cx: &mut Context<Self>) -> PackPicture {
+        // (the theme is one atomic read; the pack's name is a locked string clone, so it is only taken when a
+        // pack can own this tile at all, not for every tile in the ordinary shell-icon mode)
+        if !matches!(crate::settings::icon_theme(), crate::settings::IconThemePref::Freedesktop) {
+            return PackPicture::Native;
+        }
         let pack = crate::settings::icon_theme_pack();
-        if !matches!(crate::settings::icon_theme(), crate::settings::IconThemePref::Freedesktop) || pack.is_empty() {
+        if pack.is_empty() {
             return PackPicture::Native;
         }
         if skip_thumbnail_kinds && (crate::icons::has_sure_thumbnail(e) || crate::icons::has_cloud_thumbnail(e)) {
             return PackPicture::Native;
         }
-        let path = e.path_in(dir);
-        let keeps_shell = if e.is_dir() {
-            self.folder_check_async(path.clone(), e.modified_ms, e.attrs, cx)
-        } else {
-            has_unique_icon(&e.ext)
+        // (only a folder's path is asked about below; a file joins none here)
+        let path = e.is_dir().then(|| e.path_in(dir));
+        let keeps_shell = match &path {
+            Some(path) => self.folder_check_async(path.clone(), e.modified_ms, e.attrs, cx),
+            None => has_unique_icon(&e.ext),
         };
         if keeps_shell {
             return PackPicture::Native;
         }
-        let names: Vec<&'static str> = if e.is_dir() {
-            let mut names = crate::icon_theme::special_folder_names(&path).to_vec();
+        let names: Vec<&'static str> = if let Some(path) = &path {
+            let mut names = crate::icon_theme::special_folder_names(path).to_vec();
             names.extend_from_slice(crate::icon_theme::FOLDER_NAMES);
             names
         } else {
@@ -1061,17 +1081,19 @@ impl ImageCache {
         lucide_fallback: bool,
         cx: &mut Context<Self>,
     ) -> PackPicture {
-        let pack = crate::settings::icon_theme_pack();
         let freedesktop = matches!(crate::settings::icon_theme(), crate::settings::IconThemePref::Freedesktop);
         if lucide_fallback && !freedesktop {
             return PackPicture::Native;
         }
-        if names.is_empty() || !freedesktop || pack.is_empty() {
+        if names.is_empty() || !freedesktop {
             return self.native_icon(dir, e, px, cx).map_or(PackPicture::Native, PackPicture::Ready);
         }
-        let path = e.path_in(dir);
+        let pack = crate::settings::icon_theme_pack();
+        if pack.is_empty() {
+            return self.native_icon(dir, e, px, cx).map_or(PackPicture::Native, PackPicture::Ready);
+        }
         let keeps_shell = if e.is_dir() {
-            self.folder_check_async(path, e.modified_ms, e.attrs, cx)
+            self.folder_check_async(e.path_in(dir), e.modified_ms, e.attrs, cx)
         } else {
             has_unique_icon(&e.ext)
         };
@@ -1347,7 +1369,7 @@ impl ImageCache {
     /// A local photo already in memory should appear even during key repeat.
     #[cfg(windows)]
     pub fn pane_photo_cached(&self, dir: &Path, e: &Entry, size: u32) -> bool {
-        let key = file_picture_key(true, dir, &e.name, &(e.modified_ms, e.created_ms, false), e.size, (size, None::<u32>, false));
+        let key = file_picture_key(true, dir, &e.name, &e.ext, &(e.modified_ms, e.created_ms, false), e.size, (size, None::<u32>, false));
         matches!(self.map.get(&key), Some(Slot::Ready(..))) || shared_thumb(key).is_some()
     }
 
@@ -1366,10 +1388,9 @@ impl ImageCache {
         // the ordinary thumbnail path can download the whole original, and a missing cache entry must fall back to the icon.
         #[cfg(windows)]
         if crate::icons::has_cached_thumbnail(e) && !rf_win::ftp::is_remote(dir) {
-            let path = e.path_in(dir);
             let key = cached_thumbnail_key(urgent, dir, e, key_size);
             let found = self.lookup(key, || {
-                let mut req = Request::new(key, path, size, Kind::CachedThumbnail);
+                let mut req = Request::new(key, e.path_in(dir), size, Kind::CachedThumbnail);
                 req.fit = fit;
                 req.urgent = urgent;
                 req
@@ -1386,12 +1407,11 @@ impl ImageCache {
         // for any other file (the theme's, the pack's or the type's icon, below); the pane, which asks urgently, shows its own.
         // (not on an FTP server: every file would be downloaded to look for a picture in it)
         if crate::icons::may_have_thumbnail(e) && !rf_win::ftp::is_remote(dir) {
-            let key = file_picture_key(urgent, dir, &e.name, &(e.modified_ms, e.created_ms), e.size, key_size);
-            let path = e.path_in(dir);
+            let key = file_picture_key(urgent, dir, &e.name, &e.ext, &(e.modified_ms, e.created_ms), e.size, key_size);
             let own = self.lookup(
                 key,
                 || {
-                    let mut req = Request::new(key, path, size, Kind::ThumbnailOnly);
+                    let mut req = Request::new(key, e.path_in(dir), size, Kind::ThumbnailOnly);
                     req.urgent = urgent;
                     req.fit = fit;
                     req
@@ -1437,10 +1457,9 @@ impl ImageCache {
             && !crate::nav_touch::may_hold_archive(dir);
         let wants_thumb = (sure_thumb && !sftp) || folder_preview;
         let per_file = wants_thumb || own;
-        let path = picture_path(dir, e, sftp, per_file);
         if !per_file && !e.is_dir() {
             let r = self.type_icon("extL", ext, key_size, |key| {
-                let mut req = Request::new(key, path, size, Kind::Icon);
+                let mut req = Request::new(key, picture_path(dir, e, sftp, per_file), size, Kind::Icon);
                 req.fit = fit;
                 req
             });
@@ -1453,7 +1472,7 @@ impl ImageCache {
         } else if per_file {
             // (whether the file is online-only too: once it is downloaded, its size and time are the same, and the type's icon a
             // placeholder fell back to was kept in its place, issue 1745)
-            let key = file_picture_key(urgent && wants_thumb, dir, &e.name, &(e.modified_ms, e.created_ms, cloud), e.size, key_size);
+            let key = file_picture_key(urgent && wants_thumb, dir, &e.name, &e.ext, &(e.modified_ms, e.created_ms, cloud), e.size, key_size);
             bounds.map_or(key, |box_px| key_of(&[&key, &box_px]))
         } else {
             key_of(&[&"dirL", &key_size])
@@ -1474,7 +1493,7 @@ impl ImageCache {
                 {
                     b.insert(key, box_px);
                 }
-                let mut req = Request::new(key, path, size, kind);
+                let mut req = Request::new(key, picture_path(dir, e, sftp, per_file), size, kind);
                 req.urgent = urgent && wants_thumb;
                 #[cfg(windows)]
                 { req.pane_bounds = bounds; }
@@ -1497,6 +1516,19 @@ impl ImageCache {
         self.map.get(&key)?.source_for(image.as_ref()?)
     }
 
+    /// Ask for a file type's pack icon only after the content request has started. The icon stays out of the
+    /// thumbnail slot, so cover art can replace it and a failed preview can still be retried.
+    pub fn file_placeholder(&mut self, dir: &Path, e: &Entry, size: u32, windows: bool, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
+        if !e.is_dir() && !crate::icons::has_own_icon(e) {
+            match self.themed_picture_async(dir, e, false, size.min(256), cx) {
+                PackPicture::Ready(icon) => return Some(icon),
+                PackPicture::Pending => return None,
+                PackPicture::Native => {}
+            }
+        }
+        if windows { self.windows_icon(dir, e, size, cx) } else { None }
+    }
+
     /// Settings › "Windows' icons while pictures load". Windows' own icon for what `e` is, at `size`: a plain folder's, or a file
     /// type's, is one picture for all of them (made once, then at hand); a program's, a shortcut's or a customised folder's is its own.
     /// What a tile shows until its own picture comes, and the preview pane for what has none.
@@ -1505,9 +1537,8 @@ impl ImageCache {
         // (an SFTP item: its type's, from a local stand-in, as in `native_icon`)
         let sftp = rf_win::sftp::is_sftp(dir);
         let own = shell_own_picture(e) && !sftp;
-        let path = picture_path(dir, e, sftp, own);
         if !own && !e.is_dir() {
-            let r = self.type_icon("winIconExt", crate::icons::icon_ext(e), key_size, |key| Request::new(key, path, size, Kind::Icon));
+            let r = self.type_icon("winIconExt", crate::icons::icon_ext(e), key_size, |key| Request::new(key, picture_path(dir, e, sftp, own), size, Kind::Icon));
             self.release_evicted(cx);
             return r;
         }
@@ -1516,7 +1547,7 @@ impl ImageCache {
         } else {
             key_of(&[&"winIconDir", &key_size])
         };
-        let r = self.lookup(key, || Request::new(key, path, size, Kind::Icon), own);
+        let r = self.lookup(key, || Request::new(key, picture_path(dir, e, sftp, own), size, Kind::Icon), own);
         if own {
             self.evict_over_budget();
             self.release_evicted(cx);
@@ -1786,7 +1817,7 @@ mod tests {
     fn a_changed_default_app_asks_only_the_type_icons_again() {
         use super::{TYPE_ICON_GEN, type_icon_key};
         use std::sync::atomic::Ordering;
-        let thumb = || file_picture_key(false, Path::new(r"C:\a"), "a.pdf", &1i64, 10, 96u32);
+        let thumb = || file_picture_key(false, Path::new(r"C:\a"), "a.pdf", "pdf", &1i64, 10, 96u32);
         let (before, picture) = (TYPE_ICON_GEN.load(Ordering::Relaxed), thumb());
         let icon = type_icon_key("ext", "pdf", 16u32, before);
         assert_eq!(type_icon_key("ext", "pdf", 16u32, before), icon, "kept while nothing changes");
@@ -1829,6 +1860,20 @@ mod tests {
     }
     use std::collections::HashMap;
     use std::path::Path;
+
+    #[test]
+    fn the_folders_given_an_icon_are_remembered_up_to_a_cap() {
+        use std::path::PathBuf;
+        let set = std::sync::Mutex::new(std::collections::HashSet::new());
+        for i in 0..super::ICON_GIVEN_LIMIT {
+            super::remember_icon_given(&set, &PathBuf::from(format!("C:\\folder{i}")));
+        }
+        assert_eq!(set.lock().unwrap().len(), super::ICON_GIVEN_LIMIT);
+        super::remember_icon_given(&set, &PathBuf::from(r"C:\one-more"));
+        let set = set.lock().unwrap();
+        assert_eq!(set.len(), 1);
+        assert!(set.contains(&PathBuf::from(r"C:\one-more")));
+    }
 
     #[test]
     fn a_fitted_system_icon_keeps_its_own_size_and_state() {
@@ -1907,7 +1952,7 @@ mod tests {
         let now = key(true, &photo);
         assert_ne!(after, now);
         assert_ne!(now, key(false, &photo));
-        assert_ne!(now, file_picture_key(true, dir, &photo.name, &(photo.modified_ms, photo.created_ms, true), photo.size, size));
+        assert_ne!(now, file_picture_key(true, dir, &photo.name, &photo.ext, &(photo.modified_ms, photo.created_ms, true), photo.size, size));
         assert_ne!(now, key(true, &Entry { size: 8192, ..photo.clone() }));
         assert_ne!(now, key(true, &Entry { created_ms: 1, ..photo.clone() }));
     }
@@ -1918,16 +1963,16 @@ mod tests {
     fn the_pane_has_keys_of_its_own() {
         let dir = Path::new(r"C:\pics");
         for pane in [false, true] {
-            let replaced = |created: i64| file_picture_key(pane, dir, "a.jpg", &(5i64, created), 1024, 384);
+            let replaced = |created: i64| file_picture_key(pane, dir, "a.jpg", "jpg", &(5i64, created), 1024, 384);
             assert_ne!(replaced(1), replaced(2));
         }
-        let list = file_picture_key(false, dir, "a.jpg", &5u64, 1024, 384);
-        let pane = file_picture_key(true, dir, "a.jpg", &5u64, 1024, 384);
+        let list = file_picture_key(false, dir, "a.jpg", "jpg", &5u64, 1024, 384);
+        let pane = file_picture_key(true, dir, "a.jpg", "jpg", &5u64, 1024, 384);
         assert_ne!(list, pane);
-        assert_eq!(pane, file_picture_key(true, dir, "a.jpg", &5u64, 1024, 384));
-        assert_ne!(pane, file_picture_key(true, dir, "a.jpg", &6u64, 1024, 384), "a changed mtime is a new picture");
-        assert_ne!(pane, file_picture_key(true, dir, "a.jpg", &5u64, 2048, 384), "a changed file size is a new picture");
-        assert_ne!(pane, file_picture_key(true, dir, "a.jpg", &5u64, 1024, 1280), "another size is another picture");
+        assert_eq!(pane, file_picture_key(true, dir, "a.jpg", "jpg", &5u64, 1024, 384));
+        assert_ne!(pane, file_picture_key(true, dir, "a.jpg", "jpg", &6u64, 1024, 384), "a changed mtime is a new picture");
+        assert_ne!(pane, file_picture_key(true, dir, "a.jpg", "jpg", &5u64, 2048, 384), "a changed file size is a new picture");
+        assert_ne!(pane, file_picture_key(true, dir, "a.jpg", "jpg", &5u64, 1024, 1280), "another size is another picture");
     }
 
     /// Issue #4192: pressing F5 invalidates in-memory thumbnail and preview keys for that folder even when both mtime
@@ -1936,16 +1981,34 @@ mod tests {
     fn f5_refresh_invalidates_picture_keys_for_that_folder_only() {
         let dir = std::path::PathBuf::from(format!(r"C:\rf-key-f5-{}\output", std::process::id()));
         let other = std::path::PathBuf::from(format!(r"C:\rf-key-f5-{}\other", std::process::id()));
-        let list_before = file_picture_key(false, &dir, "photo.jpg", &100u64, 4096, (256u32, Some(256u32)));
-        let pane_before = file_picture_key(true, &dir, "photo.jpg", &100u64, 4096, (640u32, None::<u32>));
-        let other_before = file_picture_key(false, &other, "photo.jpg", &100u64, 4096, (256u32, Some(256u32)));
+        let list_before = file_picture_key(false, &dir, "photo.jpg", "jpg", &100u64, 4096, (256u32, Some(256u32)));
+        let pane_before = file_picture_key(true, &dir, "photo.jpg", "jpg", &100u64, 4096, (640u32, None::<u32>));
+        let other_before = file_picture_key(false, &other, "photo.jpg", "jpg", &100u64, 4096, (256u32, Some(256u32)));
 
         rf_win::thumbs::refresh_pictures_of(&dir);
 
-        assert_ne!(list_before, file_picture_key(false, &dir, "photo.jpg", &100u64, 4096, (256u32, Some(256u32))));
-        assert_ne!(pane_before, file_picture_key(true, &dir, "photo.jpg", &100u64, 4096, (640u32, None::<u32>)));
-        assert_eq!(other_before, file_picture_key(false, &other, "photo.jpg", &100u64, 4096, (256u32, Some(256u32))));
+        assert_ne!(list_before, file_picture_key(false, &dir, "photo.jpg", "jpg", &100u64, 4096, (256u32, Some(256u32))));
+        assert_ne!(pane_before, file_picture_key(true, &dir, "photo.jpg", "jpg", &100u64, 4096, (640u32, None::<u32>)));
+        assert_eq!(other_before, file_picture_key(false, &other, "photo.jpg", "jpg", &100u64, 4096, (256u32, Some(256u32))));
     }
+
+    /// A program's picture key follows F5 (its icon may have been given another), a document's does not; the
+    /// extension the entry already carries decides, so `A.EXE` counts and `a.exe.txt` does not.
+    #[test]
+    fn a_programs_picture_key_follows_f5_and_a_documents_does_not() {
+        let dir = std::path::PathBuf::from(format!(r"C:\rf-key-own-{}\output", std::process::id()));
+        let program = || file_picture_key(false, &dir, "A.EXE", "exe", &100u64, 4096, 256u32);
+        let document = || file_picture_key(false, &dir, "a.exe.txt", "txt", &100u64, 4096, 256u32);
+        let (program_before, document_before) = (program(), document());
+        refresh_folder_icons();
+        assert_eq!(document(), document_before, "a document is not asked for again");
+        if cfg!(windows) {
+            assert_ne!(program(), program_before, "a program is");
+        } else {
+            assert_eq!(program(), program_before, "on Linux no file has such a picture");
+        }
+    }
+
     /// A preview picture that failed once is asked for again after its rest (issue 2494). Before the rest ends it
     /// stays failed so a picture that cannot be made is not queued again on every draw.
     #[test]
