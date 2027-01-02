@@ -207,33 +207,43 @@ pub fn plan_with(items: &[Item], dest: &Path, taken: &dyn Fn(&Path) -> bool, cla
     let rels: Vec<Option<PathBuf>> = items.iter().map(|i| safe_rel(&i.name)).collect();
     let mut parents: HashSet<String> = HashSet::new();
     for rel in rels.iter().flatten() {
-        if clash == Clash::Replace {
-            reserved.insert(rel.to_string_lossy().to_lowercase());
-        }
         parents.extend(rel.ancestors().skip(1).map(|p| p.to_string_lossy().to_lowercase()));
     }
     for (index, item) in items.iter().enumerate() {
         let Some(rel) = &rels[index] else { continue };
-        let rel = rel.clone();
+        let mut rel = std::borrow::Cow::Borrowed(rel.as_path());
         let key = rel.to_string_lossy().to_lowercase();
         let is_dir = item.is_dir || parents.contains(&key);
-        let mut parts: Vec<String> = rel.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-        // Replace applies to the file on disk, never to another attachment of this paste (as in issue 2190).
-        // Number just the leaf, leaving the folder together and the source's own numbered names free for their files.
+        let nested = rel.iter().nth(1).is_some();
+        // Keep both and Skip choose a name for the top folder, but two files inside it can still have the same name.
+        // As with Replace (#6724), number just the file and leave the source's own numbered names free.
         let mut replace = clash == Clash::Replace;
-        if replace && !is_dir && !written.insert(key) {
-            let leaf = parts.last_mut().expect("safe_rel returned a name");
-            *leaf = free_name(leaf, false, |name| {
+        if !is_dir && (replace || nested) && !written.insert(key) {
+            // The first copy already decided whether to skip this whole folder.
+            if clash == Clash::Skip {
+                let top = rel.iter().next().expect("safe_rel returned a name");
+                if let Some(None) = folders.get(&top.to_string_lossy().to_lowercase()) {
+                    continue;
+                }
+            }
+            if reserved.is_empty() {
+                reserved.extend(rels.iter().flatten().map(|p| p.to_string_lossy().to_lowercase()));
+            }
+            let leaf = rel.file_name().expect("safe_rel returned a name").to_string_lossy();
+            let name = free_name(&leaf, false, |name| {
                 let candidate = rel.with_file_name(name);
                 let key = candidate.to_string_lossy().to_lowercase();
-                !reserved.contains(&key) && !parents.contains(&key) && !taken(&dest.join(candidate))
+                // Only Replace merges into the original folder. Its files do not take names in a new copy.
+                !reserved.contains(&key) && !parents.contains(&key) && (!replace || !taken(&dest.join(candidate)))
             });
-            reserved.insert(rel.with_file_name(&*leaf).to_string_lossy().to_lowercase());
+            rel.to_mut().set_file_name(name);
+            reserved.insert(rel.to_string_lossy().to_lowercase());
             replace = false;
         }
-        let first = parts[0].clone();
+        let mut parts = rel.iter();
+        let first = parts.next().expect("safe_rel returned a name").to_string_lossy().into_owned();
         let first_lower = first.to_lowercase();
-        let folder = is_dir || parts.len() > 1;
+        let folder = is_dir || nested;
         let known = if folder { folders.get(&first_lower).cloned() } else { None };
         let name = known.unwrap_or_else(|| {
             let there = !used.contains(&first_lower) && taken(&dest.join(&first));
@@ -253,10 +263,13 @@ pub fn plan_with(items: &[Item], dest: &Path, taken: &dyn Fn(&Path) -> bool, cla
             name
         });
         let Some(name) = name else { continue };
-        parts[0] = name;
+        let mut path = dest.join(name);
+        if nested {
+            path.push(parts.as_path());
+        }
         out.push(Planned {
             index,
-            path: parts.iter().fold(dest.to_path_buf(), |p, s| p.join(s)),
+            path,
             is_dir,
             size: item.size,
             modified: item.modified,
@@ -1768,6 +1781,40 @@ mod tests {
         assert!(plan_with(&items, dest, &on_disk, Clash::Replace).0.iter().all(|p| p.replace));
         let (_, tops) = plan_with(&items, dest, &on_disk, Clash::Replace);
         assert_eq!(tops.len(), 3, "each top once");
+    }
+
+    #[test]
+    fn pasting_a_folder_keeps_attachments_that_share_a_name_inside_it() {
+        let dir = scratch("nested-names");
+        std::fs::create_dir_all(dir.join(r"Notes\Inbox")).unwrap();
+        std::fs::write(dir.join(r"Notes\Inbox\report (4).txt"), b"old").unwrap();
+        let told: [Told; 6] = [
+            (r"Notes\Inbox\report.txt", Some(3), false, None),
+            (r"notes\inbox\REPORT.TXT", Some(3), false, None),
+            (r"Notes\Inbox\report (2).txt", Some(3), false, None),
+            (r"Notes\Inbox\report (3).txt\child", Some(3), false, None),
+            (r"Notes\Inbox\report.txt", Some(3), false, None),
+            (r"Notes\Other\report.txt", Some(3), false, None),
+        ];
+        let files = [b"one", b"two", b"tri", b"sub", b"end", b"alt"];
+        let paste = |dest: &Path, clash| {
+            let data = source(&told, files.map(|s| Some(s.to_vec())).into(), true);
+            write_all_with(&data, dest, clash, &mut |_| {}, &AtomicBool::new(false)).unwrap()
+        };
+        let fresh = dir.join("fresh");
+        std::fs::create_dir(&fresh).unwrap();
+        assert!(paste(&dir, Clash::Skip).arrived.is_empty());
+        for (dest, clash, folder) in [(&dir, Clash::KeepBoth, "Notes (2)"), (&fresh, Clash::Skip, "Notes")] {
+            let result = paste(dest, clash);
+            assert_eq!(result.failed, 0, "{:?}", result.first_error);
+            let top = dest.join(folder);
+            assert_eq!(result.arrived, [top.clone()]);
+            for (name, bytes) in [r"Inbox\report.txt", r"Inbox\REPORT (4).TXT", r"Inbox\report (2).txt", r"Inbox\report (3).txt\child", r"Inbox\report (5).txt", r"Other\report.txt"].into_iter().zip(files) {
+                assert_eq!(std::fs::read(top.join(name)).unwrap(), *bytes);
+            }
+        }
+        assert_eq!(std::fs::read(dir.join(r"Notes\Inbox\report (4).txt")).unwrap(), b"old");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
