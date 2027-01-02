@@ -224,7 +224,35 @@ fn relative(kind: Relative, n: i64, en: bool) -> String {
         None if en => english_relative(kind),
         None => turkish_relative(kind),
     };
-    template.replace("{n}", &n.to_string())
+    // the "now" wording has no placeholder: it is returned as it is, with no number string built for it
+    let Some(pos) = template.find("{n}") else {
+        return template.to_string();
+    };
+    let (head, rest) = template.split_at(pos);
+    let tail = &rest[3..];
+    if tail.contains("{n}") {
+        return template.replace("{n}", &n.to_string());
+    }
+    let mut out = String::with_capacity(template.len() + 4);
+    out.push_str(head);
+    // the number written in place, no second string for it
+    let mut buf = [0u8; 20];
+    let mut v = n.unsigned_abs();
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    if n < 0 {
+        out.push('-');
+    }
+    out.push_str(std::str::from_utf8(&buf[i..]).unwrap_or_default());
+    out.push_str(tail);
+    out
 }
 
 /// A relative time in the UI language's words, for a place that counts the time itself (the Start panel's recent documents): the
