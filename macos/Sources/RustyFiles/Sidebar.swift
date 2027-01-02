@@ -6,7 +6,7 @@ import AppKit
 /// background of its own: the window's glass shows.
 @MainActor
 final class SidebarView: FlippedView {
-    enum Kind { case home, place, pinned, cloud, drive, connect, tag, tree, downloads, trash, settings, header }
+    enum Kind { case home, place, pinned, cloud, drive, server, connect, tag, tree, downloads, trash, settings, header }
 
     struct Item {
         let kind: Kind
@@ -27,12 +27,67 @@ final class SidebarView: FlippedView {
         var space: String? = nil
         /// A drive that can be ejected: an eject button at the end of its row (Windows issue 406).
         var ejectable = false
+        /// A server's address (a saved one, or a mounted share's), and whether it does not answer.
+        var server: URL? = nil
+        var offline = false
     }
 
     /// A USB stick, a disc, a disk image, a server: what macOS can eject.
-    static func isEjectable(_ url: URL) -> Bool {
+    nonisolated static func isEjectable(_ url: URL) -> Bool {
         let v = try? url.resourceValues(forKeys: [.volumeIsEjectableKey, .volumeIsRemovableKey, .volumeIsLocalKey, .volumeIsInternalKey])
         return v?.volumeIsEjectable == true || v?.volumeIsRemovable == true || v?.volumeIsLocal == false || v?.volumeIsInternal == false
+    }
+
+    /// A mounted volume as the sidebar draws it.
+    private struct Volume: Equatable, Sendable {
+        let url: URL
+        let standardized: URL
+        let title: String
+        let isLocal: Bool
+        let total: Int?
+        let free: Int?
+        let ejectable: Bool
+        let remount: URL?
+    }
+
+    /// The volumes as last read. Reading asks each one (`statfs`), and a share whose server is
+    /// gone takes seconds to answer: never on the interface thread.
+    private static var volumes: [Volume] = []
+    private static var readingVolumes = false
+    private static var readVolumesAgain = false
+    private static let volumesRead = Notification.Name("rfSidebarVolumesRead")
+
+    private static func refreshVolumes() {
+        if readingVolumes { return readVolumesAgain = true }
+        readingVolumes = true
+        Task.detached(priority: .userInitiated) {
+            let found = readVolumes()
+            await MainActor.run {
+                readingVolumes = false
+                if found != volumes {
+                    volumes = found
+                    // drawing compares standard forms: these are known, no need to ask the disk
+                    for v in found { normCache[v.url.path] = v.standardized }
+                    NotificationCenter.default.post(name: volumesRead, object: nil)
+                }
+                if readVolumesAgain {
+                    readVolumesAgain = false
+                    refreshVolumes()
+                }
+            }
+        }
+    }
+
+    private nonisolated static func readVolumes() -> [Volume] {
+        let keys: [URLResourceKey] = [.volumeLocalizedNameKey, .volumeIsLocalKey, .volumeTotalCapacityKey, .volumeAvailableCapacityKey, .volumeURLForRemountingKey, .volumeIsBrowsableKey]
+        // no .skipHiddenVolumes: macOS hides browsable volumes from that list, e.g. virtiofs
+        // shared folders (issue 1023) - filter on volumeIsBrowsable ourselves instead
+        return (FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: []) ?? []).compactMap { url in
+            guard let v = try? url.resourceValues(forKeys: Set(keys)), v.volumeIsBrowsable == true else { return nil }
+            return Volume(url: url, standardized: url.standardizedFileURL, title: v.volumeLocalizedName ?? url.lastPathComponent,
+                          isLocal: v.volumeIsLocal != false, total: v.volumeTotalCapacity, free: v.volumeAvailableCapacity,
+                          ejectable: isEjectable(url), remount: v.volumeURLForRemounting)
+        }
     }
 
     /// The folder tree's open folders (paths), kept across starts.
@@ -98,7 +153,8 @@ final class SidebarView: FlippedView {
     private static let ejectStateChanged = Notification.Name("rfSidebarEjectStateChanged")
     private static var ejecting: Set<String> = []
 
-    static func isEjecting(_ volume: URL) -> Bool { ejecting.contains(volume.standardizedFileURL.path) }
+    // (asked while drawing: nothing ejecting, nothing to ask the disk)
+    static func isEjecting(_ volume: URL) -> Bool { !ejecting.isEmpty && ejecting.contains(volume.standardizedFileURL.path) }
 
     static func beginEject(_ volume: URL) -> Bool {
         guard ejecting.insert(volume.standardizedFileURL.path).inserted else { return false }
@@ -184,12 +240,14 @@ final class SidebarView: FlippedView {
         bottom.items = [Item(kind: .settings, title: String(localized: "Settings"), icon: "settings", url: BrowserTab.settingsURL)]
         bottom.hasLens = false
         reload()
+        NotificationCenter.default.addObserver(self, selector: #selector(rebuild), name: Self.volumesRead, object: nil)
         let center = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didRenameVolumeNotification] {
             center.addObserver(self, selector: #selector(volumesChanged), name: name, object: nil)
         }
         NotificationCenter.default.addObserver(self, selector: #selector(refreshEjectIndicators), name: Self.ejectStateChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(volumesChanged), name: .rfPinsChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(volumesChanged), name: .rfServersChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged(_:)), name: .rfSettingsChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(appDidBecomeActive), name: NSApplication.didBecomeActiveNotification, object: nil)
         watchCloudStorage()
@@ -204,6 +262,7 @@ final class SidebarView: FlippedView {
     @objc private func appDidBecomeActive() {
         if cloudWatcher == nil { watchCloudStorage() }
         reload()
+        ServerStatus.shared.checkAll()
     }
 
     @objc private func settingsChanged(_ note: Notification) {
@@ -229,6 +288,12 @@ final class SidebarView: FlippedView {
     }
 
     func reload() {
+        Self.refreshVolumes()
+        rebuild()
+    }
+
+    /// The rows again, from what is already known: the volumes are read by `refreshVolumes`.
+    @objc private func rebuild() {
         let fm = FileManager.default
         var items: [Item] = [
             Item(kind: .home, title: String(localized: "Home"), icon: "house", url: BrowserTab.homeURL),
@@ -262,27 +327,40 @@ final class SidebarView: FlippedView {
                     }
                 }
             case .drives:
-                let keys: [URLResourceKey] = [.volumeLocalizedNameKey, .volumeIsLocalKey, .volumeTotalCapacityKey, .volumeAvailableCapacityKey]
-                // no .skipHiddenVolumes: macOS hides browsable volumes from that list, e.g. virtiofs
-                // shared folders (issue 1023) - filter on volumeIsBrowsable ourselves instead
-                let volumes = (fm.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: []) ?? [])
-                    .filter { (try? $0.resourceValues(forKeys: [.volumeIsBrowsableKey]))?.volumeIsBrowsable ?? false }
+                let volumes = Self.volumes
                 if !volumes.isEmpty {
                     addSection(.drives, String(localized: "Drives")) {
                         // without it a Mac that is not on a share has no way to reach one from here
-                        volumes.filter { !AppSettings.hidesPlace($0) }.map { v in
-                            let values = try? v.resourceValues(forKeys: Set(keys))
-                            let icon = values?.volumeIsLocal == false ? "server" : "hard-drive"
-                            var item = Item(kind: .drive, title: values?.volumeLocalizedName ?? v.lastPathComponent, icon: icon, url: v)
+                        let mounted = volumes.compactMap { $0.isLocal ? nil : $0.remount }
+                        // the servers not mounted now keep their rows
+                        let saved = ConnectServer.recent.compactMap { URL(string: $0) }
+                            .filter { s in !mounted.contains { ConnectServer.covers(s, $0) } }
+                        ServerStatus.shared.watch(mounted + saved)
+                        let hidden = AppSettings.hiddenPlaces
+                        let drives = volumes.filter { !hidden.contains($0.standardized.path) }.map { v in
+                            var item = Item(kind: .drive, title: v.title, icon: v.isLocal ? "hard-drive" : "server", url: v.url)
                             // a usage bar under the name (red above 90 %); a server that does not answer gets none
-                            if values?.volumeIsLocal != false, let total = values?.volumeTotalCapacity, total > 0, let free = values?.volumeAvailableCapacity {
+                            if v.isLocal, let total = v.total, total > 0, let free = v.free {
                                 let used = max(total - free, 0)
                                 item.used = Double(used) / Double(total)
                                 item.space = "\(formatSize(bytes: UInt64(used))) / \(formatSize(bytes: UInt64(total)))"
                             }
-                            item.ejectable = Self.isEjectable(v)
+                            item.ejectable = v.ejectable
+                            if !v.isLocal, let server = v.remount {
+                                item.server = server
+                                item.offline = ServerStatus.shared.isOffline(server)
+                            }
                             return item
-                        } + [Item(kind: .connect, title: String(localized: "Connect to Server…"), icon: "server", url: nil)]
+                        }
+                        let servers = saved.map { url in
+                            let share = url.lastPathComponent.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                            let host = url.host ?? url.absoluteString
+                            var item = Item(kind: .server, title: share.isEmpty ? host : "\(share) – \(host)", icon: "server", url: url)
+                            item.server = url
+                            item.offline = ServerStatus.shared.isOffline(url)
+                            return item
+                        }
+                        return drives + servers + [Item(kind: .connect, title: String(localized: "Connect to Server…"), icon: "server", url: nil)]
                     }
                 }
             case .tree:
@@ -604,7 +682,7 @@ final class SidebarListView: HoverView {
             let el = NSAccessibilityElement()
             el.setAccessibilityParent(self)
             el.setAccessibilityRole(item.kind == .header ? .group : .button)
-            el.setAccessibilityLabel(item.title)
+            el.setAccessibilityLabel(item.offline ? "\(item.title), \(String(localized: "Offline"))" : item.title)
             if let win = window {
                 el.setAccessibilityFrame(win.convertToScreen(convert(r, to: nil)))
             }
@@ -689,6 +767,13 @@ final class SidebarListView: HoverView {
             } else {
                 Draw.icon(item.icon, in: NSRect(x: r.minX + 8, y: r.minY, width: 16, height: r.height), size: 16, color: iconColor)
             }
+            // a server that does not answer: a red ✕ on the corner of its icon
+            if item.offline {
+                let badge = NSRect(x: r.minX + 17, y: r.midY, width: 10, height: 10)
+                p.danger.setFill()
+                NSBezierPath(ovalIn: badge).fill()
+                Draw.icon("x", in: badge, size: 8, color: .white)
+            }
             // (an ejectable drive's name and bar make room for its eject button)
             let ejectW: CGFloat = item.ejectable ? 22 : 0
             if item.ejectable, let url = item.url, !SidebarView.isEjecting(url) {
@@ -720,7 +805,7 @@ final class SidebarListView: HoverView {
 
     /// A middle click on a place opens it in a new tab (issue 325).
     override func otherMouseUp(with event: NSEvent) {
-        guard event.buttonNumber == 2, let i = index(at: convert(event.locationInWindow, from: nil)), let url = items[i].url else { return }
+        guard event.buttonNumber == 2, let i = index(at: convert(event.locationInWindow, from: nil)), let url = items[i].url, items[i].kind != .server else { return }
         owner?.onOpenInNewTab?(url)
     }
 
@@ -789,6 +874,12 @@ final class SidebarListView: HoverView {
     /// copy the path, Terminal; a drive that can be ejected also offers Eject. The Trash can be
     /// opened and emptied, as in the Dock. Home and Settings have none, as on Windows.
     override func menu(for event: NSEvent) -> NSMenu? {
+        if let i = index(at: convert(event.locationInWindow, from: nil)), items[i].kind == .server, let url = items[i].url {
+            let item = items[i], b = MenuBuilder()
+            b.add(String(localized: "Connect"), "server") { [weak owner] in owner?.clicked(item) }
+            b.add(String(localized: "Remove"), "x") { ConnectServer.forget(url) }
+            return b.done()
+        }
         guard let i = index(at: convert(event.locationInWindow, from: nil)), let url = items[i].url, url.isFileURL, let owner
         else { return nil }
         let item = items[i]
@@ -807,6 +898,9 @@ final class SidebarListView: HoverView {
             b.add(String(localized: "Hide this place"), "eye-off") { AppSettings.hiddenPlaces.append(url.standardizedFileURL.path) }
         }
         if item.kind == .drive {
+            if let server = item.server, ConnectServer.recent.contains(where: { URL(string: $0).map { ConnectServer.covers($0, server) } ?? false }) {
+                b.add(String(localized: "Forget"), "x") { ConnectServer.forget(server) }
+            }
             if item.ejectable {
                 b.separator()
                 let busy = SidebarView.isEjecting(url)
