@@ -102,6 +102,10 @@ pub struct RightIsland {
     controls_open: bool,
     /// Measured clock width in dock units for the current time/date text and active dock font.
     clock_measure: Option<(String, String, Option<String>, f32)>,
+    /// The status buttons last worked out, with the answers they came from (the saved order and hidden
+    /// lists, removable drives, languages, IME mode, battery): render and hit tests ask many times a
+    /// frame, and the tray feed is told only when the list changes.
+    buttons_cache: RefCell<Option<(Vec<String>, Vec<String>, bool, bool, bool, bool, Vec<Status>)>>,
 }
 
 /// A button held on one of the island's own buttons, from the press to the release.
@@ -167,7 +171,7 @@ impl RightIsland {
             })
             .detach();
         }
-        let mut island = RightIsland { glass, mon, content, lines, seconds: clock_seconds_on(cx), clock_task: None, reported, tray_extra: 0.0, focus: None, drives_read: false, status_press: None, lang: Default::default(), lang_task: None, vol_rest: 0.0, bar: None, bar_serial: 0, bright: Bright::default(), clips: Clips::default(), tip_on: None, desktop_hold: None, ime_icons: Default::default(), speed: None, speed_task: None, tray_turn: rf_win::dock::grow::Motion::closed(), controls_from: None, controls_open: false, clock_measure: None };
+        let mut island = RightIsland { glass, mon, content, lines, seconds: clock_seconds_on(cx), clock_task: None, reported, tray_extra: 0.0, focus: None, drives_read: false, status_press: None, lang: Default::default(), lang_task: None, vol_rest: 0.0, bar: None, bar_serial: 0, bright: Bright::default(), clips: Clips::default(), tip_on: None, desktop_hold: None, ime_icons: Default::default(), speed: None, speed_task: None, tray_turn: rf_win::dock::grow::Motion::closed(), controls_from: None, controls_open: false, clock_measure: None, buttons_cache: RefCell::new(None) };
         cx.observe_global::<super::sysstate::SysState>(|_, cx| cx.notify()).detach();
         island.start_clock(cx);
         island.network_speed_changed(cx);
@@ -411,11 +415,20 @@ impl RightIsland {
         if !self.mon.is_home() {
             return Vec::new();
         }
-        let (removable, languages, mode) = (!super::eject_view::drives(cx).is_empty(), self.lang.languages(), !self.lang.ime.is_empty() || self.ime_off());
-        let list = match cx.try_global::<crate::settings::Settings>() {
-            Some(s) => status_order::drawn(&s.dock_status_order, &s.dock_status_hidden, removable, languages, mode, super::sysstate::has_battery(cx)),
-            None => status_order::drawn(&[], &[], removable, languages, mode, super::sysstate::has_battery(cx)),
+        let (removable, languages, mode, battery) =
+            (!super::eject_view::drives(cx).is_empty(), self.lang.languages(), !self.lang.ime.is_empty() || self.ime_off(), super::sysstate::has_battery(cx));
+        let (order, hidden): (&[String], &[String]) = match cx.try_global::<crate::settings::Settings>() {
+            Some(s) => (&s.dock_status_order, &s.dock_status_hidden),
+            None => (&[], &[]),
         };
+        if let Some((o, h, r, l, m, b, list)) = self.buttons_cache.borrow().as_ref()
+            && o == order
+            && h == hidden
+            && (*r, *l, *m, *b) == (removable, languages, mode, battery)
+        {
+            return list.clone();
+        }
+        let list = status_order::drawn(order, hidden, removable, languages, mode, battery);
         // the tray strip leaves Windows' own icon out while its button is drawn here, and takes it back when the user hides the
         // button, so the icon falls back to the strip and its ^ panel instead of vanishing from both (issue 2741)
         let buttons = rf_win::trayhost::own_icons::OwnButtons {
@@ -424,6 +437,7 @@ impl RightIsland {
             power: list.contains(&Status::Battery),
         };
         super::tray_feed::set_buttons_shown(buttons, list.contains(&Status::Security));
+        *self.buttons_cache.borrow_mut() = Some((order.to_vec(), hidden.to_vec(), removable, languages, mode, battery, list.clone()));
         list
     }
 
