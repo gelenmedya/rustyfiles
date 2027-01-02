@@ -140,6 +140,7 @@ pub(super) fn png_save_finished(cx: &mut App) {
 
 fn quit(cx: &mut App) {
     rf_win::tray::hide();
+    super::config::save_volume_now();
     // (a page may still be up, or just closed: a process that ends without letting the handler go leaves `prevhost.exe` behind until
     // Windows notices, minutes later; bounded, quitting must not hang on it)
     #[cfg(windows)]
@@ -268,7 +269,7 @@ pub fn main() {
 
     // (the tray icon is DirectLook's own: resource 2 of rustyfiles.exe, see rustyfiles.rc)
     rf_win::tray::set_icon_resource(2);
-    let raw: Vec<String> = std::env::args().skip(1).skip_while(|a| a == DISPATCH_ARG).collect();
+    let raw: Vec<String> = crate::args().skip(1).skip_while(|a| a == DISPATCH_ARG).collect();
     let first = parse_args(&raw.iter().map(String::as_str).collect::<Vec<_>>());
     let _instance = match rf_win::single_instance::acquire_app(&app_name(), &first.encode()) {
         rf_win::single_instance::Role::Forwarded => return,

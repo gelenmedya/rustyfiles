@@ -11,6 +11,7 @@
 //! whole search. Blocking work: [`DupScan`] runs it on below-normal priority threads, one reader on a disk with a seek penalty
 //! (a spinning one, where parallel reads only add seeks) and four on others.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
@@ -29,6 +30,14 @@ use crate::diskusage::DiskTree;
 /// What the second step reads of each file.
 pub const HEAD: u64 = 64 * 1024;
 const BUF: usize = 1 << 20;
+
+thread_local! {
+    /// The buffer [`hash`] reads into, one per reader thread and kept between files, the way the disk usage walk keeps its listing
+    /// buffer: a search hashes tens of thousands of files, and a fresh buffer for each one is allocated and zeroed (64 KB for a
+    /// start, 1 MB for a whole file) before a byte is read. It grows to the biggest read asked for and never past `BUF`, so a
+    /// search holds at most a megabyte per reader. `hash` never calls itself, so the buffer is never borrowed twice at once.
+    static READ_BUF: RefCell<Vec<u8>> = RefCell::new(Vec::new());
+}
 
 /// Which step the search is in, for its progress line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,13 +164,30 @@ pub fn size_groups(tree: &DiskTree, under: u32, min: u64, cancel: &AtomicBool) -
         .collect()
 }
 
-/// Items grouped by size, sizes that only one item has dropped.
+/// Items grouped by size, sizes that only one item has dropped. Sorted by size first, with the order the items came in
+/// breaking ties, so a group keeps that order: most sizes are one file's alone, and a map would make a `Vec` for every one
+/// of them only to drop it.
 fn group_sizes<T>(items: impl Iterator<Item = (T, u64)>) -> Vec<Vec<(T, u64)>> {
-    let mut by: HashMap<u64, Vec<(T, u64)>> = HashMap::new();
-    for (t, s) in items {
-        by.entry(s).or_default().push((t, s));
+    let mut items: Vec<(usize, T, u64)> = items.enumerate().map(|(i, (t, s))| (i, t, s)).collect();
+    items.sort_unstable_by(|a, b| a.2.cmp(&b.2).then(a.0.cmp(&b.0)));
+    let mut out = Vec::new();
+    let mut cur: Vec<(T, u64)> = Vec::new();
+    let mut cur_size: Option<u64> = None;
+    for (_, t, s) in items {
+        if cur_size != Some(s) {
+            if cur.len() > 1 {
+                out.push(std::mem::take(&mut cur));
+            } else {
+                cur.clear();
+            }
+            cur_size = Some(s);
+        }
+        cur.push((t, s));
     }
-    by.into_values().filter(|g| g.len() > 1).collect()
+    if cur.len() > 1 {
+        out.push(cur);
+    }
+    out
 }
 
 /// `group` split by `key`; keys that only one item has are dropped. The items keep their order within a key.
@@ -192,21 +218,32 @@ struct Read1 {
 }
 
 /// Hard links of one file made one entry: the first name met stays, the others become its `links`. A big group (many files
-/// with the same size and start) looks each id up in a map instead of scanning the entries so far for every file, which is
-/// quadratic in the group; the first name met and the order of the links are the same either way.
+/// with the same size and start) looks each id up in a map once it has turned up enough distinct files for scanning the
+/// entries so far to cost more than the map; the first name met and the order of the links are the same either way.
 fn merge_links(group: Vec<Read1>) -> Vec<(Read1, Vec<PathBuf>)> {
-    if group.len() <= 32 {
-        let mut out: Vec<(Read1, Vec<PathBuf>)> = Vec::new();
-        for r in group {
-            match out.iter_mut().find(|(o, _)| o.id == r.id) {
-                Some((_, links)) => links.push(r.path),
-                None => out.push((r, Vec::new())),
+    // Scanning the entries so far is cheap while there are few distinct files, however many
+    // links they have between them: a group of links to a handful of files never pays for a
+    // map. Only a group that keeps turning up new files (128 of them, with as many again
+    // still to come) is indexed, so the scan cannot turn quadratic either.
+    let mut out: Vec<(Read1, Vec<PathBuf>)> = Vec::new();
+    let mut group = group.into_iter();
+    while let Some(r) = group.next() {
+        match out.iter_mut().find(|(o, _)| o.id == r.id) {
+            Some((_, links)) => links.push(r.path),
+            None => {
+                out.push((r, Vec::new()));
+                if out.len() == 128 && group.len() >= 128 {
+                    break;
+                }
             }
         }
+    }
+    if group.len() == 0 {
         return out;
     }
-    let mut at: HashMap<_, usize> = HashMap::with_capacity(group.len());
-    let mut out: Vec<(Read1, Vec<PathBuf>)> = Vec::with_capacity(group.len());
+    let mut at: HashMap<_, usize> = HashMap::with_capacity(out.len() + group.len());
+    at.extend(out.iter().enumerate().map(|(i, (r, _))| (r.id, i)));
+    out.reserve(group.len());
     for r in group {
         match at.get(&r.id) {
             Some(&i) => out[i].1.push(r.path),
@@ -333,22 +370,28 @@ fn file_id(f: &File) -> Option<(u32, u64)> {
 /// Hashes up to `limit` bytes of `f` from where it stands. `None`: cancelled, a read failed, or the file ended early (it changed).
 fn hash(f: &mut File, limit: u64, cancel: &AtomicBool, progress: &Progress) -> Option<[u8; 32]> {
     let mut h = blake3::Hasher::new();
-    let mut buf = vec![0u8; BUF.min(limit as usize).max(1)];
-    let mut left = limit;
-    while left > 0 {
-        if cancel.load(Ordering::Relaxed) {
-            return None;
+    // reads are the size they were with a fresh buffer: `BUF`, or the whole limit when that is smaller
+    let chunk = BUF.min(limit as usize).max(1);
+    READ_BUF.with_borrow_mut(|buf| {
+        if buf.len() < chunk {
+            buf.resize(chunk, 0);
         }
-        let want = buf.len().min(left as usize);
-        let n = f.read(&mut buf[..want]).ok()?;
-        if n == 0 {
-            return None;
+        let mut left = limit;
+        while left > 0 {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            let want = chunk.min(left as usize);
+            let n = f.read(&mut buf[..want]).ok()?;
+            if n == 0 {
+                return None;
+            }
+            h.update(&buf[..n]);
+            left -= n as u64;
+            progress.bytes_done.fetch_add(n as u64, Ordering::Relaxed);
         }
-        h.update(&buf[..n]);
-        left -= n as u64;
-        progress.bytes_done.fetch_add(n as u64, Ordering::Relaxed);
-    }
-    Some(*h.finalize().as_bytes())
+        Some(*h.finalize().as_bytes())
+    })
 }
 
 /// The first read of a candidate: rules out what must not be opened or changed, then who the file is and the hash of its start.
@@ -397,15 +440,19 @@ fn find_in(groups: Vec<Vec<Candidate>>, cancel: &AtomicBool, progress: &Progress
     let roots = protected_roots();
     let all: Vec<Candidate> = groups.into_iter().flatten().collect();
     progress.start(Phase::Starts, all.len() as u64, all.iter().map(|c| c.size.min(HEAD)).sum());
-    // step 2: the starts, every file once
+    // In both passes, check before opening the next file. Checking only during a read still opens every remaining file after Cancel.
     let read: Vec<Read1> = all
         .par_iter()
+        .take_any_while(|_| !cancel.load(Ordering::Relaxed))
         .filter_map(|c| {
             let r = read_start(c, &roots, cancel, progress);
-            progress.files_done.fetch_add(1, Ordering::Relaxed);
-            if r.is_none() && !cancel.load(Ordering::Relaxed) {
+            if r.is_none() {
+                if cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
                 skipped.fetch_add(1, Ordering::Relaxed);
             }
+            progress.files_done.fetch_add(1, Ordering::Relaxed);
             r
         })
         .collect();
@@ -426,9 +473,8 @@ fn find_in(groups: Vec<Vec<Candidate>>, cancel: &AtomicBool, progress: &Progress
     let todo: Vec<&(Read1, Vec<PathBuf>)> = whole.iter().flatten().collect();
     progress.start(Phase::Whole, todo.len() as u64, todo.iter().map(|(r, _)| r.size).sum());
     let hashed: Mutex<HashMap<PathBuf, [u8; 32]>> = Mutex::default();
-    todo.par_iter().for_each(|(r, _)| {
+    todo.par_iter().take_any_while(|_| !cancel.load(Ordering::Relaxed)).for_each(|(r, _)| {
         let h = read_whole(r, cancel, progress);
-        progress.files_done.fetch_add(1, Ordering::Relaxed);
         match h {
             Some(h) => {
                 hashed.lock().insert(r.path.clone(), h);
@@ -436,8 +482,9 @@ fn find_in(groups: Vec<Vec<Candidate>>, cancel: &AtomicBool, progress: &Progress
             None if !cancel.load(Ordering::Relaxed) => {
                 skipped.fetch_add(1, Ordering::Relaxed);
             }
-            None => {}
+            None => return,
         }
+        progress.files_done.fetch_add(1, Ordering::Relaxed);
     });
     if cancel.load(Ordering::Relaxed) {
         return Outcome { cancelled: true, ..Outcome::default() };
@@ -530,6 +577,33 @@ mod tests {
 
     fn names(g: &Group) -> Vec<String> {
         g.files.iter().map(|d| d.path.file_name().unwrap().to_string_lossy().into_owned()).collect()
+    }
+
+    #[test]
+    fn hard_link_merging_keeps_the_first_file_and_link_order() {
+        for distinct in [1usize, 8, 127, 128, 129, 300, 1000] {
+            let make = |i: usize, round: usize| Read1 {
+                path: PathBuf::from(format!("file-{i}-{round}")),
+                size: 8192,
+                modified: round as u64,
+                protected: round == 0,
+                id: ((i % 2) as _, (i / 2) as u64),
+                head: [round as u8; 32],
+            };
+            let group = (0..3).flat_map(|round| (0..distinct).map(move |i| make(i, round))).collect();
+            let merged = merge_links(group);
+            assert_eq!(merged.len(), distinct);
+            for (i, (first, links)) in merged.iter().enumerate() {
+                let expected = make(i, 0);
+                assert_eq!(first.id, expected.id);
+                assert_eq!(first.path, expected.path);
+                assert_eq!(first.size, expected.size);
+                assert_eq!(first.modified, expected.modified);
+                assert_eq!(first.protected, expected.protected);
+                assert_eq!(first.head, expected.head);
+                assert_eq!(links, &vec![make(i, 1).path, make(i, 2).path]);
+            }
+        }
     }
 
     #[test]
@@ -671,9 +745,35 @@ mod tests {
         fs::write(dir.join("b"), b"0123456789").unwrap();
         let tree = DiskTree::build(&dir, &AtomicBool::new(false), &crate::diskusage::Progress::default());
         let groups = size_groups(&tree, 0, 1, &AtomicBool::new(false));
-        let out = find(groups, 1, &AtomicBool::new(true), &Progress::default());
+        let progress = Progress::default();
+        let out = find(groups, 1, &AtomicBool::new(true), &progress);
         assert!(out.cancelled);
         assert!(out.groups.is_empty());
+        assert_eq!(out.skipped, 0);
+        assert_eq!(progress.files_total.load(Ordering::Relaxed), 2);
+        assert_eq!(progress.files_done.load(Ordering::Relaxed), 0, "a cancelled search must leave queued files alone");
+        assert_eq!(progress.bytes_done.load(Ordering::Relaxed), 0);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_finished_search_counts_whole_files_and_skips_missing_files() {
+        let dir = temp("progress");
+        let size = HEAD + 1;
+        let data = vec![42; size as usize];
+        for name in ["one", "two"] {
+            fs::write(dir.join(name), &data).unwrap();
+        }
+        let group = ["one", "missing", "two"].map(|name| Candidate { path: dir.join(name), size });
+        let progress = Progress::default();
+        let out = find(vec![group.into()], 2, &AtomicBool::new(false), &progress);
+        assert!(!out.cancelled);
+        assert_eq!(out.skipped, 1);
+        assert_eq!(out.groups.len(), 1);
+        assert_eq!(progress.phase(), Phase::Done);
+        assert_eq!(progress.files_total.load(Ordering::Relaxed), 2);
+        assert_eq!(progress.files_done.load(Ordering::Relaxed), 2);
+        assert_eq!(progress.bytes_done.load(Ordering::Relaxed), 2 * size);
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -702,6 +802,37 @@ mod tests {
         let groups = size_groups(&tree, under, 1, &AtomicBool::new(false));
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].len(), 2);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn hashing_the_same_file_again_and_from_other_threads_gives_the_same_hash() {
+        let dir = temp("hash");
+        // bigger than the 1 MB read buffer and not a whole number of buffers, so a whole hash reads it in pieces
+        let body: Vec<u8> = (0..1_500_001u32).map(|i| (i % 251) as u8).collect();
+        let p = dir.join("big.bin");
+        fs::write(&p, &body).unwrap();
+        let whole = *blake3::hash(&body).as_bytes();
+        let head = *blake3::hash(&body[..HEAD as usize]).as_bytes();
+        let hash_file = |limit: u64| {
+            let mut f = File::open(&p).unwrap();
+            hash(&mut f, limit, &AtomicBool::new(false), &Progress::default())
+        };
+        // a short read first, then the whole file, then short again once the buffer has grown: the same hashes every time
+        assert_eq!(hash_file(HEAD), Some(head));
+        assert_eq!(hash_file(body.len() as u64), Some(whole));
+        assert_eq!(hash_file(HEAD), Some(head));
+        // a file that ends early and a cancelled read leave the buffer fit for the next file
+        assert_eq!(hash_file(body.len() as u64 + 1), None);
+        let mut f = File::open(&p).unwrap();
+        assert_eq!(hash(&mut f, body.len() as u64, &AtomicBool::new(true), &Progress::default()), None);
+        assert_eq!(hash_file(body.len() as u64), Some(whole));
+        // several threads at once, each hashing with its own buffer
+        let hashes: Vec<Vec<Option<[u8; 32]>>> = std::thread::scope(|s| {
+            let workers: Vec<_> = (0..4).map(|_| s.spawn(|| (0..8).map(|_| hash_file(body.len() as u64)).collect::<Vec<_>>())).collect();
+            workers.into_iter().map(|w| w.join().unwrap()).collect()
+        });
+        assert!(hashes.iter().flatten().all(|h| *h == Some(whole)), "every thread read the same hash");
         fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -136,7 +136,8 @@ impl Matcher {
 }
 
 /// Case-insensitive substring check for an ASCII `haystack` against a lowercase ASCII `needle`.
-fn contains_ascii_lower(haystack: &[u8], needle: &[u8]) -> bool {
+/// The name index runs this over every different name it holds, so it is shared from here.
+pub(crate) fn contains_ascii_lower(haystack: &[u8], needle: &[u8]) -> bool {
     let Some((&first, rest)) = needle.split_first() else {
         return true;
     };
@@ -144,10 +145,16 @@ fn contains_ascii_lower(haystack: &[u8], needle: &[u8]) -> bool {
         return false;
     }
     let first_upper = first.to_ascii_uppercase();
+    // the last byte rejects most first-byte hits (a name full of the needle's first letter,
+    // a year search in names full of digits) before the whole rest is compared
+    let last = needle[needle.len() - 1];
     let end = haystack.len() - rest.len();
     for i in 0..end {
         let b = haystack[i];
-        if (b == first || b == first_upper) && haystack[i + 1..i + 1 + rest.len()].eq_ignore_ascii_case(rest) {
+        if (b == first || b == first_upper)
+            && haystack[i + needle.len() - 1].to_ascii_lowercase() == last
+            && haystack[i + 1..i + 1 + rest.len()].eq_ignore_ascii_case(rest)
+        {
             return true;
         }
     }
@@ -157,6 +164,13 @@ fn contains_ascii_lower(haystack: &[u8], needle: &[u8]) -> bool {
 /// `*` = any run (including empty), `?` = exactly one byte. Case-insensitive for an ASCII `n`
 /// against a lowercase ASCII `p`.
 fn glob_match_ascii(p: &[u8], n: &[u8]) -> bool {
+    // a leading star followed by literal bytes only ("*.txt", the commonest pattern of all)
+    // needs one suffix comparison, not the backtracking walk over the whole name
+    if let Some(suffix) = p.strip_prefix(b"*")
+        && !suffix.iter().any(|&b| b == b'*' || b == b'?' || b.is_ascii_uppercase())
+    {
+        return n.len() >= suffix.len() && n[n.len() - suffix.len()..].eq_ignore_ascii_case(suffix);
+    }
     let (mut pi, mut ni) = (0, 0);
     let (mut star, mut mark) = (usize::MAX, 0);
     while ni < n.len() {
@@ -226,6 +240,17 @@ mod tests {
             glob_match(&p, &n)
         } else {
             n.len() >= p.len() && n.windows(p.len()).any(|w| w == p.as_slice())
+        }
+    }
+
+    #[test]
+    fn a_literal_suffix_pattern_matches_the_general_glob() {
+        for pattern in ["*", "*.txt", "*report.pdf", "*.tar.gz", "*x", "*?", "**.txt", "a*.txt", "*x*y"] {
+            let chars: Vec<char> = pattern.chars().collect();
+            for name in ["", "X", "README", "a.TxT", ".txt", "txt", "report.PDF", "a.tar.gz", "x*y", "a.txt.txt", "long-long-long-name.txt"] {
+                let folded: Vec<char> = name.to_ascii_lowercase().chars().collect();
+                assert_eq!(glob_match_ascii(pattern.as_bytes(), name.as_bytes()), glob_match(&chars, &folded), "{pattern:?} {name:?}");
+            }
         }
     }
 

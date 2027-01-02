@@ -341,22 +341,21 @@ impl Nearby {
     }
 
     /// Sends files and folders to a device seen on the network. Returns the transfer id at once; the rest comes to the listener.
-    pub fn send(&self, peer_id: String, paths: Vec<String>) -> Result<u64, NearbyError> {
+    pub fn send(&self, peer_id: String, paths: Vec<PathBuf>) -> Result<u64, NearbyError> {
         let addrs = self.inner.addrs_of(&peer_id).ok_or_else(|| NearbyError::UnknownPeer(peer_id.clone()))?;
         Ok(self.spawn_send(addrs, peer_id, paths))
     }
 
     /// [`send`](Self::send) to an address (`host:port`) instead of a discovered device: for a device the network does not list, and
     /// for tests.
-    pub fn send_to_address(&self, address: String, paths: Vec<String>) -> Result<u64, NearbyError> {
+    pub fn send_to_address(&self, address: String, paths: Vec<PathBuf>) -> Result<u64, NearbyError> {
         let addr: SocketAddr = address.parse().map_err(|_| NearbyError::UnknownPeer(address.clone()))?;
         Ok(self.spawn_send(vec![addr], String::new(), paths))
     }
 
-    fn spawn_send(&self, addrs: Vec<SocketAddr>, peer_id: String, paths: Vec<String>) -> u64 {
+    fn spawn_send(&self, addrs: Vec<SocketAddr>, peer_id: String, paths: Vec<PathBuf>) -> u64 {
         let tid = self.inner.next_id();
         let inner = self.inner.clone();
-        let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
         self.spawn(async move {
             let result = transfer::send(inner.clone(), tid, addrs, peer_id, paths).await;
             inner.listener.finished(tid, result);
@@ -574,13 +573,16 @@ impl Inner {
         self.trust.lock().unwrap_or_else(|e| e.into_inner()).trusts(fingerprint)
     }
 
-    pub(crate) fn trust_device(&self, id: &str, name: &str, fingerprint: &str) {
+    /// Keeps a device as trusted; false when it could not be written to the file, and so is not.
+    pub(crate) fn trust_device(&self, id: &str, name: &str, fingerprint: &str) -> bool {
         let name = if name.is_empty() { self.peers.lock().unwrap_or_else(|e| e.into_inner()).get(id).map(|s| s.name.clone()).unwrap_or_else(|| id.to_string()) } else { name.to_string() };
         let device = trust::TrustedDevice { id: id.to_string(), name, fingerprint: fingerprint.to_string(), ..Default::default() };
-        if let Err(e) = self.trust.lock().unwrap_or_else(|e| e.into_inner()).add(device) {
+        let kept = self.trust.lock().unwrap_or_else(|e| e.into_inner()).add(device);
+        if let Err(e) = &kept {
             log::warn!("nearby: cannot keep the trusted device: {e}");
         }
         self.notify_peers();
+        kept.is_ok()
     }
 
     /// Registers an offer and tells the listener; the receiver gets the user's answer (a folder, or None for no).
@@ -677,6 +679,9 @@ impl Inner {
             if !trusted && peers.len() >= MAX_PEERS && !peers.contains_key(&seen.id) {
                 return;
             }
+            if peers.get(&seen.id) == Some(&seen) {
+                return;
+            }
             peers.insert(seen.id.clone(), seen);
         }
         self.notify_peers();
@@ -710,7 +715,11 @@ impl Inner {
             // (a device that shows itself to its trusted devices only is listed by those alone)
             .filter(|p| p.trusted || peers.get(&p.id).is_some_and(|s| s.vis != "trusted"))
             .collect();
-        list.sort_by(|a, b| b.trusted.cmp(&a.trusted).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+        if list.len() > 32 {
+            list.sort_by_cached_key(|p| (std::cmp::Reverse(p.trusted), p.name.to_lowercase()));
+        } else {
+            list.sort_by(|a, b| b.trusted.cmp(&a.trusted).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+        }
         list
     }
 

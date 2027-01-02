@@ -535,6 +535,11 @@ fn with_module<T>(p: &Path, f: impl FnOnce(HMODULE) -> Option<T>) -> Option<T> {
     r
 }
 
+/// The manifest built into a program (`RT_MANIFEST` number 1), as its bytes; `None` when it has none.
+pub(crate) fn manifest_bytes(p: &Path) -> Option<Vec<u8>> {
+    with_module(p, |module| resource_bytes(module, &ResName::Id(1), windows::Win32::UI::WindowsAndMessaging::RT_MANIFEST))
+}
+
 /// The frame of a program's icon that fits `need`, decoded at its own size.
 fn program_frame(p: &Path, index: i32, need: u32) -> Option<Bgra> {
     with_module(p, |module| {
