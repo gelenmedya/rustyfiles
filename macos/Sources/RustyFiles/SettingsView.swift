@@ -278,7 +278,7 @@ enum SettingsContent {
             return pick(generalPool(), [
                 "A new tab opens", "Closing the last tab", "New tabs open beside the current one", "Always switch to a newly opened tab", "Open saved sessions in this window",
                 "Type in the address bar of a new tab", "The folder's path on tabs", "Close buttons on tabs", "Terminal button on tabs",
-                "Tabs as wide as their names", "Folders opened from other apps open in a new window",
+                "Tabs as wide as their names", "Folders opened from other apps",
                 "Switch to the tab that already shows a folder instead of opening another",
             ])
         case .twinPane:
@@ -595,9 +595,15 @@ extension SettingsContent {
                 title: String(localized: "Tabs as wide as their names"), detail: String(localized: "When off, all tabs are equally wide. When on, each tab fits its name, from 72 to 220 pixels."), icon: "move-horizontal",
                 control: .toggle(get: { AppSettings.tabsFitNames }, set: { AppSettings.tabsFitNames = $0 })),
             .card(
-                title: String(localized: "Folders opened from other apps open in a new window"),
-                detail: String(localized: "Off: they open as a tab in the front window."), icon: "app-window",
-                control: .toggle(get: { AppSettings.externalInNewWindow }, set: { AppSettings.externalInNewWindow = $0 })),
+                title: String(localized: "Folders opened from other apps"), detail: nil, icon: "app-window",
+                control: .choice(
+                    options: [
+                        ("tab", String(localized: "In a new tab")),
+                        ("replace", String(localized: "In the active tab")),
+                        ("window", String(localized: "In a new window")),
+                    ],
+                    get: { AppSettings.externalOpenMode.rawValue },
+                    set: { AppSettings.externalOpenMode = AppSettings.ExternalOpenMode(rawValue: $0) ?? .window })),
             .card(
                 title: String(localized: "Switch to the tab that already shows a folder instead of opening another"),
                 detail: String(localized: "For files and folders from other apps, such as Show in Finder. The file is selected there."), icon: "panel-top",

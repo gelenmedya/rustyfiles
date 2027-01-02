@@ -3065,7 +3065,7 @@ fn launch_window_card(p: &Palette, s: &Settings) -> AnyElement {
         p,
         L::AppWindow,
         t!("Başka programlardan açılan klasörler şurada açılsın"),
-        Some(t!("Win+E, masaüstü, bağlantılar ve diğer programlar. Yeni sekme tek pencerede tutar; yeni pencere her klasöre kendi penceresini verir.")),
+        Some(t!("Win+E, masaüstü, bağlantılar ve diğer programlar için kullanılacak sekmeyi veya pencereyi seçin.")),
         launch_window_control(p, s),
     )
 }
@@ -3075,8 +3075,13 @@ pub(crate) fn launch_window_control(p: &Palette, s: &Settings) -> AnyElement {
     dropdown("launch-newwin", p, s.launch_in_new_window, launch_window_choices(), |s, v| s.launch_in_new_window = v)
 }
 
-pub(crate) fn launch_window_choices() -> Vec<(bool, String)> {
-    vec![(false, t!("Yeni sekmede").to_string()), (true, t!("Yeni pencerede").to_string())]
+pub(crate) fn launch_window_choices() -> Vec<(settings::LaunchOpenMode, String)> {
+    use settings::LaunchOpenMode as Mode;
+    vec![
+        (Mode::Tab, t!("Yeni sekmede").to_string()),
+        (Mode::Replace, t!("Etkin sekmede").to_string()),
+        (Mode::Window, t!("Yeni pencerede").to_string()),
+    ]
 }
 
 /// Starting rustyfiles again with no folder (`reuse_window_on_launch`): the open window comes to the front instead of getting a Home tab.

@@ -5,6 +5,12 @@ import AppKit
 extension AppSettings {
     private static var d: UserDefaults { .standard }
 
+    enum ExternalOpenMode: String {
+        case tab
+        case replace
+        case window
+    }
+
     private static func flag(_ key: String, _ fallback: Bool) -> Bool {
         d.object(forKey: key) == nil ? fallback : d.bool(forKey: key)
     }
@@ -129,11 +135,19 @@ extension AppSettings {
         set { store(newValue, "switchToNewTab") }
     }
 
-    /// Folders opened from other apps (Dock, `open`, Finder's "Open With") get a window of their
-    /// own; off: a tab in the front window.
-    static var externalInNewWindow: Bool {
-        get { flag("externalInNewWindow", true) }
-        set { store(newValue, "externalInNewWindow") }
+    /// Folders opened from other apps (Dock, `open`, Finder's "Open With") choose a tab or window (#5452).
+    static var externalOpenMode: ExternalOpenMode {
+        get {
+            if let value = d.string(forKey: "externalOpenMode"), let mode = ExternalOpenMode(rawValue: value) {
+                return mode
+            }
+            // Keep the previous window preference until the user chooses a mode (#5452).
+            if flag("externalInNewWindow", true) {
+                return .window
+            }
+            return .tab
+        }
+        set { store(newValue.rawValue, "externalOpenMode") }
     }
 
     /// Files and folders opened from other apps go to a tab that already shows the folder
