@@ -42,6 +42,7 @@ mod convert_documents;
 mod aliases;
 mod app_icon;
 mod background;
+mod bottom_strip;
 mod background_picture;
 mod cut_marks;
 pub mod bench;

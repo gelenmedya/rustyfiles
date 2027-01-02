@@ -12,15 +12,14 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
-use rf_ui::{Icon, IconName as L, tokens::icon};
+use rf_ui::IconName as L;
 use gpui::*;
-use rf_ui::{FluentBuilder as _, h_flex};
 
+use crate::bottom_strip::Strip;
 use crate::folder_view::{FolderView, NotWatched};
 use crate::settings::{self, Settings};
 use crate::settings_nav::{Place, Sub};
 use crate::t;
-use crate::theme::{self, Palette};
 
 /// A notice that waits to be seen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,57 +139,26 @@ fn act_on_helper(update: bool, cx: &mut App) {
 }
 
 /// The notice's strip at the window's foot, when one waits.
-pub fn strip(p: &Palette, cx: &mut App) -> Option<AnyElement> {
-    let p = *p;
+pub fn strip(cx: &App) -> Option<Strip> {
     let notice = due(cx.global::<Settings>(), crate::admin_helper::OUTDATED.load(std::sync::atomic::Ordering::Relaxed))?;
     let (icon, text, off_label) = notice.texts();
+    let strip = Strip::new(icon, text);
     if notice == Notice::HelperUpdate {
-        return Some(
-            h_flex()
-                .flex_shrink_0()
-                .px_3()
-                .py_1()
-                .gap_2()
-                .items_center()
-                .border_t_1()
-                .border_color(p.divider)
-                .text_xs()
-                .text_color(p.text_secondary)
-                .child(Icon::new(icon).size(icon::XS).text_color(p.accent))
-                .child(div().flex_1().min_w_0().child(text))
-                .child(notice_button("helper-update", t!("Güncelle"), true, p).on_click(|_, _, cx| act_on_helper(true, cx)))
-                .child(notice_button("helper-off", off_label, false, p).on_click(|_, _, cx| act_on_helper(false, cx)))
-                .into_any_element(),
-        );
+        return Some(strip.button("helper-update", t!("Güncelle"), true, |_, cx| act_on_helper(true, cx)).button("helper-off", off_label, false, |_, cx| act_on_helper(false, cx)));
     }
-    let button = move |id: &'static str, label: &'static str, accent: bool| notice_button(id, label, accent, p);
-    Some(
-        h_flex()
-            .flex_shrink_0()
-            .px_3()
-            .py_1()
-            .gap_2()
-            .items_center()
-            .border_t_1()
-            .border_color(p.divider)
-            .text_xs()
-            .text_color(p.text_secondary)
-            .child(Icon::new(icon).size(icon::XS).text_color(p.accent))
-            .child(div().flex_1().min_w_0().child(text))
-            // (the seasonal strip offers something: its own button comes first and stands out)
-            .when(notice == Notice::Seasonal, |d| d.child(button("notice-offer", off_label, true).on_click(move |_, _, cx| settings::update(cx, |s| notice.answer(true, s)))))
-            .child(button("notice-ok", t!("Tamam"), notice != Notice::Seasonal).on_click(move |_, _, cx| settings::update(cx, |s| notice.answer(false, s))))
-            .child(button("notice-settings", t!("Ayarlar"), false).on_click(move |_, _, cx| {
-                settings::update(cx, |s| notice.answer(false, s));
-                // (deferred: this click runs inside the window's update, which Settings' own window update cannot nest in)
-                cx.defer(move |cx| {
-                    crate::settings_view::open_place(notice.place(), cx);
-                    crate::workspace::show_settings(cx);
-                });
-            }))
-            .when(notice != Notice::Seasonal, |d| d.child(button("notice-off", off_label, false).on_click(move |_, _, cx| settings::update(cx, |s| notice.answer(true, s)))))
-            .into_any_element(),
-    )
+    // (the seasonal strip offers something: its own button comes first and stands out)
+    let offers = notice == Notice::Seasonal;
+    let own = move |_: &mut Window, cx: &mut App| settings::update(cx, |s| notice.answer(true, s));
+    let strip = if offers { strip.button("notice-offer", off_label, true, own) } else { strip };
+    let strip = strip.button("notice-ok", t!("Tamam"), !offers, move |_, cx| settings::update(cx, |s| notice.answer(false, s))).button("notice-settings", t!("Ayarlar"), false, move |_, cx| {
+        settings::update(cx, |s| notice.answer(false, s));
+        // (deferred: this click runs inside the window's update, which Settings' own window update cannot nest in)
+        cx.defer(move |cx| {
+            crate::settings_view::open_place(notice.place(), cx);
+            crate::workspace::show_settings(cx);
+        });
+    });
+    Some(if offers { strip } else { strip.button("notice-off", off_label, false, own) })
 }
 
 /// The folders whose [`folder_strip`] was answered, until they are watched again or the program ends; true: also the one that says it is
@@ -241,8 +209,7 @@ fn unanswered<'a>(mut panes: impl Iterator<Item = &'a NotWatched>) -> Option<&'a
 /// The strip about a folder on the screen that could not be watched (issue 6346): what other programs change in it shows only after a
 /// refresh, and nothing said so. `panes`: the active one first. The view tries to watch it again by itself, Refresh does so at once, and
 /// the strip goes when that works. Answered with OK, it comes back for that folder only to say that the tries have ended.
-pub fn folder_strip<'a>(p: &Palette, panes: impl Iterator<Item = &'a Entity<FolderView>>, cx: &App) -> Option<AnyElement> {
-    let p = *p;
+pub fn folder_strip<'a>(panes: impl Iterator<Item = &'a Entity<FolderView>>, cx: &App) -> Option<Strip> {
     let mut panes: Vec<_> = panes.filter_map(|v| v.read(cx).not_watched().map(|n| (v, n))).collect();
     let n = unanswered(panes.iter().map(|(_, n)| *n))?;
     let n = n.clone();
@@ -251,43 +218,18 @@ pub fn folder_strip<'a>(p: &Palette, panes: impl Iterator<Item = &'a Entity<Fold
     panes.retain(|(_, other)| other.folder == n.folder);
     let refreshed: Vec<_> = panes.iter().map(|(v, _)| v.downgrade()).collect();
     Some(
-        h_flex()
-            .flex_shrink_0()
-            .px_3()
-            .py_1()
-            .gap_2()
-            .items_center()
-            .border_t_1()
-            .border_color(p.divider)
-            .text_xs()
-            .text_color(p.text_secondary)
-            .child(Icon::new(L::Info).size(icon::XS).text_color(p.accent))
-            .child(div().flex_1().min_w_0().child(text))
-            .child(notice_button("not-watched-refresh", t!("Yenile"), true, p).on_click(move |_, _, cx| {
+        Strip::new(L::Info, text)
+            .button("not-watched-refresh", t!("Yenile"), true, move |_, cx| {
                 for v in &refreshed {
                     let _ = v.update(cx, |v, cx| v.refresh(cx));
                 }
-            }))
-            .child(notice_button("not-watched-ok", t!("Tamam"), false, p).on_click(move |_, _, cx| {
+            })
+            .button("not-watched-ok", t!("Tamam"), false, move |_, cx| {
                 answer(&n);
                 // (another window may show the same folder)
                 cx.refresh_windows();
-            }))
-            .into_any_element(),
+            }),
     )
-}
-
-/// A text button of a notice strip.
-fn notice_button(id: &'static str, label: &'static str, accent: bool, p: Palette) -> Stateful<Div> {
-    rf_ui::a11y::button(div().id(id), label)
-        .px_2()
-        .py_0p5()
-        .flex_shrink_0()
-        .rounded(theme::RADIUS_SM)
-        .cursor_pointer()
-        .when(accent, |d| d.text_color(p.accent))
-        .hover(|st| st.bg(p.hover))
-        .child(label)
 }
 
 #[cfg(test)]

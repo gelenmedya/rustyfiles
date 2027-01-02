@@ -464,6 +464,7 @@ use rf_ui::{Icon, IconName as L, tokens::icon};
 use gpui::*;
 use rf_ui::{FluentBuilder as _, h_flex, v_flex};
 
+use crate::bottom_strip::Strip;
 use crate::settings::{self, BackdropPref};
 use crate::t;
 use crate::theme::{self, Palette};
@@ -917,8 +918,7 @@ pub fn wanted(t: Tip, cx: &mut App) {
 }
 
 /// The tip's strip at the window's foot, when one is due.
-pub fn strip(p: &Palette, busy: bool, cx: &mut App) -> Option<AnyElement> {
-    let p = *p;
+pub fn strip(busy: bool, cx: &mut App) -> Option<Strip> {
     // Disk usage walked a hard disk the helper would have read (admin_helper::fast_tree)
     if crate::admin_helper::WOULD_HELP.swap(false, Relaxed) {
         cx.defer(|cx| wanted(Tip::Admin, cx));
@@ -934,39 +934,16 @@ pub fn strip(p: &Palette, busy: bool, cx: &mut App) -> Option<AnyElement> {
     };
     let tip = due(s, &facts)?;
     let (icon, text, yes) = tip.texts();
-    let answer = move |id: &'static str, label: &'static str, take: bool| {
-        rf_ui::a11y::button(div().id(id), label)
-            .px_2()
-            .py_0p5()
-            .flex_shrink_0()
-            .rounded(theme::RADIUS_SM)
-            .cursor_pointer()
-            .when(take, |d| d.text_color(p.accent))
-            .hover(|st| st.bg(p.hover))
-            .child(label)
-            .on_click(move |_, window, cx| {
-                if take {
-                    tip.take(window, cx);
-                }
-                let now = chrono::Utc::now().timestamp_millis();
-                settings::update(cx, |s| answered(tip, s, now));
-            })
+    let answer = move |cx: &mut App| {
+        let now = chrono::Utc::now().timestamp_millis();
+        settings::update(cx, |s| answered(tip, s, now));
     };
     Some(
-        h_flex()
-            .flex_shrink_0()
-            .px_3()
-            .py_1()
-            .gap_2()
-            .items_center()
-            .border_t_1()
-            .border_color(p.divider)
-            .text_xs()
-            .text_color(p.text_secondary)
-            .child(Icon::new(icon).size(icon::XS).text_color(p.accent))
-            .child(div().flex_1().min_w_0().child(text))
-            .child(answer("tip-yes", yes, true))
-            .child(answer("tip-no", t!("Hayır"), false))
-            .into_any_element(),
+        Strip::new(icon, text)
+            .button("tip-yes", yes, true, move |window, cx| {
+                tip.take(window, cx);
+                answer(cx);
+            })
+            .button("tip-no", t!("Hayır"), false, move |_, cx| answer(cx)),
     )
 }

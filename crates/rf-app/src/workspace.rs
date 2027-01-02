@@ -14,6 +14,7 @@ use rf_core::{Location, format};
 use rf_ui::{FluentBuilder as _, h_flex, v_flex};
 
 use crate::actions::*;
+use crate::bottom_strip::Strip;
 use crate::folder_view::{FolderEvent, FolderView, GridStyle, ViewMode};
 use crate::image_cache::ImageCache;
 use crate::preview::Preview;
@@ -1197,6 +1198,8 @@ pub struct Workspace {
     tab_strip_w: f32,
     /// Tab being opened with an animation: (its view, a serial so each opening animates anew).
     tab_anim: Option<(Entity<FolderView>, u64)>,
+    /// The strips at the window's foot: notice or tip, star, coffee.
+    strips: [crate::bottom_strip::Slot; 3],
     tab_anim_serial: u64,
     /// The tab being opened is a NEW tab the user asked for (Ctrl+T, "+"): it is opened even when another tab already shows its folder.
     asked_new_tab: bool,
@@ -4125,6 +4128,7 @@ impl Workspace {
             list_area: Default::default(),
             tab_strip_w: 0.,
             tab_anim: None,
+            strips: Default::default(),
             tab_anim_serial: 0,
             asked_new_tab: false,
             tab_pane_card: None,
@@ -16909,38 +16913,15 @@ impl Render for Workspace {
         let footer_w = f32::from(window.viewport_size().width) - content_side_used - 10.0;
         let picker_footer = self.picker.clone().map(|pk| crate::picker::footer(self, &pk, &p, footer_w, window, cx));
         let star_strip = (self.picker.is_none() && crate::installer::star_due(cx.global::<crate::settings::Settings>())).then(|| {
-            let action = |id: &'static str, label: &'static str, star: bool| {
-                rf_ui::a11y::button(div().id(id), label)
-                    .px_2()
-                    .py_0p5()
-                    .rounded(theme::RADIUS_SM)
-                    .cursor_pointer()
-                    .when(star, |d| d.text_color(p.accent))
-                    .hover(|s| s.bg(p.hover))
-                    .child(label)
-                    .on_click(move |_, _, cx| {
-                        if star {
-                            std::thread::spawn(|| {
-                                let _ = rf_win::shell::open(std::path::Path::new(crate::installer::REPO));
-                            });
-                        }
-                        crate::settings::update(cx, crate::suggest::star_answered);
-                    })
-            };
-            h_flex()
-                .flex_shrink_0()
-                .px_3()
-                .py_1()
-                .gap_2()
-                .items_center()
-                .border_t_1()
-                .border_color(p.divider)
-                .text_xs()
-                .text_color(p.text_secondary)
-                .child(Icon::new(L::Star).size(icon::XS).text_color(p.accent))
-                .child(div().flex_1().child(t!("rustyfiles işinize yarıyor mu? GitHub'da bir yıldız, başkalarının da bulmasına yardım eder.")))
-                .child(action("star-yes", t!("Yıldız ver"), true))
-                .child(action("star-no", t!("Bir daha gösterme"), false))
+            let answer = |cx: &mut App| crate::settings::update(cx, crate::suggest::star_answered);
+            Strip::new(L::Star, t!("rustyfiles işinize yarıyor mu? GitHub'da bir yıldız, başkalarının da bulmasına yardım eder."))
+                .button("star-yes", t!("Yıldız ver"), true, move |_, cx| {
+                    std::thread::spawn(|| {
+                        let _ = rf_win::shell::open(std::path::Path::new(crate::installer::REPO));
+                    });
+                    answer(cx);
+                })
+                .button("star-no", t!("Bir daha gösterme"), false, move |_, cx| answer(cx))
         });
         // one suggestion at a time, when something on screen showed it would help (suggest.rs); never while a copy runs
         // (something rustyfiles turned on by itself is said first, once, in place of a tip: notices.rs)
@@ -16949,10 +16930,10 @@ impl Render for Workspace {
             let tab = &self.tabs[self.active];
             let active = tab.view();
             let panes = std::iter::once(active).chain(std::iter::once(&tab.left).chain(tab.right.as_ref()).filter(|v| *v != active));
-            let not_watched = crate::notices::folder_strip(&p, panes, cx);
-            not_watched.or_else(|| crate::notices::strip(&p, cx)).or_else(|| {
+            let not_watched = crate::notices::folder_strip(panes, cx);
+            not_watched.or_else(|| crate::notices::strip(cx)).or_else(|| {
                 let busy = self.ops.read(cx).running() > 0;
-                crate::suggest::strip(&p, busy, cx)
+                crate::suggest::strip(busy, cx)
             })
         } else {
             None
@@ -16962,48 +16943,30 @@ impl Render for Workspace {
             let s = cx.global::<crate::settings::Settings>();
             let all = crate::donate::messages(s.starts);
             let message = all[s.donate_seen as usize % all.len()].clone();
-            let action = |id: &'static str, label: &'static str, kind: u8| {
-                rf_ui::a11y::button(div().id(id), label)
-                    .px_2()
-                    .py_0p5()
-                    .flex_shrink_0()
-                    .rounded(theme::RADIUS_SM)
-                    .cursor_pointer()
-                    .when(kind == 0, |d| d.text_color(p.accent))
-                    .hover(|s| s.bg(p.hover))
-                    .child(label)
-                    .on_click(move |_, _, cx| {
-                        if kind == 0 {
-                            std::thread::spawn(|| {
-                                let _ = rf_win::shell::open(std::path::Path::new(crate::installer::DONATE));
-                            });
-                        }
-                        crate::settings::update(cx, |s| {
-                            s.strip_answered_ms = chrono::Utc::now().timestamp_millis();
-                            match kind {
-                                0 => crate::installer::donate_answered(s, true),
-                                1 => crate::installer::donate_answered(s, false),
-                                _ => s.donate_never = true,
-                            }
-                        });
-                    })
+            let answer = |kind: u8, cx: &mut App| {
+                crate::settings::update(cx, |s| {
+                    s.strip_answered_ms = chrono::Utc::now().timestamp_millis();
+                    match kind {
+                        0 => crate::installer::donate_answered(s, true),
+                        1 => crate::installer::donate_answered(s, false),
+                        _ => s.donate_never = true,
+                    }
+                });
             };
-            h_flex()
-                .flex_shrink_0()
-                .px_3()
-                .py_1()
-                .gap_2()
-                .items_center()
-                .border_t_1()
-                .border_color(p.divider)
-                .text_xs()
-                .text_color(p.text_secondary)
-                .child(Icon::new(L::Coffee).size(icon::XS).text_color(p.accent))
-                .child(div().flex_1().min_w_0().child(message))
-                .child(action("coffee-yes", t!("Kahve ısmarla"), 0))
-                .child(action("coffee-later", t!("Sonra"), 1))
-                .child(action("coffee-no", t!("Bir daha gösterme"), 2))
+            Strip::new(L::Coffee, message)
+                .button("coffee-yes", t!("Kahve ısmarla"), true, move |_, cx| {
+                    std::thread::spawn(|| {
+                        let _ = rf_win::shell::open(std::path::Path::new(crate::installer::DONATE));
+                    });
+                    answer(0, cx);
+                })
+                .button("coffee-later", t!("Sonra"), false, move |_, cx| answer(1, cx))
+                .button("coffee-no", t!("Bir daha gösterme"), false, move |_, cx| answer(2, cx))
         });
+        let [tip, star, donate] = &mut self.strips;
+        let tip_strip = tip.draw(tip_strip, &p, footer_w, window, cx);
+        let star_strip = star.draw(star_strip, &p, footer_w, window, cx);
+        let donate_strip = donate.draw(donate_strip, &p, footer_w, window, cx);
         // Taskbar title follows the custom tab name when set, otherwise the active folder. With a plain hyphen,
         // as Windows' own titles have ("Downloads - File Explorer"); the em dash was the odd one out on the taskbar
         // and in Alt+Tab (discussion 861, issue #4851).
