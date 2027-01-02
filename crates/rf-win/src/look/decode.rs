@@ -103,7 +103,7 @@ fn wic(path: &Path, max_side: u32) -> anyhow::Result<Decoded> {
     // (WIC finds one of the three planes of such a file: a red picture, issue 5334)
     if let Some(b) = super::avif_rgb::decode(path) {
         let (width, height) = (b.width, b.height);
-        return Ok(Decoded { source: DecodedSource::WindowsCodec, frames: vec![(super::avif_rgb::within(b, max_side), 0)], orientation: 1, exif: Vec::new(), width, height });
+        return Ok(Decoded { source: DecodedSource::WindowsCodec, frames: vec![(super::avif_rgb::within(b, max_side), 0)], orientation: 1, exif: Vec::new(), width, height, file_alpha: None });
     }
     use windows::Win32::Foundation::GENERIC_READ;
     use windows::Win32::Graphics::Imaging::*;
