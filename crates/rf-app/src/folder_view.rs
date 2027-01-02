@@ -1071,14 +1071,34 @@ struct RangeSel {
 
 /// The columns of a Grid row that a selection box from `x0` to `x1` touches (first, last), `None` when it is beside them. `width`: of the
 /// list, `pad`: the room before its first column. `rtl`: the engine mirrors the rows, so column 0 is at the right edge, while the
-/// pointer's coordinates stay as they are (issue 6126: a box over the items on the right selected the ones on the left).
-fn marquee_cols(x0: f32, x1: f32, pad: f32, width: f32, cw: f32, cols: usize, rtl: bool) -> Option<(usize, usize)> {
+/// pointer's coordinates stay as they are (issue 6126: a box over the items on the right selected the ones on the left). `more`: how
+/// much of a column's end is empty room that a box may start in (Settings › "Space between tiles", issue 4410).
+fn marquee_cols(x0: f32, x1: f32, pad: f32, width: f32, cw: f32, more: f32, cols: usize, rtl: bool) -> Option<(usize, usize)> {
     let (from, to) = if rtl { (width - pad - x1, width - pad - x0) } else { (x0 - pad, x1 - pad) };
     if to < 0. || cw <= 0. || cols == 0 {
         return None;
     }
-    let first = (from.max(0.) / cw) as usize;
+    let first = ((from + more).max(0.) / cw) as usize;
     let last = ((to / cw) as usize).min(cols - 1);
+    (first <= last).then_some((first, last))
+}
+
+/// The rows of the Grid that a selection box from `y0` to `y1` touches (first, last), counted from the first row's top; `None` when it
+/// is between two of them. `rh`: from row to row, `more`: how much of its end is empty room, as in [`marquee_cols`]. Rows past `last`
+/// hold nothing, so the box is named by the last row that does.
+fn marquee_rows(y0: f32, y1: f32, rh: f32, more: f32, last: usize) -> Option<(usize, usize)> {
+    let (first, last) = (((y0 + more).max(0.) / rh) as usize, ((y1 / rh) as usize).min(last));
+    (first <= last).then_some((first, last))
+}
+
+/// The same for the grouped Grid's lines, `unit` high each. `tiles`: how much of a row of tiles is tiles, from its top (the list rounds
+/// its lines to whole pixels, a row of tiles is not stretched).
+fn marquee_units(units: &[GridUnit], y0: f32, y1: f32, unit: f32, tiles: f32) -> Option<(usize, usize)> {
+    let mut first = (y0.max(0.) / unit) as usize;
+    let last = ((y1 / unit) as usize).min(units.len().saturating_sub(1));
+    while first <= last && matches!(units.get(first), Some(GridUnit::Tiles { part, .. }) if y0 >= (first - part) as f32 * unit + tiles) {
+        first += 1;
+    }
     (first <= last).then_some((first, last))
 }
 
@@ -1138,7 +1158,7 @@ mod marquee_ctrl_tests {
         let past = |x0, x1, rtl| super::box_past_rows(x0, x1, 400., 900., rtl);
         assert!(past(500., 700., false) && !past(390., 700., false) && !past(0., 20., false));
         assert!(past(100., 300., true) && !past(300., 510., true) && !past(600., 880., true));
-        let cols = |x0, x1, rtl| super::marquee_cols(x0, x1, 6., 500., 104., 4, rtl);
+        let cols = |x0, x1, rtl| super::marquee_cols(x0, x1, 6., 500., 104., 0., 4, rtl);
         assert_eq!(cols(10., 90., false), Some((0, 0)));
         assert_eq!(cols(100., 120., false), Some((0, 1)));
         assert_eq!(cols(0., 4., false), None, "in the room before the first column");
@@ -8477,26 +8497,37 @@ impl FolderView {
             GridStyle::Photos => px(photos::OTHER_W),
         }
     }
+    /// What Settings › "Space between tiles" adds to [`GRID_GAP`], in the Grid and the Cards (issue 4410).
+    fn grid_more_gap(&self) -> Pixels {
+        match self.grid_style {
+            GridStyle::Tiles | GridStyle::Cards => (px(crate::settings::grid_gap() as f32) - GRID_GAP).max(px(0.)),
+            GridStyle::List | GridStyle::Photos => px(0.),
+        }
+    }
+    fn grid_gap(&self) -> Pixels {
+        GRID_GAP + self.grid_more_gap()
+    }
     /// The width a tile of the Grid or the Cards is drawn with: the chosen size's, or with Settings › "Tiles fill the row" an equal
     /// share of the row, so that no empty strip is left at the right until one more tile fits (issue 3845).
     fn grid_cell_w(&self, cx: &App) -> Pixels {
         let w = self.grid_tile_w();
         let fill = matches!(self.grid_style, GridStyle::Tiles | GridStyle::Cards) && cx.global::<crate::settings::Settings>().grid_fill_width && !cx.global::<crate::settings::Settings>().grid_center;
-        if fill { px(filled_tile_w(f32::from(w), f32::from(self.content_width) - 12., self.grid_cols.max(1), f32::from(GRID_GAP))) } else { w }
+        if fill { px(filled_tile_w(f32::from(w), f32::from(self.content_width) - 12., self.grid_cols.max(1), f32::from(self.grid_gap()))) } else { w }
     }
     fn grid_center_offset(&mut self, cx: &App) -> Pixels {
         if !matches!(self.grid_style, GridStyle::Tiles | GridStyle::Cards) || !cx.global::<crate::settings::Settings>().grid_center { return px(0.); }
         // Keep columns aligned, centering the widest occupied row.
         let units = self.grid_grouped().then(|| self.grid_units_now());
         let cols = occupied_grid_cols(self.visible.len(), self.grid_cols.max(1), units.as_ref().map(|u| u.0.as_slice()));
-        px(centered_grid_offset(f32::from(self.content_width) - 12., f32::from(self.grid_cell_w(cx)), cols, f32::from(GRID_GAP)))
+        px(centered_grid_offset(f32::from(self.content_width) - 12., f32::from(self.grid_cell_w(cx)), cols, f32::from(self.grid_gap())))
     }
     /// How many tiles the Grid puts in a row at the width the list has now.
     fn grid_cols_now(&self) -> usize {
-        (((self.content_width - px(12.)) / (self.grid_tile_w() + GRID_GAP)).floor() as usize).max(1)
+        (((self.content_width - px(12.)) / (self.grid_tile_w() + self.grid_gap())).floor() as usize).max(1)
     }
+    /// From one row of tiles to the next.
     fn grid_row_h(&self) -> Pixels {
-        match self.grid_style {
+        self.grid_more_gap() + match self.grid_style {
             GridStyle::Photos => px(photos::OTHER_PITCH),
             // (the size line under the name, when it is on, is one more line of the name's height: issue 841)
             GridStyle::Tiles => px(tile_row_h(
@@ -9129,7 +9160,7 @@ impl FolderView {
         let alternating = cx.global::<crate::settings::Settings>().alternating_rows;
         let p = Palette::for_window(window);
         let cols = self.grid_cols.max(1);
-        let (tile_w, row_h, thumb_px) = (self.grid_cell_w(cx), self.grid_row_h(), self.grid_thumb_px());
+        let (tile_w, row_h, thumb_px) = (self.grid_cell_w(cx), self.grid_row_h() - self.grid_more_gap(), self.grid_thumb_px());
         let style = self.grid_style;
         let visual_px = match style {
             GridStyle::Tiles | GridStyle::Photos => px(thumb_px as f32 * TILE_VISUAL),
@@ -9183,7 +9214,7 @@ impl FolderView {
                 .w_full()
                 .px(center_offset)
                 .h(self.grid_row_h())
-                .gap(GRID_GAP)
+                .gap(self.grid_gap())
                 .items_start()
                 .when(striped, |d| d.child(list_stripe(&p, row_h).top_0().left_0().right_0()))
                 .when(go_on && start + len >= self.visible.len(), |d| d.child(stripes_below(&p, (start / cols) % 2 == 1, 4.)));
@@ -10766,7 +10797,9 @@ impl FolderView {
             }
             ViewMode::Grid => {
                 let (pt, pl) = (8.0, 6.0 + f32::from(self.grid_center_offset(cx)));
-                let cw = f32::from(self.grid_cell_w(cx) + GRID_GAP);
+                let cw = f32::from(self.grid_cell_w(cx) + self.grid_gap());
+                // (a wider gap is no part of the tile before it: a box started there touches nothing yet, issue 4410)
+                let more = f32::from(self.grid_more_gap());
                 let rh = f32::from(self.grid_row_h());
                 let cols = self.grid_cols.max(1);
                 // the list's own pitch for its lines, as Details takes it (issue 5105)
@@ -10797,10 +10830,9 @@ impl FolderView {
                     // lines one slice high: every row of tiles a slice of the band touches
                     let units = self.grid_units_now();
                     let unit = marquee_pitch(contents_h, units.0.len() + self.tail, f32::from(self.grid_slices().1));
-                    let u0 = ((y0 - pt).max(0.0) / unit) as usize;
-                    let u1 = (((y1 - pt) / unit) as usize).min(units.0.len().saturating_sub(1));
-                    match marquee_cols(x0, x1, pl, f32::from(self.content_width), cw, cols, gpui::layout_rtl()) {
-                        Some((c0, c1)) if u0 <= u1 => BandKey::Rect { kind: BandKind::GroupedGrid, r0: u0, r1: u1, c0, c1 },
+                    let touched = marquee_cols(x0, x1, pl, f32::from(self.content_width), cw, more, cols, gpui::layout_rtl());
+                    match (marquee_units(&units.0, y0 - pt, y1 - pt, unit, rh - more), touched) {
+                        (Some((r0, r1)), Some((c0, c1))) => BandKey::Rect { kind: BandKind::GroupedGrid, r0, r1, c0, c1 },
                         _ => BandKey::Empty,
                     }
                 } else {
@@ -10808,11 +10840,9 @@ impl FolderView {
                         return BandKey::Empty;
                     }
                     let rh = marquee_pitch(contents_h, n.div_ceil(cols) + self.tail, rh);
-                    let r0 = ((y0 - pt).max(0.0) / rh) as usize;
-                    // rows past the last item hold nothing, so the box is named by the last row that does
-                    let r1 = (((y1 - pt) / rh) as usize).min((n - 1) / cols);
-                    match marquee_cols(x0, x1, pl, f32::from(self.content_width), cw, cols, gpui::layout_rtl()) {
-                        Some((c0, c1)) if r0 <= r1 => BandKey::Rect { kind: BandKind::Grid { cols }, r0, r1, c0, c1 },
+                    let touched = marquee_cols(x0, x1, pl, f32::from(self.content_width), cw, more, cols, gpui::layout_rtl());
+                    match (marquee_rows(y0 - pt, y1 - pt, rh, more, (n - 1) / cols), touched) {
+                        (Some((r0, r1)), Some((c0, c1))) => BandKey::Rect { kind: BandKind::Grid { cols }, r0, r1, c0, c1 },
                         _ => BandKey::Empty,
                     }
                 }
@@ -16755,10 +16785,41 @@ mod tile_tests {
         assert_eq!(centered_grid_offset(80., 100., 1, 4.), 0.);
         assert_eq!(centered_grid_offset(500., 100., 0, 4.), 0.);
         let pad = 6. + offset;
-        assert_eq!(marquee_cols(103., 110., pad, 512., 104., 3, false), Some((0, 0)));
-        assert_eq!(marquee_cols(403., 410., pad, 512., 104., 3, true), Some((0, 0)));
-        assert_eq!(marquee_cols(10., 90., pad, 512., 104., 3, false), None);
-        assert_eq!(marquee_cols(422., 500., pad, 512., 104., 3, true), None);
+        assert_eq!(marquee_cols(103., 110., pad, 512., 104., 0., 3, false), Some((0, 0)));
+        assert_eq!(marquee_cols(403., 410., pad, 512., 104., 0., 3, true), Some((0, 0)));
+        assert_eq!(marquee_cols(10., 90., pad, 512., 104., 0., 3, false), None);
+        assert_eq!(marquee_cols(422., 500., pad, 512., 104., 0., 3, true), None);
+        // tiles of 100 px with 20 between them: a box in the empty room touches neither neighbour (issue 4410)
+        assert_eq!(marquee_cols(111., 121., 6., 512., 120., 16., 3, false), None);
+        assert_eq!(marquee_cols(391., 401., 6., 512., 120., 16., 3, true), None);
+        assert_eq!(marquee_cols(111., 130., 6., 512., 120., 16., 3, false), Some((1, 1)));
+        assert_eq!(marquee_cols(100., 130., 6., 512., 120., 16., 3, false), Some((0, 1)));
+    }
+    /// Issue 4410: the empty room between two rows is no part of the row above it.
+    #[test]
+    fn a_box_between_two_rows_of_tiles_touches_neither() {
+        use super::{GridUnit, marquee_rows, marquee_units};
+        // rows of 100 px with 20 more between them, the last one is row 3
+        let rows = |y0, y1| marquee_rows(y0, y1, 120., 20., 3);
+        assert_eq!(rows(105., 115.), None);
+        assert_eq!(rows(105., 125.), Some((1, 1)), "down into the next row");
+        assert_eq!(rows(95., 115.), Some((0, 0)), "up into the row above");
+        assert_eq!(rows(95., 245.), Some((0, 2)));
+        assert_eq!(rows(-8., 5.), Some((0, 0)), "from above the first row");
+        assert_eq!(rows(470., 900.), None, "under the last row");
+        assert_eq!(marquee_rows(105., 115., 120., 0., 3), Some((0, 0)), "no more room than ever: the row goes on to the next one");
+        // grouped, in lines of 30: a header, two rows of tiles four lines high, a header, one more row
+        let row = |start: usize| (0..4).map(move |part| GridUnit::Tiles { start, len: 2, part });
+        let header = || GridUnit::Header("group".into(), 2);
+        let units: Vec<GridUnit> = [header()].into_iter().chain(row(0)).chain(row(2)).chain([header()]).chain(row(4)).collect();
+        let lines = |y0, y1| marquee_units(&units, y0, y1, 30., 100.);
+        assert_eq!(lines(135., 145.), None, "between the first two rows");
+        assert_eq!(lines(135., 155.), Some((5, 5)), "down into the second");
+        assert_eq!(lines(125., 145.), Some((4, 4)), "up into the first");
+        assert_eq!(lines(255., 275.), Some((9, 9)), "from under a group onto the next header: no tile");
+        assert_eq!(lines(5., 35.), Some((0, 1)), "from a header into its first row");
+        assert_eq!(lines(415., 900.), None, "under the last row");
+        assert_eq!(marquee_units(&units, 135., 145., 30., 120.), Some((4, 4)), "no more room than ever");
     }
     #[test]
     fn centered_grid_uses_widest_occupied_row() {

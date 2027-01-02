@@ -5738,6 +5738,13 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             sw("grid-fill-width", p, s.grid_fill_width, |s, v| { s.grid_fill_width = v; if v { s.grid_center = false; } }),
         )),
         (ag(AppearanceGroup::Files), card(p, L::MoveHorizontal, t!("Döşemeleri ortala"), None, sw("grid-center", p, s.grid_center, |s, v| { s.grid_center = v; if v { s.grid_fill_width = false; } }))),
+        (ag(AppearanceGroup::Files), card(
+            p,
+            L::LayoutGrid,
+            t!("Döşemelerin arası"),
+            Some(t!("Izgara ve Kartlar'da öğelerin arasındaki boş yer: sağ tıklamak ya da seçim kutusu başlatmak için")),
+            dropdown("grid-gap", p, s.grid_gap.clamp(4, 48), [4u8, 12, 20, 32].map(|v| (v, format!("{v} px"))).to_vec(), |s, v| s.grid_gap = v),
+        )),
         (ag(AppearanceGroup::Window), card(
             p,
             L::Image,

@@ -1934,6 +1934,9 @@ pub struct Settings {
     pub grid_fill_width: bool,
     /// Center the Grid and Cards columns when they do not fill the row (issue 6027).
     pub grid_center: bool,
+    /// The empty room between the items of the Grid and the Cards, in px (4 to 48; issue 4410: too little of it to right-click or to
+    /// start a selection box).
+    pub grid_gap: u8,
     /// A small play mark on a video's thumbnail in the grid, so that it is told from a picture (issue 452).
     pub video_badge: bool,
     /// The play mark small, in the bottom-left corner of the video's picture instead of large in its middle (off). Discussion 928:
@@ -3456,6 +3459,7 @@ impl Default for Settings {
             tile_size_line: false,
             grid_fill_width: false,
             grid_center: false,
+            grid_gap: 4,
             video_badge: true,
             video_badge_corner: false,
             gif_badge: false,
@@ -4214,6 +4218,13 @@ pub fn tile_name_lines() -> u8 {
 pub fn tile_size_line() -> bool {
     TILE_SIZE_LINE.load(std::sync::atomic::Ordering::Relaxed)
 }
+
+/// The room between the items of the Grid and the Cards in px (`Settings::grid_gap`).
+pub fn grid_gap() -> u8 {
+    GRID_GAP.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub static GRID_GAP: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(4);
 
 pub static TILE_SIZE_LINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
