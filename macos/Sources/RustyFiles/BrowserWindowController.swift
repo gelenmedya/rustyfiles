@@ -228,10 +228,16 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     private let leftPath = PanePathStrip(), rightPath = PanePathStrip()
     private var lastPaneArea: NSRect = .zero
     /// The left pane's share of a dual pane's width, kept across starts (0.5: half each).
-    private var paneShare: CGFloat = {
-        let v = UserDefaults.standard.double(forKey: "paneShare")
-        return v > 0.1 && v < 0.9 ? v : 0.5
-    }()
+    /// Linked panes have their own, the list narrower than the tiles.
+    private var shares = [false: storedShare("paneShare", 0.5), true: storedShare("linkedPaneShare", 0.3)]
+    private var paneShare: CGFloat {
+        get { shares[linked]! }
+        set { shares[linked] = newValue }
+    }
+    private static func storedShare(_ key: String, _ fallback: CGFloat) -> CGFloat {
+        let v = UserDefaults.standard.double(forKey: key)
+        return v > 0.1 && v < 0.9 ? v : fallback
+    }
     /// The left (or only) pane, and the right one of a dual pane.
     let leftList = FileListController()
     let rightList = FileListController()
@@ -242,6 +248,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     private var rightActive = false
     private var dual: Bool { tabs.indices.contains(active) && tabs[active].right != nil }
     var isDualPane: Bool { dual }
+    /// Settings › List on the left, tiles on the right: the right pane follows the left one.
+    private var linked: Bool { dual && AppSettings.linkedPanes }
+    /// The pane that goes to another place: the one with the keyboard; of linked panes always the list.
+    private var lead: BrowserTab { linked ? tabs[active] : tab }
     /// The pane that has the keyboard: what the address bar, the menus and the keys act on.
     var list: FileListController { dual && rightActive ? rightList : leftList }
     private var tab: BrowserTab { dual && rightActive ? tabs[active].right! : tabs[active] }
@@ -312,9 +322,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             if let x, length > 0 {
                 self.paneShare = min(max((x - start - 3) / (length - 6), 0.15), 0.85)
             } else {
-                self.paneShare = 0.5
+                self.paneShare = self.linked ? 0.3 : 0.5
             }
-            UserDefaults.standard.set(Double(self.paneShare), forKey: "paneShare")
+            UserDefaults.standard.set(Double(self.paneShare), forKey: self.linked ? "linkedPaneShare" : "paneShare")
             self.root.needsLayout = true
         }
         rightList.card.isHidden = true
@@ -392,7 +402,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             lastPaneArea = area
         } else if dual {
             // two cards side by side, 6 apart (workspace.rs dual pane); the gap moves the split
-            let w = floor(min(max((area.width - 6) * paneShare, 240), area.width - 6 - 240))
+            let w = floor(min(max((area.width - 6) * paneShare, linked ? 270 : 240), area.width - 6 - 240))
             let strip: CGFloat = paths ? 22 : 0
             let cards = NSRect(x: area.minX, y: area.minY + strip, width: area.width, height: area.height - strip)
             leftList.card.frame = NSRect(x: cards.minX, y: cards.minY, width: w, height: cards.height)
@@ -451,6 +461,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         if key == "interfacePercent" { applyScale() }
         if key == "tabPath" || key == "tabCloseButtons" || key == "tabsFitNames" || key == "tabTerminal" || key == "dualPaneTabTitles" { refreshTabs() }
         if key == "dualPanePaths" || key == "dualStacked" || key == "bookmarksBar" || key == "support" { root.needsLayout = true }
+        if key == "linkedPanes" {
+            root.needsLayout = true
+            placeLayouts()
+            follow()
+        }
         if key == "compactWindow" {
             [leftList, rightList].forEach { $0.card.applyCompact(); $0.card.needsLayout = true }
             root.needsLayout = true
@@ -553,11 +568,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             // a folder opened from the sidebar takes the keyboard: the arrows work in the list at
             // once (the sidebar is mouse-only and would stay first responder); Columns marks its first row
             let opensFolder = url.isFileURL && item.kind != .trash
-            if item.kind == .drive, url.standardizedFileURL == self.tab.url, self.tab.error != nil {
+            let tab = self.lead
+            if item.kind == .drive, url.standardizedFileURL == tab.url, tab.error != nil {
                 // A drive may have become readable since the first attempt.
-                self.tab.error = nil
-                if self.list.viewMode == .columns { self.list.selectFirstIn = self.tab.url }
-                self.load(self.tab)
+                tab.error = nil
+                if self.list.viewMode == .columns { self.list.selectFirstIn = tab.url }
+                self.load(tab)
             } else {
                 self.navigateTakingKeyboard(to: url, markFirst: opensFolder)
             }
@@ -613,6 +629,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             }
         }
         l.onFocus = { [weak self] in self?.focusPane(right: right) }
+        if !right { l.onPicked = { [weak self] in self?.markPicked() } }
         l.onOpenFolder = { url in pane { $0.navigate(to: url) }() }
         l.onColumnFolder = { url in pane { $0.navigateTakingKeyboard(to: url, markFirst: true, markOrigin: true) }() }
         l.onColumnFile = { url in pane { $0.navigateTakingKeyboard(to: url.deletingLastPathComponent(), selecting: url.lastPathComponent, markFirst: false) }() }
@@ -694,17 +711,62 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             saveTabState()
             let r = BrowserTab(url: tab.isPage ? FileManager.default.homeDirectoryForCurrentUser : tab.url)
             t.right = r
-            rightActive = true
+            // (linked: the list on the left keeps the keyboard)
+            rightActive = !linked
             root.needsLayout = true
             // shown now, not at the next layout: a search shown again takes the keyboard at once, and AppKit gives the
             // keyboard of a hidden list to the other pane, which then was the active one
             rightList.card.isHidden = false
+            placeLayouts()
             load(r)
             updateChrome()
             refreshTabs()
         }
         leftList.updateCommands()
         rightList.updateCommands()
+    }
+
+    /// Linked panes: a compact list at the left, tiles that all fit at the right; else both as the settings say.
+    private func placeLayouts() {
+        leftList.paneMode = linked ? .details : nil
+        rightList.paneMode = linked ? .tiles : nil
+    }
+
+    /// Linked panes: the right pane shows the folder the left one is in, once that is listed. The
+    /// keyboard stays where it is. (Home, a search and the like open in the list only.)
+    private func follow() {
+        guard linked, let r = tabs[active].right else { return }
+        let l = tabs[active]
+        guard !l.isPage, l.searchSpec == nil else {
+            // (not while a search is being typed)
+            if navBar.omnibar.mode != .filter { focusPane(right: false) }
+            return
+        }
+        guard l.folder != nil || l.error != nil, l.url != r.url || (l.error == nil && r.error != nil) else { return }
+        r.back = l.back
+        r.forward = l.forward
+        r.url = l.url
+        r.selection = l.selection
+        r.scrollY = nil
+        r.error = l.error
+        // (what the list could not open is not tried again: an archive would ask for its password twice)
+        if r.error == nil {
+            load(r)
+        } else {
+            r.loadID += 1
+            r.cancelLoadingDelay()
+            refreshPane(r)
+        }
+        // (the path above the pane)
+        root.needsLayout = true
+        refreshTabs()
+    }
+
+    /// Linked panes: the item picked in the list, a file or a folder, is marked among the tiles.
+    private func markPicked() {
+        let names = leftList.selectedNames
+        guard linked, names.count == 1, leftList.url == rightList.url else { return }
+        rightList.mark(names)
     }
 
     // MARK: tabs
@@ -759,6 +821,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         if !dual { rightActive = false }
         root.needsLayout = true
         for (t, l) in panes { show(t, in: l) }
+        follow()
         watch()
         updateChrome()
         list.focus()
@@ -769,6 +832,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         // the list still has the text and the turning arc of the tab it showed before
         l.status.performance = t.performance
         l.status.searching = false
+        placeLayouts()
         if t.isSettings {
             l.showSettings()
         } else if t.isHome {
@@ -799,6 +863,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         guard let l = listFor(t) else { return }
         let hadKeyboard = l.isFocused
         show(t, in: l)
+        if t === tabs[active] { follow() }
         if t === tab {
             watch()
             updateChrome()
@@ -1186,7 +1251,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     }
 
     func navigate(to url: URL, selecting name: String? = nil) {
-        let url = url.isFileURL ? url.standardizedFileURL : url
+        let url = url.isFileURL ? url.standardizedFileURL : url, tab = lead
         guard url != tab.url else { return }
         // Settings always gets a single pane: asked for from a split tab, it opens in a tab of
         // its own, as on Windows (a pane showing Settings could not be left again, issue 969)
@@ -1318,7 +1383,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     /// The search while the filter box is still being typed in: the page changes to the search of
     /// what is typed so far, in place (one history step for the whole search, the box stays open).
     func liveSearch(_ query: String) {
-        let q = query.trimmingCharacters(in: .whitespaces)
+        let q = query.trimmingCharacters(in: .whitespaces), tab = lead
         let url: URL
         if q.isEmpty {
             guard let s = tab.searchSpec else { return }
@@ -1724,6 +1789,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     // MARK: actions (menus, buttons, keys)
 
     @objc func goBack(_ sender: Any?) {
+        let tab = lead
         guard let url = tab.back.popLast() else { return }
         saveTabState()
         tab.forward.append(tab.url)
@@ -1735,6 +1801,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     }
 
     @objc func goForward(_ sender: Any?) {
+        let tab = lead
         guard let url = tab.forward.popLast() else { return }
         saveTabState()
         tab.back.append(tab.url)
@@ -1748,6 +1815,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     @objc func goUp(_ sender: Any?) { goUp(sender, alwaysSelecting: false) }
 
     func goUp(_ sender: Any?, alwaysSelecting: Bool) {
+        let tab = lead
         // Settings goes up to Home, as on Windows
         if tab.isSettings || tab.isDownloads { return goHome(sender) }
         if tab.isHome { return }

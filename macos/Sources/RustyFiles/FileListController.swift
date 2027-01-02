@@ -64,6 +64,24 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         // the tag dots are read for the Details view only
         didSet { if viewMode == .details, oldValue != .details, let url { loadColumnData(url, same: true) } }
     }
+    /// Settings › List on the left, tiles on the right: the layout this pane starts with, its own whatever
+    /// the settings and the folders say. Another one picked by hand holds for this pane and is not remembered.
+    var paneMode: ViewMode? {
+        didSet {
+            guard paneMode != oldValue else { return }
+            fitsTiles = paneMode == .tiles && UserDefaults.standard.object(forKey: "fitTiles") as? Bool ?? true
+            rowHeightChanged()
+            setViewMode(paneMode ?? AppSettings.defaultView, byHand: false, remember: false)
+            applyViewMode()
+        }
+    }
+    /// The list beside the tiles is always the compact one.
+    var rowHeight: CGFloat { paneMode == .details ? min(Metrics.rowHeight, 24) : Metrics.rowHeight }
+    /// The tiles take the largest size at which every item is in view, until one is chosen by hand.
+    /// Which of the two is remembered, as the size itself is.
+    var fitsTiles = false { didSet { if paneMode == .tiles { UserDefaults.standard.set(fitsTiles, forKey: "fitTiles") } } }
+    private(set) var tileFit: TileFit?
+    var cellSize: NSSize { tileFit?.cell ?? viewMode.cellSize }
     /// The Settings page, shown in the card in place of the folder.
     private(set) var settingsView: SettingsView?
     /// The Home page, the same way.
@@ -521,6 +539,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         } else {
             tileScroll.frame = NSRect(x: 0, y: barH, width: b.width, height: b.height - statusH - barH)
         }
+        fitTiles()
         if listByColumns || isGallery {
             // List: filled column by column, each column as wide as its longest name
             if tileLayout.scrollDirection != .horizontal || tileLayout.sectionInset.right != TileMetrics.padX + Self.tailRoom {
@@ -535,13 +554,14 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
                 tileLayout.invalidateLayout()
             }
         } else {
-            if tileLayout.scrollDirection != .vertical {
+            let bottom = TileMetrics.padY + (tileFit?.all == true ? 0 : Self.tailRoom)
+            if tileLayout.scrollDirection != .vertical || tileLayout.sectionInset.bottom != bottom {
                 tileLayout.scrollDirection = .vertical
-                tileLayout.sectionInset.bottom = TileMetrics.padY + Self.tailRoom
+                tileLayout.sectionInset.bottom = bottom
                 tileLayout.invalidateLayout()
             }
             // as many columns as fit, left-aligned with 4 between them (not spread out)
-            let cellW = viewMode.cellSize.width
+            let cellW = cellSize.width
             let cols = max(Int((b.width - 2 * TileMetrics.padX + TileMetrics.gap) / (cellW + TileMetrics.gap)), 1)
             let used = CGFloat(cols) * (cellW + TileMetrics.gap) - TileMetrics.gap
             let right = max(b.width - TileMetrics.padX - used, TileMetrics.padX)
@@ -624,18 +644,23 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         measure()
         let avail = max(scroll.contentSize.width, 200)
         var others: CGFloat = 0
+        // the narrow list of linked panes: the name first, beside it the first columns there is room for
+        var full = false
         for c in table.tableColumns {
-            guard let col = ListColumn(rawValue: c.identifier.rawValue), col != .name, !c.isHidden else { continue }
+            guard let col = ListColumn(rawValue: c.identifier.rawValue), col != .name, viewMode == .details || !c.isHidden else { continue }
             var width = ColumnWidths.get(col) ?? measured[col] ?? col.defaultWidth
             if c == table.tableColumns.last { width += geometry.trail }
             if abs(c.width - width) > 0.5 { c.width = width }
+            if paneMode == .details, avail - others - width < 220 { full = true }
+            if viewMode == .details, c.isHidden != full { c.isHidden = full }
+            if full { continue }
             others += width
         }
         if let name = table.tableColumns.first {
             let width = max(avail - others, 120 + ListGeometry.lead)
             if abs(name.width - width) > 0.5 { name.width = width }
         }
-        if abs(table.frame.width - avail) > 0.5 { table.setFrameSize(NSSize(width: max(avail, table.tableColumns.reduce(0) { $0 + $1.width }), height: table.frame.height)) }
+        if abs(table.frame.width - avail) > 0.5 { table.setFrameSize(NSSize(width: max(avail, table.tableColumns.reduce(0) { $0 + ($1.isHidden ? 0 : $1.width) }), height: table.frame.height)) }
         header.needsDisplay = true
     }
 
@@ -646,10 +671,16 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
 
     // MARK: view mode
 
-    func setViewMode(_ mode: ViewMode, byHand: Bool = true) {
+    func setViewMode(_ mode: ViewMode, byHand: Bool = true, remember: Bool = true) {
+        let remember = remember && paneMode == nil
+        // Tiles picked again: the size that fits is back
+        if byHand, paneMode == .tiles, mode == .tiles, !fitsTiles {
+            fitsTiles = true
+            tileSizeChanged()
+        }
         // A view picked by hand holds this folder while Adaptive is on (#3689).
         // Picking the view already shown counts too.
-        if byHand, AppSettings.adaptiveLayout, archive == nil, let url, url.isFileURL {
+        if byHand, remember, AppSettings.adaptiveLayout, archive == nil, let url, url.isFileURL {
             AdaptiveManualViews.set(url, mode)
         }
         guard mode != viewMode else { return }
@@ -657,8 +688,8 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         let wasFocused = isFocused
         viewMode = mode
         // one layout everywhere: it becomes the default; else this folder remembers it
-        if AppSettings.syncLayout { UserDefaults.standard.set(mode.rawValue, forKey: "viewMode") }
-        rememberLayout()
+        if remember, AppSettings.syncLayout { UserDefaults.standard.set(mode.rawValue, forKey: "viewMode") }
+        if remember { rememberLayout() }
         applyViewMode()
         reloadItems()
         selectRows(keep, scrollToFirst: true)
@@ -683,12 +714,45 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         if viewMode == .gallery { updateGalleryStage() }
         card.needsLayout = true
         // the grid's cells take the style's size
-        let size = viewMode.cellSize
-        if tileLayout.itemSize != size {
-            tileLayout.itemSize = size
-            tileLayout.invalidateLayout()
-            card.needsLayout = true
+        fitTiles()
+        takeCellSize()
+    }
+
+    private func takeCellSize() {
+        guard tileLayout.itemSize != cellSize else { return }
+        tileLayout.itemSize = cellSize
+        tileLayout.invalidateLayout()
+        card.needsLayout = true
+    }
+
+    /// The size at which every item is in view, for the room and the items there are now.
+    private func fitTiles() {
+        let was = tileFit
+        if fitsTiles, viewMode == .tiles, tileScroll.frame.width > 0 {
+            let counts = (0..<numberOfSections(in: tiles)).map { collectionView(tiles, numberOfItemsInSection: $0) }
+            tileFit = TileFit(counts: counts, header: gridTitles.isEmpty ? 0 : GroupMetrics.header, in: tileScroll.frame.size)
+        } else {
+            tileFit = nil
         }
+        guard tileFit != was else { return }
+        takeCellSize()
+        // the tiles on screen keep their pictures; only much larger ones are asked for again
+        for case let item as TileItem in tiles.visibleItems() {
+            item.tile.needsLayout = true
+            item.onLargerPicture?()
+        }
+    }
+
+    private func rowHeightChanged() {
+        table.rowHeight = rowHeight
+        listLens.cornerRadius = rowHeight / 2
+    }
+
+    /// Selects the items with these names, as far as they are here, and brings the first into view.
+    func mark(_ names: [String]) {
+        guard let folder else { return }
+        selectRows(IndexSet(names.compactMap { folder.rowOf(name: $0).map(Int.init) }), scrollToFirst: true)
+        selectionChanged()
     }
 
     /// The selected rows of whichever view is showing.
@@ -738,6 +802,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         Self.volumeUsedCache.removeAll()
         computeGroups()
         listWidths = nil
+        fitTiles()
         switch viewMode {
         case .details, .columns: table.reloadData()
         case .tiles, .cards, .list, .gallery: tiles.reloadData()
@@ -940,6 +1005,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             setShowSystemFiles(show: AppSettings.showSystemFiles)
             rearrange()
         case "viewMode":
+            if paneMode != nil { break }
             if settingsView?.isHidden ?? true {
                 setViewMode(AppSettings.defaultView, byHand: false)
             } else {
@@ -967,8 +1033,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         case "listBackground", "listImage", "listImageVisibility":
             card.applyBackground()
         case "compactItems":
-            table.rowHeight = Metrics.rowHeight
-            listLens.cornerRadius = Metrics.rowHeight / 2
+            rowHeightChanged()
             tileSizeChanged()
             reloadItems()
             placeListLens(animated: false)
@@ -978,7 +1043,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             placeListLens(animated: false)
             scroll.needsDisplay = true
         case "fontFamily", "textPercent":
-            table.rowHeight = Metrics.rowHeight
+            table.rowHeight = rowHeight
             reloadItems()
             scroll.needsDisplay = true
             card.needsLayout = true
@@ -1014,7 +1079,8 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         if card.subviews.contains(privacyButton) { privacyButton.isHidden = true }
         header.sortKey = sortKey
         header.ascending = ascending
-        if !same { ThumbnailCache.shared.forget(under: url.path) }
+        // (linked panes open the same folders again and again: their pictures are kept)
+        if !same, paneMode == nil { ThumbnailCache.shared.forget(under: url.path) }
         applyColumnWidths()
         reloadItems()
         // the table takes its new height now, not at the next layout: a list that got shorter
@@ -1647,6 +1713,14 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             setViewMode(.tiles)
             return
         }
+        if let fit = tileFit {
+            // from the size that fits to the next chosen one
+            let sizes = TileMetrics.sizes.map(\.0)
+            let next = delta > 0 ? sizes.firstIndex { $0 > fit.side } : sizes.lastIndex { $0 < fit.side }
+            fitsTiles = false
+            UserDefaults.standard.set(next ?? (delta > 0 ? sizes.count - 1 : 0), forKey: "tileSize")
+            return tileSizeChanged()
+        }
         if delta < 0 && size == 0 { return setViewMode(.details) }
         let n = min(max(size + delta, 0), TileMetrics.sizes.count - 1)
         guard n != size else { return }
@@ -1711,8 +1785,6 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     }
 
     func tileSizeChanged() {
-        // the pictures are asked for again at the new size
-        ThumbnailCache.shared.clear()
         applyViewMode()
         if viewMode == .tiles { tiles.reloadData() }
     }
@@ -2011,8 +2083,13 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         if AppSettings.doubleClickEmptyGoesUp, archive != nil || url != nil { onGoUp?() }
     }
 
+    /// An item was picked in the list with a click or a key. Not for a selection made otherwise
+    /// (a drag's start, a folder listed again).
+    var onPicked: (() -> Void)?
+
     /// Files › Open items with a single click: a plain click (no ⌘ or ⇧) opens.
     @objc private func singleClicked(_ sender: Any?) {
+        if table.clickedRow >= 0 { onPicked?() }
         singleClickRow(table.clickedRow)
     }
 
@@ -2702,7 +2779,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
                     cell.imageView?.image = isLink ? display.withLinkBadge(thumb) : thumb
                 } else {
                     let scale = tableView.window?.backingScaleFactor ?? 2
-                    ThumbnailCache.shared.request(path, key: thumbKey, scale: scale) { [weak cell, weak self] image in
+                    ThumbnailCache.shared.request(path, key: thumbKey, side: TileMetrics.visual, scale: scale) { [weak cell, weak self] image in
                         guard let self, let cell, cell.thumbPath == thumbKey else { return }
                         cell.imageView?.image = isLink ? self.display.withLinkBadge(image) : image
                     }
@@ -3110,7 +3187,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     }
 
     func collectionView(_ collectionView: NSCollectionView, layout collectionViewLayout: NSCollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> NSSize {
-        let size = viewMode.cellSize
+        let size = cellSize
         guard listByColumns else { return size }
         return NSSize(width: listColumnWidth(indexPath.item / listRowsPerColumn), height: size.height)
     }
@@ -3173,8 +3250,14 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         tile.isVideo = !entry.isDir && (UTType(filenameExtension: (entry.name as NSString).pathExtension)?.conforms(to: .movie) ?? false)
         tile.alphaValue = entry.hidden || Clipboard.isCut(path) ? 0.6 : 1
         tile.isSelected = item.isSelected
-        tile.detailTip = AppSettings.hoverDetails ? { [weak self] in self?.hoverDetails(row: row) } : nil
+        // (a tile without its name says it there)
+        tile.detailTip = AppSettings.hoverDetails || tileFit?.named == false ? { [weak self] in
+            guard let self else { return nil }
+            let name = self.tileFit?.named == false ? self.display.name(entry) : nil
+            return [name, AppSettings.hoverDetails ? self.hoverDetails(row: row) : nil].compactMap { $0 }.joined(separator: "\n")
+        } : nil
         tile.onStripedLine = { [weak self, weak item] in item.map { self?.onStripedLine($0) ?? false } ?? false }
+        tile.fit = { [weak self] in self?.tileFit }
         let thumbKey = ThumbnailCache.key(path, size: entry.size, modifiedMs: entry.modifiedMs)
         item.thumbKey = thumbKey
         let isLink = entry.link
@@ -3184,25 +3267,27 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         } else {
             tile.picture.image = display.icon(entry, path: path)
             tile.isThumbnail = false
-            if !entry.isDir && AppSettings.showThumbnails && archive == nil {
-                let scale = collectionView.window?.backingScaleFactor ?? 2
-                ThumbnailCache.shared.request(path, key: thumbKey, scale: scale) { [weak item, weak self] image in
-                    guard let self, let item, item.thumbKey == thumbKey else { return }
-                    item.tile.picture.image = isLink ? self.display.withLinkBadge(image) : image
-                    item.tile.isThumbnail = true
-                }
-            } else if entry.isDir && AppSettings.showThumbnails && archive == nil && !display.isPackage(entry)
-                && !ItemDisplay.hasOwnIcon(path) {
-                // a plain folder previews its contents (issue 3249); a package or a folder with an
-                // icon of its own keeps that icon, already set above
-                let scale = collectionView.window?.backingScaleFactor ?? 2
-                ThumbnailCache.shared.requestFolderPreview(path, key: thumbKey, scale: scale) { [weak item, weak self] image in
-                    guard let self, let item, item.thumbKey == thumbKey else { return }
-                    item.tile.picture.image = isLink ? self.display.withLinkBadge(image) : image
-                    item.tile.isThumbnail = true
-                }
+        }
+        // a plain folder previews its contents (issue 3249); a package or a folder with an
+        // icon of its own keeps that icon, already set above
+        let pictured = AppSettings.showThumbnails && archive == nil
+            && (!entry.isDir || !display.isPackage(entry) && !ItemDisplay.hasOwnIcon(path))
+        item.onLargerPicture = !pictured ? nil : { [weak item, weak self] in
+            guard let self, let item, item.thumbKey == thumbKey else { return }
+            let side = self.tileFit?.visual ?? TileMetrics.visual, scale = self.tiles.window?.backingScaleFactor ?? 2
+            guard !ThumbnailCache.shared.has(thumbKey, side: side) || !item.tile.isThumbnail else { return }
+            let done: (NSImage) -> Void = { [weak item, weak self] image in
+                guard let self, let item, item.thumbKey == thumbKey else { return }
+                item.tile.picture.image = isLink ? self.display.withLinkBadge(image) : image
+                item.tile.isThumbnail = true
+            }
+            if entry.isDir {
+                ThumbnailCache.shared.requestFolderPreview(path, key: thumbKey, side: side, scale: scale, done: done)
+            } else {
+                ThumbnailCache.shared.request(path, key: thumbKey, side: side, scale: scale, done: done)
             }
         }
+        item.onLargerPicture?()
         return item
     }
 
@@ -3529,7 +3614,7 @@ extension FileListController {
         if foldedRows.contains(row) { return GroupMetrics.header }
         // Columns: the side columns' row height (they have no compact one), so all rows line up
         if viewMode == .columns { return ColumnMetrics.rowH }
-        return Metrics.rowHeight + (groupTitles[row] == nil ? 0 : GroupMetrics.header)
+        return rowHeight + (groupTitles[row] == nil ? 0 : GroupMetrics.header)
     }
 
     /// A folded group's row is its header: it cannot be selected.
@@ -3632,7 +3717,7 @@ extension FileListController {
             return
         }
         let l = FolderLayouts.get(url)
-        let mode = l?.view ?? AppSettings.defaultView
+        let mode = paneMode == nil ? l?.view ?? AppSettings.defaultView : viewMode
         if mode != viewMode {
             viewMode = mode
             applyViewModeQuietly()
@@ -3645,7 +3730,7 @@ extension FileListController {
     /// Layout › Adaptive: a folder of mostly pictures and videos shows as tiles (unless it
     /// remembers a layout of its own).
     func adaptLayout(for url: URL) {
-        guard AppSettings.adaptiveLayout, archive == nil, let folder else { return }
+        guard AppSettings.adaptiveLayout, paneMode == nil, archive == nil, let folder else { return }
         // A view picked by hand in this folder holds until Adaptive is turned on
         // again (#3689), so Back and Forward and the reload after a delete keep it.
         if url.isFileURL, let manual = AdaptiveManualViews.get(url) {
@@ -3675,7 +3760,7 @@ extension FileListController {
 
     /// Each folder keeps its own: the current layout is written for it.
     func rememberLayout() {
-        guard !AppSettings.syncLayout, let url, archive == nil else { return }
+        guard !AppSettings.syncLayout, paneMode == nil, let url, archive == nil else { return }
         FolderLayouts.set(url, .init(view: viewMode, sort: sortKey, ascending: ascending, group: groupBy))
     }
 }

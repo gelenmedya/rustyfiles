@@ -835,7 +835,7 @@ enum SelfTest {
                             ArchiveDrag.current = nil
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                                 check(fm.fileExists(atPath: d.appendingPathComponent("inner/note.txt").path), "a folder dragged out of an archive arrives whole")
-                                unreadable(root) { links(root) { inside(root) { symlinkBadge(root) { dualPaneMove(root) { closedWindowFreed(root) { besideName(root) { replacedPicture(root) { folderAlias(root) { ownFolderIcon(root) { listWheel(root) { hyperSearch(root) { columnsRows(root) { scrollBars(root) { dropOnPicture(root) { dropInGap(root) { showInOpenTab(root) { searchText(root) { foreignDropPromises(root) { tagDots(root) { renameTarget(root) { refusedName(root) { reopenedFolder(root) { keysWhileRenaming(root) { settingsSearch { finish(root) } } } } } } } } } } } } } } } } } } } } } } } } }
+                                unreadable(root) { links(root) { inside(root) { symlinkBadge(root) { dualPaneMove(root) { closedWindowFreed(root) { besideName(root) { replacedPicture(root) { folderAlias(root) { ownFolderIcon(root) { listWheel(root) { hyperSearch(root) { columnsRows(root) { scrollBars(root) { dropOnPicture(root) { dropInGap(root) { showInOpenTab(root) { searchText(root) { foreignDropPromises(root) { tagDots(root) { renameTarget(root) { refusedName(root) { reopenedFolder(root) { keysWhileRenaming(root) { settingsSearch { fittedTiles(root); linkedPanes(root) { finish(root) } } } } } } } } } } } } } } } } } } } } } } } } } }
                             }
                         }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
@@ -2737,6 +2737,117 @@ enum SelfTest {
                     if let was { d.set(was, forKey: "performanceInfo") } else { d.removeObject(forKey: "performanceInfo") }
                     wc.close()
                     done()
+                }
+            }
+        }
+    }
+
+    /// 26. tiles sized so that every item is in view.
+    private static func fittedTiles(_ root: URL) {
+        let area = NSSize(width: 900, height: 800)
+        let sizes = [1, 40, 143, 300].map { TileFit(counts: [$0], header: 0, in: area) }
+        check(sizes[0].side == TileFit.most && sizes.allSatisfy(\.all) && zip(sizes, sizes.dropFirst()).allSatisfy { $0.side > $1.side },
+              "tiles that fit get smaller with more items (\(sizes.map { Int($0.side) }))")
+        let many = TileFit(counts: [5000], header: 0, in: area)
+        check(many.side == TileFit.least && !many.all, "tiles stop shrinking at \(Int(TileFit.least)), then the pane scrolls")
+
+        let dir = root.appendingPathComponent("fitted"), fm = FileManager.default
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 400, pixelsHigh: 200, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                   isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        let png = rep.representation(using: .png, properties: [:])!
+        for i in 0..<60 { try? png.write(to: dir.appendingPathComponent(String(format: "%02d.png", i))) }
+        try? "text".write(to: dir.appendingPathComponent("zz.txt"), atomically: true, encoding: .utf8)
+        let groups = withoutGroups(), d = UserDefaults.standard, mode = d.object(forKey: "viewMode")
+        defer { groups() }
+        let (list, window) = dropList(dir, .details)
+        defer { window.orderOut(nil) }
+        list.paneMode = .tiles
+        @MainActor func settle() {
+            list.card.layoutSubtreeIfNeeded()
+            list.tiles.layoutSubtreeIfNeeded()
+            pump(until: { false }, seconds: 0.15)
+        }
+        settle()
+        @MainActor func inView() -> Bool {
+            let last = list.tiles.layoutAttributesForItem(at: IndexPath(item: 60, section: 0))?.frame ?? .zero
+            return last.width > 0 && (list.tiles.enclosingScrollView?.contentView.bounds ?? .zero).contains(last)
+        }
+        let wide = list.tileFit?.side ?? 0
+        check(list.viewMode == .tiles && inView(), "a pane that fits its tiles shows the last of 61 items without scrolling (\(Int(wide)))")
+        check(d.object(forKey: "viewMode") as? String == mode as? String, "a pane's own layout does not become the default one")
+        window.setContentSize(NSSize(width: 520, height: 420))
+        settle()
+        check((list.tileFit?.side ?? 0) < wide && inView(), "a smaller window makes the tiles smaller, all still in view (\(Int(list.tileFit?.side ?? 0)))")
+    }
+
+    /// 27. linked panes: the list at the left leads, the tiles at the right show the folder it is in.
+    private static func linkedPanes(_ root: URL, then done: @escaping () -> Void) {
+        let dir = root.appendingPathComponent("linked"), sub = dir.appendingPathComponent("sub"), fm = FileManager.default
+        try? fm.createDirectory(at: sub, withIntermediateDirectories: true)
+        for f in [dir.appendingPathComponent("a.txt"), sub.appendingPathComponent("b.txt")] { fm.createFile(atPath: f.path, contents: Data("1".utf8)) }
+        try? fm.copyItem(at: root.appendingPathComponent("fitted/00.png"), to: sub.appendingPathComponent("c.png"))
+        let d = UserDefaults.standard, keys = ["linkedPanes", "dualPaneNewTabs"], was = keys.map { d.object(forKey: $0) }
+        AppSettings.linkedPanes = true
+        AppSettings.dualPaneNewTabs = true
+        let groups = withoutGroups(), wc = AppDelegate.shared.openWindow(at: dir), left = wc.leftList, right = wc.rightList
+        wc.window?.setContentSize(NSSize(width: 1280, height: 800))
+        func later(_ then: @escaping @MainActor () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { MainActor.assumeIsolated(then) } }
+        later {
+            check(wc.isDualPane && left.viewMode == .details && left.table.rowHeight == 24 && right.viewMode == .tiles && right.tileFit != nil,
+                  "a new window has a compact list at the left and fitted tiles at the right")
+            left.mark(["sub"])
+            check(right.selectedNames.isEmpty, "a selection nobody made by hand leaves the right pane alone")
+            left.onPicked?()
+            check(right.selectedNames == ["sub"], "a folder picked at the left is marked at the right (\(right.selectedNames))")
+            later {
+                check(right.url?.path == dir.path, "a folder picked at the left does not open at the right (\(right.url?.lastPathComponent ?? "-"))")
+                left.openSelected()
+                later {
+                    check(right.url?.path == sub.path && left.url?.path == sub.path && wc.list === left, "a folder opened at the left shows at the right too (\(right.url?.lastPathComponent ?? "-"))")
+                    let paths = right.card.superview?.subviews.compactMap { ($0 as? PanePathStrip)?.text } ?? []
+                    check(paths.count == 2 && paths.allSatisfy { $0.hasSuffix("/linked/sub") }, "each pane has the folder's path above it (\(paths))")
+                    let row = right.folder?.rowOf(name: "c.png") ?? 0, big = right.tileFit?.side ?? 0
+                    let key = right.folder?.item(row: row).map { ThumbnailCache.key(right.folder?.childPath(row: row) ?? "", size: $0.size, modifiedMs: $0.modifiedMs) } ?? ""
+                    let kept = ThumbnailCache.shared.cached(key)
+                    wc.window?.setContentSize(NSSize(width: 800, height: 420))
+                    wc.window?.layoutIfNeeded()
+                    check(kept != nil && ThumbnailCache.shared.cached(key) === kept && (right.tileFit?.side ?? big) < big, "tiles that change size keep their pictures (\(Int(big)) to \(Int(right.tileFit?.side ?? 0)))")
+                    wc.goUp(nil)
+                    later {
+                        check(left.url?.path == dir.path && right.url?.path == dir.path, "up at the left goes up at the right too")
+                        left.mark(["a.txt"])
+                        left.onPicked?()
+                        check(right.selectedNames == ["a.txt"], "a file picked at the left is marked at the right (\(right.selectedNames))")
+                        let size = d.object(forKey: "tileSize")
+                        right.zoom(-1)
+                        let next = FileListController()
+                        next.paneMode = .tiles
+                        check(!right.fitsTiles && !next.fitsTiles, "a tile size chosen by hand is kept for the next window")
+                        right.setViewMode(.tiles)
+                        check(right.tileFit != nil && right.fitsTiles, "Tiles picked again brings back the size that fits")
+                        for (k, v) in [("tileSize", size), ("fitTiles", nil)] { if let v { d.set(v, forKey: k) } else { d.removeObject(forKey: k) } }
+                        right.onOpenFolder?(sub)
+                        later {
+                            check(left.url?.path == sub.path && right.url?.path == sub.path && wc.list === right, "a folder opened at the right opens at the left too, the keyboard stays at the right")
+                            wc.goBack(nil)
+                            later {
+                                check(left.url?.path == dir.path && right.url?.path == dir.path, "back at the right takes both back")
+                                wc.navigate(to: dir.appendingPathComponent("none"))
+                                later {
+                                    check(left.url == right.url && right.url?.lastPathComponent == "none", "a folder that cannot be opened leaves no other one at the right")
+                                    wc.goHome(nil)
+                                    check(wc.list === left && wc.tabAddresses == [Sessions.string(BrowserTab.homeURL)], "Home opens at the left only")
+                                    AppSettings.linkedPanes = false
+                                    check(left.viewMode == AppSettings.defaultView && right.viewMode == AppSettings.defaultView && right.tileFit == nil, "with the setting off both panes have the usual layout again")
+                                    for (k, v) in zip(keys, was) { if let v { d.set(v, forKey: k) } else { d.removeObject(forKey: k) } }
+                                    groups()
+                                    wc.close()
+                                    done()
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

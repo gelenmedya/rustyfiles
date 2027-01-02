@@ -282,7 +282,7 @@ enum SettingsContent {
                 "Switch to the tab that already shows a folder instead of opening another",
             ])
         case .twinPane:
-            return pick(generalPool(), ["Dual pane orientation", "Open new tabs in dual pane", "Dual pane: each pane shows its path", "Dual pane: both panes' folders on the tab"])
+            return pick(generalPool(), ["Dual pane orientation", "Open new tabs in dual pane", "List on the left, tiles on the right", "Dual pane: each pane shows its path", "Dual pane: both panes' folders on the tab"])
         case .view:
             return pick(filesPool(), [
                 "Show hidden items", "Show macOS system files", "Show file extensions", "Show thumbnails", "Mark videos",
@@ -555,6 +555,9 @@ extension SettingsContent {
             .card(
                 title: String(localized: "Open new tabs in dual pane"), detail: nil, icon: "columns-2",
                 control: .toggle(get: { AppSettings.dualPaneNewTabs }, set: { AppSettings.dualPaneNewTabs = $0 })),
+            .card(
+                title: String(localized: "List on the left, tiles on the right"), detail: String(localized: "In dual pane, the right pane shows the same folder as the left one, with its tiles sized so that every item is in view."), icon: "columns-2",
+                control: .toggle(get: { AppSettings.linkedPanes }, set: { AppSettings.linkedPanes = $0 })),
             .card(
                 title: String(localized: "Dual pane: each pane shows its path"), detail: nil, icon: "columns-2",
                 control: .toggle(get: { AppSettings.dualPanePaths }, set: { AppSettings.dualPanePaths = $0 })),

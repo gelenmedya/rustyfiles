@@ -103,6 +103,7 @@ final class LayoutFlyout: NSViewController {
 
     @objc private func sized() {
         UserDefaults.standard.set(Int(slider.doubleValue.rounded()), forKey: "tileSize")
+        list?.fitsTiles = false
         list?.tileSizeChanged()
     }
 }
