@@ -124,7 +124,7 @@ fn backup_chords(shell: bool, search: bool, control_centre: bool, notifications:
     if !shell {
         return Vec::new();
     }
-    let mut v = vec![(m::VK_E, Combo::Explorer), (m::VK_D, Combo::Desktop), (m::VK_R, Combo::Run), (m::VK_I, Combo::Settings), (m::VK_X, Combo::SystemMenu), (m::VK_TAB, Combo::TaskView), (m::VK_OEM_PERIOD, Combo::InputPanel(View::Emoji)), (m::VK_H, Combo::InputPanel(View::Dictation)), (m::VK_SPACE, Combo::NextLayout)];
+    let mut v = vec![(m::VK_E, Combo::Explorer), (m::VK_D, Combo::Desktop), (m::VK_R, Combo::Run), (m::VK_I, Combo::Settings), (m::VK_X, Combo::SystemMenu), (m::VK_TAB, Combo::TaskView), (m::VK_OEM_PERIOD, Combo::InputPanel(View::Emoji)), (m::VK_OEM_1, Combo::InputPanel(View::Emoji)), (m::VK_H, Combo::InputPanel(View::Dictation)), (m::VK_SPACE, Combo::NextLayout)];
     v.extend(win_v.then_some((m::VK_V, Combo::InputPanel(View::Clipboard))));
     v.extend(search.then_some((m::VK_S, Combo::Search)));
     v.extend(control_centre.then_some((m::VK_A, Combo::ControlCentre)));
@@ -766,6 +766,13 @@ struct KeysHost {
 }
 
 impl Global for KeysHost {}
+
+/// The emoji panel as Win+. opens it, for the person's own shortcut.
+pub(crate) fn open_emoji_panel(cx: &mut App) {
+    let Some(shared) = cx.try_global::<KeysHost>().and_then(|h| h.shared.clone()) else { return };
+    let ours = emoji_enabled(cx);
+    crate::emoji_panel::toggle(View::Emoji, ours, shared, cx);
+}
 
 /// The primary file manager can host the input panel when there is no Dock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

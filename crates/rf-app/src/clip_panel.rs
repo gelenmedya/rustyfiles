@@ -400,7 +400,7 @@ pub fn edit(edit: Edit, cx: &App) {
             let mut store = store.lock();
             match edit {
                 Edit::Pin(id) => { store.toggle_pin(id); }
-                Edit::Delete(id) => { store.remove(id); }
+                Edit::Delete(id) => { store.remove_unpinned(id); }
                 Edit::Clear => store.clear(true),
             }
         }

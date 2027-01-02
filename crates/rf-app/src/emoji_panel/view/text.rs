@@ -4,7 +4,7 @@ use super::*;
 
 impl Pages {
     fn text_mut(&mut self) -> &mut TextGrid {
-        if self.tab == Tab::Kaomoji { &mut self.kaomoji } else { &mut self.symbols }
+        match self.tab { Tab::Kaomoji => &mut self.kaomoji, Tab::Favorites => &mut self.favorites, _ => &mut self.symbols }
     }
 }
 
@@ -25,7 +25,7 @@ impl Panel {
             Stroke::Nav(key) => {
                 let t = p.text_mut();
                 if key == ClipKey::Enter && !t.grid.strip {
-                    let text = t.items[t.grid.selected].clone();
+                    let Some(text) = t.items.get(t.grid.selected).filter(|t| !t.is_empty()).cloned() else { return };
                     cx.defer(move |cx| host::choose(generation, tab, host::Choice::Text(text, None), cx));
                 } else {
                     t.grid.navigate(match (rf_i18n::active().is_rtl(), key) {
@@ -43,7 +43,7 @@ impl Panel {
     pub(super) fn text_page(&self, pages: &Pages, palette: &Palette, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = *palette;
         let (tab, generation) = (pages.tab, pages.generation);
-        let t = if tab == Tab::Kaomoji { &pages.kaomoji } else { &pages.symbols };
+        let t = match tab { Tab::Kaomoji => &pages.kaomoji, Tab::Favorites => &pages.favorites, _ => &pages.symbols };
         let g = &t.grid;
         let font = cx.global::<rf_ui::Theme>().font_family.clone();
         let l = g.layout;
@@ -52,10 +52,10 @@ impl Panel {
         let inset = (l.width - 2. * PAD - l.cols as f32 * width) / 2.;
         let sample_size = if t.faces { typography::CAPTION.size.to_pixels(window.rem_size()) } else { px(17.) };
         let mut strip = h_flex().w_full().h(px(STRIP)).flex_none().items_center().justify_between();
-        for (i, label) in t.names.into_iter().enumerate() {
-            let sample = if t.faces { ["＾ᴗ＾", "♡", "T_T", "ಠ_ಠ", "⊙_⊙", "ᵔᴥᵔ"][i] }
-                else { ["…", "±", "→", "€", "α", "◆"][i] };
-            strip = strip.child(rf_ui::a11y::toggle_button(div().id(("text-group", i)), label, i == active).w(px(((l.width - 2. * PAD) / 6.).min(52.))).h(px(32.))
+        for (i, label) in t.names.iter().copied().enumerate() {
+            let sample = if tab == Tab::Favorites { "★" } else if t.faces { ["＾ᴗ＾", "♡", "T_T", "ಠ_ಠ", "⊙_⊙", "ᵔᴥᵔ", "ノ", "•ᴗ•"][i] }
+                else { ["…", "€", "±", "→", "½", "é", "α", "Я", "◆", "☼"][i] };
+            strip = strip.child(rf_ui::a11y::toggle_button(div().id(("text-group", i)), label, i == active).w(px(((l.width - 2. * PAD) / t.names.len() as f32).min(52.))).h(px(32.))
                 .flex().items_center().justify_center().rounded(radius::MEDIUM).cursor_pointer()
                 .text_size(sample_size).text_color(p.text_secondary)
                 .when(i == active, |d| d.bg(p.selection).text_color(p.accent))
@@ -92,6 +92,14 @@ impl Panel {
             for col in 0..row.len {
                 let id = row.first + col;
                 let item = t.items[id].clone();
+                if item.is_empty() {
+                    viewport = viewport.child(div().size_full().flex().items_center().justify_center().px(space::MD).text_color(p.text_secondary)
+                        .child(t!("Eklemek için bir emojiye sağ tıklayın")));
+                    continue;
+                }
+                // (the text tabs draw hearts and the like as text, not as emoji)
+                let family = if tab == Tab::Favorites && self.content.as_ref().is_some_and(|c| c.index.entries().iter().any(|e| e.sequence.as_ref() == item.as_str())) { "Segoe UI Emoji" } else { "Segoe UI Symbol" };
+                let (chosen, shown) = (item.clone(), item.clone());
                 let size = if t.faces {
                     let size = 15. * crate::settings::text_scale();
                     size * ((width - 14.) / measure(&item, px(size), &font, window)).min(1.)
@@ -102,7 +110,13 @@ impl Panel {
                     .when(selected, |d| d.bg(p.selection))
                     .when(selected && !pages.tabs && !g.strip, |d| d.border_2().border_color(p.accent))
                     .hover(move |s| s.bg(p.hover)).active(move |s| s.bg(p.pressed))
-                    .child(div().text_size(px(size)).whitespace_nowrap().child(item.clone()))
+                    .child(div().font_family(family).text_size(px(size)).whitespace_nowrap().child(shown))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |v, ev: &MouseDownEvent, _, cx| {
+                        if let Some(p) = &mut v.pages {
+                            p.menu = Some((chosen.clone(), ev.position));
+                            cx.notify();
+                        }
+                    }))
                     .on_mouse_move(cx.listener(move |v, _: &MouseMoveEvent, _, cx| {
                         if let Some(p) = &mut v.pages && p.preview != Some(id) {
                             p.preview = Some(id);

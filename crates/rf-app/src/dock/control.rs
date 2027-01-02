@@ -372,6 +372,8 @@ pub struct Keys {
     pub font: Option<String>,
     /// rustyfiles' chosen app icon (Settings › Appearance › App icon): the Dock reloads its icon immediately (issue #4891).
     pub app_icon: Option<String>,
+    /// The emoji panel's own shortcut, held by this process.
+    emoji_hotkey: String,
 }
 
 impl Keys {
@@ -386,6 +388,7 @@ impl Keys {
             cc_windows_button: s.dock_cc_windows_button,
             cc_hidden: s.dock_cc_hidden.clone(),
             language_hint: s.dock_language_hint,
+            emoji_hotkey: s.emoji_hotkey_keys.clone(),
             autohide: s.dock_autohide,
             autohide_windows: s.dock_autohide_windows,
             autohide_search: s.dock_autohide_search,
