@@ -390,6 +390,8 @@ pub struct Keys {
     pub window_title_size: u8,
     /// The Dock's text colour: the islands are drawn again with it.
     pub text_color: String,
+    /// Precision Touchpad navigation gestures (issue 4344): the shell host starts or stops reading the pad with it.
+    pub touchpad_nav_gestures: bool,
     /// The mark of the app in front is drawn in Windows' accent colour (`dock_active_accent`).
     pub active_accent: bool,
     /// The font the Dock is written in: the file manager's, or Windows' own (`dock_windows_font`).
@@ -504,6 +506,7 @@ impl Keys {
             clock_clips: s.dock_clock_clips,
             labels: s.dock_labels,
             text_color: s.dock_text_color.clone(),
+            touchpad_nav_gestures: s.touchpad_nav_gestures,
             active_accent: s.dock_active_accent,
             font: crate::settings::effective_dock_font(s),
             pins_left: s.dock_pins_left,

@@ -4007,6 +4007,48 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Açıkken iki parmakla sıkıştırmak veya açmak öğe boyutunu değiştirir (Ctrl+tekerlek gibi). Kapalıyken hareket yoksayılır.")),
         sw("pinch-zoom", p, s.pinch_zoom, |s, v| s.pinch_zoom = v),
     ));
+    // (issue 4344: Windows hands its touchpad gestures to Explorer, which is not running in shell mode, so the host reads the pad;
+    // Windows' own gestures run whatever shell is installed, so the switch asks first: two gestures on one swipe are unreliable)
+    #[cfg(windows)]
+    {
+        let on = s.touchpad_nav_gestures;
+        v.push(card(
+            p,
+            L::MousePointer,
+            t!("Dokunmatik yüzey hareketleriyle gezin"),
+            Some(t!("Üç parmakla sola/sağa kaydırınca pencere değiştirici (Alt+Tab) açılır; parmaklarınızı kaydırarak seçip bırakınca geçiş yapılır. Üç parmakla aşağı kaydırınca masaüstü gösterilir. Windows'un dört parmak hareketleri 'Hiçbir şey' ise dört parmakla sağa kaydır geri, sola kaydır ileri gider.")),
+            switch("touchpad-navigation", p, on, move |window, cx| {
+                if on {
+                    crate::settings::update(cx, |s| s.touchpad_nav_gestures = false);
+                    window.refresh();
+                    return;
+                }
+                if rf_win::touchpad_nav::windows_gesture_conflicts().is_empty() {
+                    crate::settings::update(cx, |s| s.touchpad_nav_gestures = true);
+                    window.refresh();
+                    return;
+                }
+                let rx = crate::prompt::pick_rich(
+                    t!("Windows'un üç parmak hareketleri açık"),
+                    t!("Windows aynı hareketleri kendisi de çalıştırıyor ve ikisi aynı kaydırmada çalışınca pencere değiştirici kararsız olur. Üç parmak sola/sağa ve aşağı hareketlerini Windows'ta 'Hiçbir şey' yapalım mı? Windows Ayarları'ndan istediğiniz zaman geri açabilirsiniz.").to_string(),
+                    None,
+                    vec![(t!("'Hiçbir şey' yap").into(), crate::prompt::Kind::Primary), (t!("İptal").into(), crate::prompt::Kind::Normal)],
+                    window,
+                    cx,
+                );
+                cx.spawn(async move |cx| {
+                    if rx.await == Ok(0) {
+                        rf_win::touchpad_nav::set_conflicting_windows_gestures_to_nothing();
+                        cx.update(|cx| {
+                            crate::settings::update(cx, |s| s.touchpad_nav_gestures = true);
+                            cx.refresh_windows();
+                        });
+                    }
+                })
+                .detach();
+            }),
+        ));
+    }
     v.push(card(
             p,
             L::MousePointer,
