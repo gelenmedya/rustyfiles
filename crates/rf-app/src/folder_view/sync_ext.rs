@@ -149,7 +149,7 @@ fn state_look(status: &SyncStatus, tick: bool, p: &Palette) -> Option<(L, Hsla, 
         SyncState::Pending => Some((L::RefreshCw, blue, t!("Eşitleme bekliyor"))),
         SyncState::Syncing => Some((L::RefreshCw, blue, t!("Eşitleniyor"))),
         SyncState::Error => Some((L::CircleX, p.danger, t!("Eşitleme hatası"))),
-        SyncState::Warning => Some((L::TriangleAlert, gpui::rgb(0xFF9F0A).into(), t!("Eşitleme uyarısı"))),
+        SyncState::Warning => Some((L::TriangleAlert, p.warning(), t!("Eşitleme uyarısı"))),
         // (OneDrive marks these with an icon of its own)
         SyncState::Excluded => status.marks.is_empty().then(|| (L::CircleSlash, p.text_tertiary, t!("Eşitlenmiyor"))),
     }

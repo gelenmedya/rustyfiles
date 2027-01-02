@@ -383,7 +383,7 @@ pub(crate) fn summary_chips(s: &panecompare::Summary, busy: bool, p: &Palette) -
             rf_ui::h_flex()
                 .gap_1()
                 .items_center()
-                .child(Icon::new(L::CircleCheck).size(icon::XS).text_color(rgb(0x30D158)))
+                .child(Icon::new(L::CircleCheck).size(icon::XS).text_color(p.success()))
                 .child(t!("Klasörler aynı"))
                 .into_any_element(),
         ];
@@ -554,7 +554,7 @@ impl FolderView {
         }
         let words = why.remove(0);
         let tip = (!why.is_empty()).then(|| why.join("\n"));
-        vec![chip("cmp-tree", L::TriangleAlert, rgb(0xFF9F0A).into(), words, tip)]
+        vec![chip("cmp-tree", L::TriangleAlert, p.warning(), words, tip)]
     }
 
     /// With the subfolders compared, opening a folder in one pane (or going up) opens the same folder in the other, while the two

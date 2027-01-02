@@ -156,7 +156,7 @@ pub fn strip(p: &Palette, cx: &mut App) -> Option<AnyElement> {
                 .border_color(p.divider)
                 .text_xs()
                 .text_color(p.text_secondary)
-                .child(Icon::new(icon).size(icon::XS).text_color(p.accent))
+                .child(Icon::new(icon).size(icon::XS).text_color(p.warning()))
                 .child(div().flex_1().min_w_0().child(text))
                 .child(notice_button("helper-update", t!("Güncelle"), true, p).on_click(|_, _, cx| act_on_helper(true, cx)))
                 .child(notice_button("helper-off", off_label, false, p).on_click(|_, _, cx| act_on_helper(false, cx)))
@@ -261,7 +261,7 @@ pub fn folder_strip<'a>(p: &Palette, panes: impl Iterator<Item = &'a Entity<Fold
             .border_color(p.divider)
             .text_xs()
             .text_color(p.text_secondary)
-            .child(Icon::new(L::Info).size(icon::XS).text_color(p.accent))
+            .child(Icon::new(L::TriangleAlert).size(icon::XS).text_color(p.warning()))
             .child(div().flex_1().min_w_0().child(text))
             .child(notice_button("not-watched-refresh", t!("Yenile"), true, p).on_click(move |_, _, cx| {
                 for v in &refreshed {

@@ -3261,7 +3261,7 @@ fn render_op(ops: &Entity<Ops>, op: &OpState, p: &Palette, cx: &App) -> AnyEleme
     let no_bar = running && bar.is_none();
     let icon_color = match &op.phase {
         OpPhase::Running => p.accent,
-        OpPhase::Done if !op.nothing_done() => gpui::rgb(0x30D158).into(),
+        OpPhase::Done if !op.nothing_done() => p.success(),
         _ => color,
     };
     h_flex()

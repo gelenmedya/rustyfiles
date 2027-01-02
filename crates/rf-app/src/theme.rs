@@ -97,6 +97,17 @@ fn contrast(a: u32, b: u32) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
+/// The amber of a warning, (light theme, dark theme): Windows' own, and on a light surface a dark orange, as the first has a contrast of
+/// only 2 to 1 there. The light one keeps 3 to 1 (WCAG's floor for icons) also on a strip filled with `warning_fill`.
+const WARNING: (u32, u32) = (0xC26100, 0xF9A410);
+
+pub(crate) fn warning(dark: bool) -> Hsla {
+    hex(if dark { WARNING.1 } else { WARNING.0 })
+}
+
+/// The green of what went well, (light theme, dark theme).
+const SUCCESS: (u32, u32) = (0x0F7B0F, 0x30D158);
+
 /// `accent` as it is, or, when texts and icons in it could not be read on the theme's surfaces, moved towards white (dark theme) or
 /// black (light theme) just far enough.
 ///
@@ -279,6 +290,22 @@ impl Palette {
             danger: hex(0xFF99A4),
             liquid: false,
         }
+    }
+
+    /// The icon and the edge of a warning: it needs attention, and nothing has failed (that is `danger`).
+    pub fn warning(&self) -> Hsla {
+        warning(self.dark)
+    }
+
+    /// What a warning's strip or note is filled with: the bright amber in both themes, as the light theme's darker one makes a muddy
+    /// brown of a tint.
+    pub fn warning_fill(&self, alpha: f32) -> Hsla {
+        hex(WARNING.1).opacity(alpha)
+    }
+
+    /// The icon of what went well: a finished copy, two folders that are the same, a checksum that matches.
+    pub fn success(&self) -> Hsla {
+        hex(if self.dark { SUCCESS.1 } else { SUCCESS.0 })
     }
 
     /// The shade of every other row with Settings → "Alternating row colors": a faint wash of the text color, so it shows on any
@@ -827,7 +854,7 @@ pub fn command_bar_h(explorer: bool) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Palette, apply_explorer_light, contrast, framed_before_windows_11, glass_bar_wash, glass_washes, hex, needs_own_ground, properties_acrylic_for, readable_accent, selected_item_at, solid_window_bg, window_glass_for};
+    use super::{Palette, SUCCESS, WARNING, apply_explorer_light, contrast, framed_before_windows_11, glass_bar_wash, glass_washes, hex, mix_rgb, needs_own_ground, properties_acrylic_for, readable_accent, selected_item_at, solid_window_bg, window_glass_for};
 
     #[test]
     fn a_plain_menu_has_an_edge_of_its_own_on_windows_10() {
@@ -1009,6 +1036,22 @@ mod tests {
                 assert!(difference(hover, hover_border) >= 0.10, "{hover:?} -> {hover_border:?}");
                 assert!(difference(hover_border, keyboard_border) >= 0.10, "{hover_border:?} vs {keyboard_border:?}");
                 assert!(contrast(hover, text) >= contrast(base, text) - 0.01);
+            }
+        }
+    }
+
+    #[test]
+    fn warnings_and_successes_are_seen_on_light_and_dark() {
+        // (a card and the window of the light theme, a card of the dark one and the black theme)
+        for (light, dark) in [WARNING, SUCCESS] {
+            for (color, surface) in [(light, 0xF9F9F9), (light, 0xF3F3F3), (dark, 0x2C2C2C), (dark, 0x000000)] {
+                assert!(super::contrast(color, surface) >= 3.0, "{color:06X} on {surface:06X}");
+            }
+        }
+        // the strip of a copy that waits for an answer and the note in Settings, on `warning_fill`
+        for (color, card) in [(WARNING.0, 0xF9F9F9), (WARNING.1, 0x2C2C2C)] {
+            for alpha in [0.12, 0.22] {
+                assert!(super::contrast(color, mix_rgb(card, WARNING.1, alpha)) >= 3.0, "{color:06X} on the fill at {alpha}");
             }
         }
     }

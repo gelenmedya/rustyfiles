@@ -999,10 +999,9 @@ pub(crate) fn segmented(id: impl Into<SharedString>, options: &[SharedString], s
     seg
 }
 
-/// The colour of the symbol by a dialog's title: Windows' warning amber, and on a light card the Dock's darker one, as the first has a
-/// contrast of only 1.9 to 1 there.
+/// The colour of the symbol by a dialog's title.
 fn symbol_color(dark: bool) -> Hsla {
-    if dark { Hsla { h: 38. / 360., s: 0.95, l: 0.52, a: 1. } } else { rgb(0xD97706).into() }
+    theme::warning(dark)
 }
 
 /// A dialog in a window of its own: the window is made as tall as the dialog, keeping its middle where it was (or its top, with

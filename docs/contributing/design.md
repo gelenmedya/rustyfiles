@@ -12,6 +12,7 @@ Ask [`Palette::for_window`](../../crates/rf-app/src/theme.rs) for the current wi
 | Group or control | `card_bg`, `bar_bg`, `address_bar_fill()`, `border` and `divider` | A separate shadow and outline on every row |
 | Name, explanation, disabled item | `text`, `text_secondary`, `text_tertiary` | Dimming the entire parent, including its children |
 | Interaction | `hover`, `pressed`, `accent` with `accent_text`, `danger` | Using the accent as the only sign of danger or focus |
+| Warning or success icon | `warning()`, `success()`; a warning's strip or note is filled with `warning_fill()` | A yellow or a light green of your own: they are lost on a light surface |
 
 Windows supplies the accent unless overridden. A theme folder can supply its own colours. Keep the accent for the important action or mark. Use a label as well as colour for an error.
 
