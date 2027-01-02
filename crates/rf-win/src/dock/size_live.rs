@@ -1,4 +1,4 @@
-//! The dock's size as a continuous value (a slider from %50 to %150) and how a running dock follows it while the slider is dragged.
+//! The dock's size as a continuous value (a slider from %50 to %200) and how a running dock follows it while the slider is dragged.
 //!
 //! The value is kept in thousandths of the default ("permille"): 1000 is the dock as it always was, 850 / 1000 / 1200 / 1400 are what
 //! the four names of the older setting (small, medium, large, xlarge) meant. A whole number keeps the value comparable (`Eq`, no float
@@ -21,8 +21,8 @@ use std::time::{Duration, Instant};
 
 /// The smallest size the slider offers (%50).
 pub const MIN: u16 = 500;
-/// The biggest (%150).
-pub const MAX: u16 = 1500;
+/// The biggest (%200).
+pub const MAX: u16 = 2000;
 /// The slider's step (%5).
 pub const STEP: u16 = 50;
 /// The dock as it always was.
@@ -450,11 +450,11 @@ mod tests {
 
     #[test]
     fn the_range_the_step_and_the_default() {
-        assert_eq!((MIN, MAX, STEP, DEFAULT, POSITIONS), (500, 1500, 50, 1000, 20));
+        assert_eq!((MIN, MAX, STEP, DEFAULT, POSITIONS), (500, 2000, 50, 1000, 30));
         assert_eq!(at_position(0), 500);
-        assert_eq!(at_position(POSITIONS), 1500);
+        assert_eq!(at_position(POSITIONS), 2000);
         assert_eq!(at_position(10), DEFAULT, "the default is a step of the slider");
-        assert_eq!(at_position(200), 1500);
+        assert_eq!(at_position(200), 2000);
         for p in 0..=POSITIONS {
             assert_eq!(position_of(at_position(p)), p);
         }
@@ -487,10 +487,10 @@ mod tests {
         assert_eq!(from_number(-0.0), 500);
         assert_eq!(from_number(-3.0), 500);
         assert_eq!(from_number(f64::NEG_INFINITY), 500);
-        assert_eq!(from_number(1.51), 1500);
-        assert_eq!(from_number(2.0), 1500);
-        assert_eq!(from_number(1e300), 1500);
-        assert_eq!(from_number(f64::INFINITY), 1500);
+        assert_eq!(from_number(2.01), 2000);
+        assert_eq!(from_number(3.0), 2000);
+        assert_eq!(from_number(1e300), 2000);
+        assert_eq!(from_number(f64::INFINITY), 2000);
         assert_eq!(from_number(f64::NAN), DEFAULT, "NaN is nothing to cut: the default");
     }
 
@@ -533,7 +533,7 @@ mod tests {
         }
         assert_eq!(message(msg(7, 1250, true)), "size 7 1250 1");
         // a value outside the range is cut, not refused
-        assert_eq!(parse_message("size 5 3000 0").map(|m| m.permille), Some(1500));
+        assert_eq!(parse_message("size 5 3000 0").map(|m| m.permille), Some(2000));
         assert_eq!(parse_message("size 5 10 0").map(|m| m.permille), Some(500));
         for bad in ["", "size", "size 5", "size 5 1000", "size 5 1000 2", "size x 1000 0", "size 5 -3 0", "size 5 1000 0 extra", "reload", "stop", "ping", "sizes 5 1000 0", "size 5 1e3 0"] {
             assert_eq!(parse_message(bad), None, "{bad:?}");

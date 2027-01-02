@@ -58,11 +58,16 @@ pub fn right_controls(clock_width: f32, tray: Option<TrayShape>, tray_extra: f32
 
 /// As [`right_controls`], with each of the island's own buttons as wide as `widths` says (the battery block's is wider).
 pub fn right_controls_with(clock_width: f32, tray: Option<TrayShape>, tray_extra: f32, widths: &[f32]) -> Vec<Box4> {
-    right_controls_with_bell(clock_width, tray, tray_extra, widths, true)
+    right_controls_full(clock_width, tray, tray_extra, widths, 0, true)
 }
 
 /// As [`right_controls_with`], omitting the notification bell box when `bell` is false (issue 8332).
 pub fn right_controls_with_bell(clock_width: f32, tray: Option<TrayShape>, tray_extra: f32, widths: &[f32], bell: bool) -> Vec<Box4> {
+    right_controls_full(clock_width, tray, tray_extra, widths, 0, bell)
+}
+
+/// As [`right_controls_with_bell`], also including `right_tray` icons pinned to the right corner (between status buttons and the clock separator).
+pub fn right_controls_full(clock_width: f32, tray: Option<TrayShape>, tray_extra: f32, widths: &[f32], right_tray: usize, bell: bool) -> Vec<Box4> {
     let y = |h: f32| (SIDE_HEIGHT - h) / 2.0;
     let mut out = Vec::new();
     let mut x = plan::SIDE_PAD;
@@ -77,13 +82,26 @@ pub fn right_controls_with_bell(clock_width: f32, tray: Option<TrayShape>, tray_
         }
         x += tray_extra;
     }
-    // the island's own buttons, a gap between two of them, then (when there is any) the separator between its gaps: `right.rs`
+    // the island's own buttons, a gap between two of them, then any right-pinned tray icons, then the separator and clock
     let mut at = x;
     for w in widths {
         out.push([at, y(plan::BUTTON), *w, plan::BUTTON]);
         at += w + plan::RIGHT_GAP;
     }
-    let clock = x + plan::status_block_of(widths);
+    let status_row_w = if widths.is_empty() { 0.0 } else { widths.iter().sum::<f32>() + (widths.len() - 1) as f32 * plan::RIGHT_GAP };
+    let right_extra = if right_tray == 0 {
+        0.0
+    } else {
+        let gap = if widths.is_empty() { 0.0 } else { 4.0 };
+        let rx = x + status_row_w + gap;
+        let cw = ts::cell_w();
+        for j in 0..right_tray {
+            out.push([rx + j as f32 * cw, y(ts::CELL), cw, ts::CELL]);
+        }
+        let sep_extra = if widths.is_empty() { plan::RIGHT_SEP_GAP + rf_win::dock::layout::SEPARATOR_WIDTH + plan::RIGHT_SEP_GAP } else { 0.0 };
+        gap + right_tray as f32 * cw + sep_extra
+    };
+    let clock = x + plan::status_block_of(widths) + right_extra;
     out.push([clock, y(plan::CLOCK_H), clock_width, plan::CLOCK_H]);
     if bell {
         let bell_x = clock + clock_width + plan::RIGHT_GAP;

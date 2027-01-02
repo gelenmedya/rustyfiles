@@ -185,7 +185,7 @@ mod tests {
 
     #[test]
     fn a_number_outside_the_range_is_cut_to_it() {
-        for (text, permille) in [("0", 500), ("0.0", 500), ("-2", 500), ("-0.5", 500), ("0.1", 500), ("1.51", 1500), ("2", 1500), ("100", 1500), ("1e300", 1500), ("inf", 1500), ("-inf", 500)] {
+        for (text, permille) in [("0", 500), ("0.0", 500), ("-2", 500), ("-0.5", 500), ("0.1", 500), ("2.01", 2000), ("3", 2000), ("100", 2000), ("1e300", 2000), ("inf", 2000), ("-inf", 500)] {
             assert_eq!(read(&format!("dock_size = {text}\n")).dock_size.permille(), permille, "{text}");
         }
     }
@@ -230,7 +230,7 @@ mod tests {
         assert_eq!(super::side_permille(false, 0, dock), 850);
         assert_eq!(super::side_permille(false, 125, dock), 1250);
         assert_eq!(super::side_permille(false, 10, dock), 500);
-        assert_eq!(super::side_permille(false, 250, dock), 1500);
+        assert_eq!(super::side_permille(false, 250, dock), 2000);
         assert!(Settings::default().dock_side_same);
         assert_eq!(Settings::default().dock_side_size, 100);
         assert_eq!(read("dock_side_same = false\ndock_side_size = 125\n").dock_side_size, 125);
@@ -245,7 +245,7 @@ mod tests {
         assert_eq!(size(false, 125, false), 1250);
         assert_eq!(size(false, 0, false), 850);
         assert_eq!(size(false, 10, false), 500);
-        assert_eq!(size(false, 250, false), 1500);
+        assert_eq!(size(false, 250, false), 2000);
         // side islands that follow the Dock follow the size of their own monitor; independent ones do not
         let other = super::monitor_size(dock, false, 70, false);
         assert_eq!(super::side_permille(true, 125, other), 700);

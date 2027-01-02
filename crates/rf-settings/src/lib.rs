@@ -438,6 +438,33 @@ pub enum DockMagnify {
     /// To 1.55 times, like the Mac's dock.
     #[default]
     Full,
+    /// To 1.85 times.
+    Large,
+    /// To 2.15 times.
+    Max,
+}
+
+/// Settings -> Dock: hover animation style on the middle island.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum DockHoverAnim {
+    #[default]
+    Wave,
+    Lift,
+    Bounce,
+    Spotlight,
+}
+
+impl DockHoverAnim {
+    pub fn to_win(self) -> rf_win::dock::magnify::HoverAnim {
+        use rf_win::dock::magnify::HoverAnim;
+        match self {
+            DockHoverAnim::Wave => HoverAnim::Wave,
+            DockHoverAnim::Lift => HoverAnim::Lift,
+            DockHoverAnim::Bounce => HoverAnim::Bounce,
+            DockHoverAnim::Spotlight => HoverAnim::Spotlight,
+        }
+    }
 }
 
 /// Backdrop strip behind the Dock in the reserved screen band while a maximised window is on that monitor (or always when `dock_backdrop_always` is on; issue 984).
@@ -481,6 +508,8 @@ impl DockMagnify {
             DockMagnify::Off | DockMagnify::Highlight => Strength::Off,
             DockMagnify::Subtle => Strength::Subtle,
             DockMagnify::Full => Strength::Full,
+            DockMagnify::Large => Strength::Large,
+            DockMagnify::Max => Strength::Max,
         }
     }
 
@@ -2895,8 +2924,11 @@ pub struct Settings {
     /// or `dock_scroll_volume_overall`, over an app's icon. 0 (the default) keeps each one's own step: 2 for the system's volume, as
     /// over Windows' own symbol, and 5 for an app's.
     pub dock_scroll_volume_step: u8,
-    /// How much the dock's icons grow under the pointer (off / subtle / full).
+    /// How much the dock's icons grow under the pointer (off / highlight / subtle / full / large / max).
     pub dock_magnify: DockMagnify,
+    /// Hover animation preset for the middle island (wave / lift / bounce / spotlight).
+    #[serde(default)]
+    pub dock_hover_anim: DockHoverAnim,
     /// Resting the pointer on a running app's icon in the dock shows a preview of its windows (on; the dock itself is opt-in). Off: nothing.
     pub dock_hover_previews: bool,
     /// HyperIsland (notes/design/2026-12-13-hyperisland.md): a capsule rises above the middle island for a moment when the volume, the
@@ -2917,7 +2949,7 @@ pub struct Settings {
     /// instead of opening another instance (off; issue 4209). A pinned app that is not running still opens another instance.
     pub dock_middle_click_end_task: bool,
     /// A middle click on a running app's icon in the dock asks the window used last to close instead of starting another
-    /// instance (off).
+    /// instance (on).
     pub dock_middle_click_close: bool,
     /// A right click on an app's icon in the dock opens the dock's own app menu (on). Off: it does nothing, as before.
     pub dock_app_menu: bool,
@@ -3838,6 +3870,7 @@ impl Default for Settings {
             dock_scroll_volume_anywhere: false,
             dock_scroll_volume_step: 0,
             dock_magnify: DockMagnify::Full,
+            dock_hover_anim: DockHoverAnim::Wave,
             dock_hover_previews: true,
             dock_hyperisland: false,
             dock_hyperisland_lock_keys: false,
@@ -3846,7 +3879,7 @@ impl Default for Settings {
             dock_preview_middle_close: false,
             dock_click_next_window: false,
             dock_middle_click_end_task: false,
-            dock_middle_click_close: false,
+            dock_middle_click_close: true,
             dock_app_menu: true,
             dock_app_menu_hidden: Vec::new(),
             dock_gap_menu: false,
@@ -4312,7 +4345,7 @@ impl Settings {
     /// animations off, so the icons would jump between sizes, and its Settings text promises a Dock that does not move.
     pub fn dock_hover(&self) -> DockMagnify {
         match self.dock_magnify {
-            DockMagnify::Subtle | DockMagnify::Full if self.dock_performance => DockMagnify::Highlight,
+            DockMagnify::Subtle | DockMagnify::Full | DockMagnify::Large | DockMagnify::Max if self.dock_performance => DockMagnify::Highlight,
             chosen => chosen,
         }
     }

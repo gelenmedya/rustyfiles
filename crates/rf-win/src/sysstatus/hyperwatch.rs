@@ -15,7 +15,7 @@
 //! One thread with one window, made when HyperIsland starts and closed when its subscription is dropped. Nothing is polled.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 
 use super::Subscription;
 
@@ -28,6 +28,19 @@ pub enum Signal {
     PanelBrightness(u32),
     /// Caps Lock, Num Lock or Scroll Lock went down (its virtual-key code). Not a volume or media key.
     LockKey(u16),
+    /// A global mouse-wheel notch/fraction captured while the volume OSD is visible (raw signed `WHEEL_DELTA`).
+    VolumeWheel(i16),
+}
+
+/// Converts raw `WM_MOUSEWHEEL` delta (120 per notch) into whole notches, keeping sub-notch remainder in `rest`. Pure.
+pub fn wheel_delta_to_notches(rest: &mut f32, delta: i16) -> i32 {
+    if !rest.is_finite() {
+        *rest = 0.0;
+    }
+    *rest += f32::from(delta) / 120.0;
+    let n = rest.trunc() as i32;
+    *rest -= n as f32;
+    n
 }
 
 /// Whether a virtual-key code is one of the volume and media keys. Pure.
@@ -73,6 +86,64 @@ const WM_HOOK_KEY: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 2;
 /// To the watch's window: the hook saw a lock key go down (the key in the `WPARAM`).
 #[cfg(windows)]
 const WM_HOOK_LOCK: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 3;
+/// To the watch's window: install or remove the temporary global wheel hook while the volume OSD is visible.
+#[cfg(windows)]
+const WM_WHEEL_HOOK_CHANGED: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 4;
+/// To the watch's window: a raw signed `WHEEL_DELTA` caught while the volume OSD is visible.
+#[cfg(windows)]
+const WM_WHEEL_DELTA: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 5;
+
+/// Whether the temporary global `WH_MOUSE_LL` wheel hook should stay installed (volume OSD currently visible).
+static WHEEL_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Enables or disables global mouse-wheel interception while the volume OSD is visible.
+pub fn set_volume_wheel_active(active: bool) {
+    #[cfg(windows)]
+    {
+        if WHEEL_ACTIVE.swap(active, Ordering::SeqCst) != active {
+            post(WM_WHEEL_HOOK_CHANGED, usize::from(active));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = active;
+    }
+}
+
+#[cfg(windows)]
+thread_local! {
+    static WHEEL_HOOK: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(windows)]
+fn sync_wheel_hook(want: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{HHOOK, SetWindowsHookExW, UnhookWindowsHookEx, WH_MOUSE_LL};
+    let cur = WHEEL_HOOK.with(|c| c.get());
+    if want && cur == 0 {
+        match unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(wheel_hook_proc), None, 0) } {
+            Ok(h) => WHEEL_HOOK.with(|c| c.set(h.0 as isize)),
+            Err(e) => log::warn!("hyperwatch: could not install volume wheel hook: {e}"),
+        }
+    } else if !want && cur != 0 {
+        let _ = unsafe { UnhookWindowsHookEx(HHOOK(cur as *mut _)) };
+        WHEEL_HOOK.with(|c| c.set(0));
+    }
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn wheel_hook_proc(code: i32, wp: windows::Win32::Foundation::WPARAM, lp: windows::Win32::Foundation::LPARAM) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::UI::WindowsAndMessaging::{CallNextHookEx, MSLLHOOKSTRUCT, WM_MOUSEWHEEL};
+    if code >= 0 && wp.0 as u32 == WM_MOUSEWHEEL && WHEEL_ACTIVE.load(Ordering::Relaxed) {
+        let ms = unsafe { &*(lp.0 as *const MSLLHOOKSTRUCT) };
+        let delta = (ms.mouseData >> 16) as i16;
+        if delta != 0 {
+            post(WM_WHEEL_DELTA, (delta as u16) as usize);
+            // Swallow the wheel event so background games/windows do not scroll and focus stays put.
+            return windows::Win32::Foundation::LRESULT(1);
+        }
+    }
+    unsafe { CallNextHookEx(None, code, wp, lp) }
+}
 
 /// Posts to the watch's window, if a watch runs. Does not wait.
 #[cfg(windows)]
@@ -197,13 +268,19 @@ fn run(out: Arc<AtomicIsize>, callback: Box<dyn Fn(Signal) + Send>) {
         // (the window is known to the hook before the hooks are counted: one that comes up in between posts, and is followed below)
         WINDOW.store(hwnd.0 as isize, Ordering::SeqCst);
         follow_hooks(hwnd);
+        if WHEEL_ACTIVE.load(Ordering::SeqCst) {
+            sync_wheel_hook(true);
+        }
         let power = RegisterPowerSettingNotification(HANDLE(hwnd.0), &GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS, DEVICE_NOTIFY_WINDOW_HANDLE);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             DispatchMessageW(&msg);
         }
-        // (a watch started meanwhile has put its own window there)
-        let _ = WINDOW.compare_exchange(hwnd.0 as isize, 0, Ordering::SeqCst, Ordering::SeqCst);
+        sync_wheel_hook(false);
+        // (a watch started meanwhile has put its own window there; only clear WHEEL_ACTIVE if this thread still owns WINDOW)
+        if WINDOW.compare_exchange(hwnd.0 as isize, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+            WHEEL_ACTIVE.store(false, Ordering::SeqCst);
+        }
         if let Ok(p) = power {
             let _ = UnregisterPowerSettingNotification(p);
         }
@@ -247,6 +324,14 @@ unsafe extern "system" fn proc(hwnd: windows::Win32::Foundation::HWND, msg: u32,
             tell(Signal::LockKey(wp.0 as u16));
             windows::Win32::Foundation::LRESULT(0)
         }
+        WM_WHEEL_HOOK_CHANGED => {
+            sync_wheel_hook(WHEEL_ACTIVE.load(Ordering::SeqCst));
+            windows::Win32::Foundation::LRESULT(0)
+        }
+        WM_WHEEL_DELTA => {
+            tell(Signal::VolumeWheel((wp.0 as u16) as i16));
+            windows::Win32::Foundation::LRESULT(0)
+        }
         WM_POWERBROADCAST if wp.0 as u32 == PBT_POWERSETTINGCHANGE => {
             let s = unsafe { &*(lp.0 as *const POWERBROADCAST_SETTING) };
             let data = unsafe { std::slice::from_raw_parts(s.Data.as_ptr(), s.DataLength as usize) };
@@ -256,6 +341,7 @@ unsafe extern "system" fn proc(hwnd: windows::Win32::Foundation::HWND, msg: u32,
             windows::Win32::Foundation::LRESULT(1)
         }
         WM_CLOSE => {
+            sync_wheel_hook(false);
             let _ = unsafe { DestroyWindow(hwnd) };
             windows::Win32::Foundation::LRESULT(0)
         }
@@ -294,5 +380,16 @@ mod tests {
         assert_eq!(brightness_of(&[70, 0, 0, 0]), Some(70));
         assert_eq!(brightness_of(&[101, 0, 0, 0]), None, "not a percentage");
         assert_eq!(brightness_of(&[1, 2]), None, "too short");
+    }
+
+    #[test]
+    fn wheel_delta_accumulates_fractional_and_signed_notches() {
+        let mut rest = 0.0;
+        assert_eq!(wheel_delta_to_notches(&mut rest, 120), 1);
+        assert_eq!(wheel_delta_to_notches(&mut rest, -240), -2);
+        assert_eq!(wheel_delta_to_notches(&mut rest, 60), 0);
+        assert_eq!(wheel_delta_to_notches(&mut rest, 60), 1);
+        rest = f32::NAN;
+        assert_eq!(wheel_delta_to_notches(&mut rest, -120), -1);
     }
 }

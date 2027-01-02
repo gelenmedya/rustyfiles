@@ -239,6 +239,18 @@ pub fn set_lock_keys(on: bool) {
     LOCK_KEYS.store(on, Ordering::Relaxed);
 }
 
+/// System volume step percentage per mouse-wheel notch while the volume OSD is visible.
+static VOLUME_STEP: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+static WHEEL_REST: std::sync::Mutex<f32> = std::sync::Mutex::new(0.0);
+
+pub(super) fn set_volume_step(step: u8) {
+    VOLUME_STEP.store(step.clamp(1, 100), Ordering::Relaxed);
+}
+
+pub(super) fn reset_wheel_rest() {
+    *WHEEL_REST.lock().unwrap_or_else(|e| e.into_inner()) = 0.0;
+}
+
 /// The looks at a lock's state after its key went down, ms after it: the hook hears of a key before Windows has flipped the lock.
 const LOCK_LOOKS_MS: [u64; 2] = [40, 120];
 
@@ -515,11 +527,26 @@ pub fn start(cx: &mut App, volume_only: bool) -> Sources {
             }
             *prev = Some(v);
         }
+        hyperwatch::Signal::VolumeWheel(delta) => {
+            let mut rest = WHEEL_REST.lock().unwrap_or_else(|e| e.into_inner());
+            let notches = hyperwatch::wheel_delta_to_notches(&mut rest, delta);
+            drop(rest);
+            if notches != 0 {
+                if let Some((level, muted)) = super::super::right::turn_system_volume(notches, VOLUME_STEP.load(Ordering::Relaxed), true) {
+                    let _ = watch_tx.unbounded_send(Event::Push(Activity::Volume { level, muted }));
+                }
+            }
+        }
     });
     let pump = cx.spawn(async move |cx| {
         // (it ends when the sources are dropped: their senders go with them)
         while let Some(event) = rx.next().await {
-            cx.update(|cx| super::apply(event, cx));
+            cx.update(|cx| {
+                if matches!(event, Event::Push(Activity::Volume { .. })) {
+                    super::super::tray_tip::press(cx);
+                }
+                super::apply(event, cx);
+            });
         }
     });
     // the Status Center's operations: it tells of each change (a report, a pause, the end), and once a second while one runs

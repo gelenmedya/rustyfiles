@@ -106,6 +106,7 @@ fn hyper_mut(cx: &mut App) -> Option<&mut Hyper> {
 pub(crate) fn on_settings(cx: &mut App) {
     let want = cx.try_global::<crate::settings::Settings>().map_or(Mode::Off, |s| want_mode(s.dock_hyperisland, s.shell_volume_indicator, s.desktop_only, crate::shell::live::current()));
     sources::set_lock_keys(want == Mode::Full && cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_hyperisland_lock_keys));
+    sources::set_volume_step(super::right::wheel_step(cx.try_global::<crate::settings::Settings>(), true));
     match (want, cx.try_global::<Hyper>().map(|h| h.mode)) {
         (Mode::Off, Some(_)) => stop(cx),
         (Mode::Off, None) => {}
@@ -164,6 +165,8 @@ fn start(mode: Mode, cx: &mut App) {
 
 /// Stops HyperIsland (the switch turned off, the Dock closing): the window goes.
 pub(super) fn stop(cx: &mut App) {
+    sources::reset_wheel_rest();
+    rf_win::sysstatus::hyperwatch::set_volume_wheel_active(false);
     if !cx.has_global::<Hyper>() {
         return;
     }
@@ -332,6 +335,16 @@ fn press_notice(id: usize, action: Action, cx: &mut App) {
     refresh(cx);
 }
 
+fn sync_volume_wheel(cx: &App) {
+    let active = cx.try_global::<Hyper>().is_some_and(|h| {
+        h.shown && !h.closing && matches!(h.model.compact(), Some(Activity::Volume { .. }))
+    });
+    if !active {
+        sources::reset_wheel_rest();
+    }
+    rf_win::sysstatus::hyperwatch::set_volume_wheel_active(active);
+}
+
 /// Decide on the same monitor and full-screen rule as the other alerts. Dropping a request
 /// before accepting it answers "off" and leaves nothing to pop up later.
 fn refresh_with_notice(request: Option<rules::pipe::Request>, cx: &mut App) {
@@ -430,10 +443,13 @@ fn refresh_with_notice(request: Option<rules::pipe::Request>, cx: &mut App) {
     }
     redraw(cx);
     schedule(cx);
+    sync_volume_wheel(cx);
 }
 
 /// The last activity is over (or the user closed it): the capsule shrinks back into its pill, then the window is hidden.
 fn close(cx: &mut App) {
+    sources::reset_wheel_rest();
+    rf_win::sysstatus::hyperwatch::set_volume_wheel_active(false);
     let now = backdrop::now_ms();
     let animate = crate::settings::animations();
     let Some(h) = hyper_mut(cx) else { return };
@@ -468,6 +484,7 @@ fn hide_now(cx: &mut App) {
     // that move borrows the app; made here it found the app borrowed, seen in a try dock's log)
     cx.spawn(async move |_| geo::hide(hwnd)).detach();
     let _ = window.update(cx, |v, window, cx| v.on_hidden(window, cx));
+    sync_volume_wheel(cx);
 }
 
 /// How often a held notice checks that the pointer is still on it.

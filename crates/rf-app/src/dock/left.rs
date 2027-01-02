@@ -68,8 +68,8 @@ pub struct LeftIsland {
     swallow_click: bool,
     /// Shared-window row dimensions, in logical px. The middle island is the only owner of its glass and hit region.
     shared_room: (f32, f32),
-    /// Live dock magnification state from `MiddleIsland` when merged: `(pointer_in_leading, presence, strength)`.
-    shared_mag: Option<(f32, f32, rf_win::dock::magnify::Strength)>,
+    /// Live dock magnification state from `MiddleIsland` when merged: `(pointer_in_leading, presence, strength, anim)`.
+    shared_mag: Option<(f32, f32, rf_win::dock::magnify::Strength, rf_win::dock::magnify::HoverAnim)>,
     shared_sq_icon: f32,
     shared_compact: bool,
     shared_baseline: f32,
@@ -206,13 +206,13 @@ impl LeftIsland {
         self.shared_room = (length, height);
     }
 
-    pub(super) fn set_shared_magnify(&mut self, pointer: Option<f32>, presence: f32, strength: rf_win::dock::magnify::Strength, sq_icon: f32, compact: bool, baseline: f32) {
+    pub(super) fn set_shared_magnify(&mut self, pointer: Option<f32>, presence: f32, strength: rf_win::dock::magnify::Strength, anim: rf_win::dock::magnify::HoverAnim, sq_icon: f32, compact: bool, baseline: f32) {
         self.shared_sq_icon = sq_icon.clamp(0.4, 1.0);
         self.shared_compact = compact;
         self.shared_baseline = baseline.max(0.0);
         self.shared_mag = pointer
             .filter(|_| presence > 0.001 && strength != rf_win::dock::magnify::Strength::Off)
-            .map(|p| (p, presence, strength));
+            .map(|p| (p, presence, strength, anim));
     }
 
     fn merged_icon_size(sq_icon: f32) -> f32 {
@@ -234,7 +234,7 @@ impl LeftIsland {
     }
 
     /// Extra length (in dock units) wanted by the merged leading icons (Start, Search icon, left launchers) under magnification.
-    pub(super) fn leading_magnify_extra(&self, pointer: f32, presence: f32, strength: rf_win::dock::magnify::Strength, sq_icon: f32, compact: bool, cx: &App) -> f32 {
+    pub(super) fn leading_magnify_extra(&self, pointer: f32, presence: f32, strength: rf_win::dock::magnify::Strength, anim: rf_win::dock::magnify::HoverAnim, sq_icon: f32, compact: bool, cx: &App) -> f32 {
         if presence <= 0.001 || strength == rf_win::dock::magnify::Strength::Off {
             return 0.0;
         }
@@ -247,7 +247,7 @@ impl LeftIsland {
         let mut cur = plan::MERGED_PAD;
         let mut extra = 0.0f32;
         if show_logo {
-            let f = rf_win::dock::magnify::factor(pointer - (cur + slot_w / 2.0), strength, presence);
+            let f = rf_win::dock::magnify::factor_for(pointer - (cur + slot_w / 2.0), strength, presence, anim);
             extra += (f - 1.0) * base_icon;
             cur += slot_w;
         }
@@ -256,7 +256,7 @@ impl LeftIsland {
                 cur += plan::merged_gap();
             }
             if button {
-                let f = rf_win::dock::magnify::factor(pointer - (cur + slot_w / 2.0), strength, presence);
+                let f = rf_win::dock::magnify::factor_for(pointer - (cur + slot_w / 2.0), strength, presence, anim);
                 extra += (f - 1.0) * base_icon;
             }
         }
@@ -267,7 +267,7 @@ impl LeftIsland {
                 if i > 0 {
                     pcur += PIN_GAP;
                 }
-                let f = rf_win::dock::magnify::factor(pointer - (pcur + PIN / 2.0), strength, presence);
+                let f = rf_win::dock::magnify::factor_for(pointer - (pcur + PIN / 2.0), strength, presence, anim);
                 extra += (f - 1.0) * PIN;
                 pcur += PIN;
             }
@@ -1017,7 +1017,7 @@ impl Render for LeftIsland {
         let shared_mag = if merged { self.shared_mag } else { None };
         let mag_at = |center: f32| -> f32 {
             match shared_mag {
-                Some((p, presence, strength)) => rf_win::dock::magnify::factor(p - center, strength, presence),
+                Some((p, presence, strength, anim)) => rf_win::dock::magnify::factor_for(p - center, strength, presence, anim),
                 None => 1.0,
             }
         };

@@ -66,8 +66,10 @@ const CHEVRON_KEY: IconKey = u64::MAX;
 /// A place on the screen an icon (or the chevron) is drawn: the pointer events and the tips name it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
-    /// Cell `j` of the strip.
+    /// Cell `j` of the left strip.
     Strip(usize),
+    /// Cell `j` of the right strip (pinned beside the clock).
+    RightStrip(usize),
     Chevron,
     /// Cell `k` of the overflow panel.
     Overflow(usize),
@@ -122,6 +124,10 @@ pub struct TrayState {
     unreadable: bool,
     arr: Arrangement,
     lay: Layout,
+    /// Icons pinned to the right corner (after status icons, right beside the clock).
+    right_visible: Vec<usize>,
+    /// Cached width of the status button row (dock units) updated by `RightIsland::render` to avoid re-entrant entity reads.
+    status_row_w: std::cell::Cell<f32>,
     /// How wide the strip block may be, logical px (a quarter of the monitor's work area, at most 240; [`ts::UNCAPPED`] while every
     /// icon is shown).
     limit: f32,
@@ -133,6 +139,8 @@ pub struct TrayState {
     /// The pictures converted for the toolkit, with the icon generation they were made from.
     /// (and each one's shadow layer, `icon_shadow`: made with it, retired with it)
     images: HashMap<IconKey, (u64, Arc<RenderImage>, Option<Arc<RenderImage>>)>,
+    /// Lowercased `(exe_stem, cleaned_tip)` entries for tray icons currently showing a red notification dot or unread count.
+    badge_apps: Vec<(String, String)>,
     hover: Option<Source>,
     press: Option<PressState>,
     drag: Option<Drag>,
@@ -159,6 +167,7 @@ impl TrayState {
     fn icon_of(&self, src: Source) -> Option<usize> {
         match src {
             Source::Strip(j) => self.lay.visible.get(j).copied(),
+            Source::RightStrip(j) => self.right_visible.get(j).copied(),
             Source::Overflow(k) => self.lay.overflow.get(k).copied(),
             Source::Chevron => None,
         }
@@ -166,7 +175,9 @@ impl TrayState {
 
     fn rearrange(&mut self) {
         self.arr = self.order.arrange(&self.ids);
-        self.lay = ts::layout(&self.arr.all, &self.arr.hidden, self.limit);
+        self.right_visible = self.arr.right_strip();
+        let left_all: Vec<usize> = self.arr.all.iter().copied().filter(|&i| !self.arr.right.get(i).copied().unwrap_or(false)).collect();
+        self.lay = ts::layout(&left_all, &self.arr.hidden, self.limit);
     }
 
     /// The strip's room now: the cap of the work area, or none while every icon is shown.
@@ -223,6 +234,25 @@ impl TrayState {
         // (a picture that was replaced, or whose icon went, is retired; one that was kept is the same Arc and stays)
         let retired: Vec<Arc<RenderImage>> = old.into_values().flat_map(|(_, a, s)| [Some(a), s]).flatten().filter(|a| !images.values().any(|(_, b, s)| Arc::ptr_eq(a, b) || s.as_ref().is_some_and(|s| Arc::ptr_eq(a, s)))).collect();
         self.images = images;
+        let mut badge_apps: Vec<(String, String)> = Vec::new();
+        for icon in self.icons() {
+            if is_system_tray_icon(&icon.id) {
+                continue;
+            }
+            let has_red = icon.picture.as_deref().is_some_and(has_tray_red_badge);
+            let tip = rules::clean(&icon.tip).to_ascii_lowercase();
+            let has_unread = tip_has_unread_count(&tip);
+            if has_red || has_unread {
+                let stem = extract_exe_stem(&icon.id).to_string();
+                let app_hint = if !stem.is_empty() { stem } else { tip.clone() };
+                if !app_hint.is_empty() {
+                    badge_apps.push((app_hint, tip));
+                }
+            }
+        }
+        badge_apps.sort();
+        badge_apps.dedup();
+        self.badge_apps = badge_apps;
         // what was held or pointed at may be gone
         if let Some(d) = self.drag
             && self.index_of(d.key).is_none()
@@ -303,10 +333,13 @@ pub fn start(right: Entity<RightIsland>, cx: &mut App) {
         unreadable: false,
         arr: Arrangement::default(),
         lay: Layout::default(),
+        right_visible: Vec::new(),
+        status_row_w: std::cell::Cell::new(0.0),
         limit: if all_icons { ts::UNCAPPED } else { ts::strip_limit(1920.0) },
         all_icons,
         ovf: ts::OvfLimits::for_work(1920.0, 1040.0),
         images: HashMap::new(),
+        badge_apps: Vec::new(),
         hover: None,
         press: None,
         drag: None,
@@ -415,14 +448,21 @@ fn refresh(cx: &mut App) {
     let work_width = host::home_work(cx).map(|(scale, work)| work.width() as f32 / (scale * size).max(0.01));
     // (the hidden-icons panel is drawn at the monitor's scale, not the dock's size: its limits are the work area in those px)
     let panel_limits = host::home_work(cx).map(|(scale, work)| ts::OvfLimits::for_work(work.width() as f32 / scale.max(0.01), work.height() as f32 / scale.max(0.01)));
+    let prev_badges = cx.try_global::<TrayState>().map(|s| s.badge_apps.clone());
     let retired = cx.update_global::<TrayState, _>(|st, _| {
         if let Some(l) = panel_limits {
             st.ovf = l;
         }
         st.set_snapshot(snap, work_width)
     });
+    let badges_changed = cx.try_global::<TrayState>().is_some_and(|s| prev_badges.as_ref() != Some(&s.badge_apps));
     retire(retired, cx);
     after_change(cx);
+    if badges_changed {
+        for (_, middle) in super::host::middle_islands(cx) {
+            middle.update(cx, |_, cx| cx.notify());
+        }
+    }
 }
 
 /// The state changed: the island gets its new width, the host its new rectangles, the open panel its new size.
@@ -527,6 +567,49 @@ fn panel_limits(st: &TrayState, cx: &App) -> ts::OvfLimits {
     st.ovf.at_least(island)
 }
 
+/// Number of tray icons pinned to the right corner beside the clock.
+pub fn right_count(cx: &App) -> usize {
+    cx.try_global::<TrayState>().map_or(0, |st| if st.snap.is_some() { st.right_visible.len() } else { 0 })
+}
+
+/// Extra width (dock units) consumed by the right-pinned tray icons (including leading 4u gap when status buttons are present).
+pub fn right_extra_width(has_status: bool, cx: &App) -> f32 {
+    let n = right_count(cx);
+    if n == 0 {
+        0.0
+    } else {
+        (if has_status { 4.0 } else { 0.0 }) + n as f32 * ts::cell_w()
+    }
+}
+
+/// Caches the status button row width (dock units) so `tray_strip` never reads `RightIsland` re-entrantly during render.
+pub fn set_status_row_width(w: f32, cx: &App) {
+    let w = if w.is_finite() && w >= 0.0 { w } else { 0.0 };
+    if let Some(st) = cx.try_global::<TrayState>() {
+        st.status_row_w.set(w);
+    }
+}
+
+/// Computes the screen-space device rect of right-pinned tray cell `j`.
+fn right_cell_rect(j: usize, cx: &App) -> Option<Rect> {
+    let st = cx.try_global::<TrayState>()?;
+    if j >= st.right_visible.len() {
+        return None;
+    }
+    let (glass, unit) = glass_and_unit(cx)?;
+    let edge = host::dock_edge(cx).upright();
+    let axes = |r| rf_win::dock::layout::edge_axes(r, edge);
+    let g = axes(glass);
+    let status_row_w = st.status_row_w.get();
+    let left_extra = st.lay.extra_width();
+    let lead_gap = if status_row_w > 0.0 { 4.0 } else { 0.0 };
+    let x = g.left as f32 + ((super::plan::SIDE_PAD + left_extra + status_row_w + lead_gap) + j as f32 * ts::cell_w()) * unit;
+    let cw = ts::cell_w() * unit;
+    let ch = ts::CELL * unit;
+    let y = g.top as f32 + (g.height() as f32 - ch) * 0.5;
+    Some(axes(Rect::from_xywh(x.round() as i32, y.round() as i32, cw.round() as i32, ch.round() as i32)))
+}
+
 /// The click targets are larger than the visual strip cells and chevron.
 fn source_hit_rect(src: Source, cx: &App) -> Option<Rect> {
     let st = cx.try_global::<TrayState>()?;
@@ -535,6 +618,7 @@ fn source_hit_rect(src: Source, cx: &App) -> Option<Rect> {
     let axes = |r| rf_win::dock::layout::edge_axes(r, edge);
     match src {
         Source::Strip(j) => (j < st.lay.visible.len()).then(|| axes(ts::hit_cell_rect_for(axes(glass), unit, j, st.lay.chevron, ts::chevron_left()))),
+        Source::RightStrip(j) => right_cell_rect(j, cx),
         Source::Chevron => st.lay.chevron.then(|| axes(ts::hit_chevron_rect(axes(glass), unit, st.lay.visible.len()))),
         Source::Overflow(_) => source_rect(src, cx),
     }
@@ -548,6 +632,7 @@ fn source_rect(src: Source, cx: &App) -> Option<Rect> {
     let glass = axes(glass);
     match src {
         Source::Strip(j) => (j < st.lay.visible.len()).then(|| axes(ts::cell_rect_for(glass, unit, j, st.lay.chevron, ts::chevron_left()))),
+        Source::RightStrip(j) => right_cell_rect(j, cx),
         Source::Chevron => st.lay.chevron.then(|| axes(ts::chevron_rect(glass, unit, st.lay.visible.len()))),
         Source::Overflow(k) => {
             // the overflow panel is a window of its own: its cells are in the monitor's scale, not the dock's size
@@ -610,6 +695,11 @@ pub fn report_rects(cx: &App) {
     for (j, &i) in st.lay.visible.iter().enumerate() {
         rects.push((snap.icons[i].key, axes(ts::cell_rect_for(glass, unit, j, st.lay.chevron, left))));
     }
+    for (j, &i) in st.right_visible.iter().enumerate() {
+        if let Some(r) = right_cell_rect(j, cx) {
+            rects.push((snap.icons[i].key, r));
+        }
+    }
     let chevron = axes(ts::chevron_rect(glass, unit, st.lay.visible.len()));
     for (k, &i) in st.lay.overflow.iter().enumerate() {
         let r = if overflow_rect(cx).is_some() { source_rect(Source::Overflow(k), cx).unwrap_or(chevron) } else { chevron };
@@ -634,10 +724,151 @@ fn with_alpha(mut c: Hsla, a: f32) -> Hsla {
     c
 }
 
+/// Returns `true` when `id` belongs to a built-in Windows system tray icon (excluded from red-dot badge scanning).
+fn is_system_tray_icon(id: &StableId) -> bool {
+    let s = id.as_str();
+    s.contains("explorer.exe")
+        || s.contains("securityhealthsystray.exe")
+        || s.contains("bth")
+        || s.contains("fsquirt")
+        || s.contains("7820ae76-")
+}
+
+/// Extracts the lowercased executable stem from a `StableId` (`exe:c:\...\zalo.exe|1` -> `zalo`).
+fn extract_exe_stem(id: &StableId) -> &str {
+    let Some(rest) = id.as_str().strip_prefix("exe:") else { return "" };
+    let path = rest.rsplit_once('|').map_or(rest, |(p, _)| p);
+    let file = path.rsplit(['\\', '/']).next().unwrap_or(path);
+    file.trim_end_matches(".exe")
+}
+
+/// Detects an unread count like `(3)` or `App (Work) (3)` in a lowercased tray tooltip.
+/// Ignores numbers > 999 (e.g. years like `(2026)`) to match `title_has_unread_token`.
+fn tip_has_unread_count(tip: &str) -> bool {
+    let mut rest = tip;
+    while let Some(a) = rest.find('(') {
+        let after = &rest[a + 1..];
+        let Some(b) = after.find(')') else { break };
+        let inner = after[..b].trim();
+        if !inner.is_empty()
+            && inner.chars().all(|c| c.is_ascii_digit())
+            && inner.parse::<u32>().is_ok_and(|n| (1..=999).contains(&n))
+        {
+            return true;
+        }
+        rest = &after[b + 1..];
+    }
+    false
+}
+
+/// Pure detector for a red notification badge dot in the top-right or bottom-right corner of a tray icon bitmap.
+/// Rejects icons whose entire body is red (e.g., YouTube/Opera) via `whole_ratio <= 0.38`.
+pub fn has_tray_red_badge(pic: &tray_source::Bitmap) -> bool {
+    if !pic.is_whole() || pic.width < 8 || pic.height < 8 {
+        return false;
+    }
+    let (w, h) = (pic.width as usize, pic.height as usize);
+    let tr_x0 = (w * 55) / 100;
+    let tr_y1 = (h * 45) / 100;
+    let br_x0 = (w * 55) / 100;
+    let br_y0 = (h * 55) / 100;
+    let mut opaque = 0usize;
+    let mut whole_red = 0usize;
+    let mut tr_red = 0usize;
+    let mut tr_total = 0usize;
+    let mut br_red = 0usize;
+    let mut br_total = 0usize;
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) * 4;
+            let (r, g, b, a) = (pic.rgba[i], pic.rgba[i + 1], pic.rgba[i + 2], pic.rgba[i + 3]);
+            // Relaxed anti-aliased red check catches Zalo/Telegram/Messenger corner notification dots cleanly.
+            let is_red = a >= 140 && r >= 175 && (i16::from(r) - i16::from(g)) >= 75 && (i16::from(r) - i16::from(b)) >= 75;
+            if a >= 120 {
+                opaque += 1;
+                if is_red {
+                    whole_red += 1;
+                }
+            }
+            if x >= tr_x0 && y < tr_y1 {
+                tr_total += 1;
+                if is_red {
+                    tr_red += 1;
+                }
+            }
+            if x >= br_x0 && y >= br_y0 {
+                br_total += 1;
+                if is_red {
+                    br_red += 1;
+                }
+            }
+        }
+    }
+    if opaque == 0 {
+        return false;
+    }
+    let whole_ratio = whole_red as f32 / opaque as f32;
+    let tr_ok = tr_total > 0 && tr_red >= 2 && (tr_red as f32 / tr_total as f32) >= 0.03;
+    let br_ok = br_total > 0 && br_red >= 2 && (br_red as f32 / br_total as f32) >= 0.03;
+    (tr_ok || br_ok) && whole_ratio <= 0.38
+}
+
+/// Whether `MiddleIsland` should show a notification dot because this app's tray icon displays a red badge dot or unread count.
+pub fn app_has_tray_badge(app_key: &str, app_name: &str, cx: &App) -> bool {
+    if cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_ignore_attention) {
+        return false;
+    }
+    let Some(st) = cx.try_global::<TrayState>() else { return false };
+    if st.badge_apps.is_empty() {
+        return false;
+    }
+    let key = app_key.trim().to_ascii_lowercase();
+    let name = app_name.trim().to_ascii_lowercase();
+    let exe_stem = if key.contains('\\') || key.contains('/') || key.ends_with(".exe") {
+        key.rsplit(['\\', '/']).next().unwrap_or(key.as_str()).trim_end_matches(".exe")
+    } else {
+        ""
+    };
+    let stem_ok = exe_stem.chars().count() >= 3;
+    let name_ok = name.chars().count() >= 3;
+    st.badge_apps.iter().any(|(hint, tip)| {
+        let hint_ok = hint.chars().count() >= 3;
+        let tip_ok = tip.chars().count() >= 3;
+        (stem_ok && hint_ok && (hint == exe_stem || hint.split(|c: char| !c.is_alphanumeric()).any(|t| t == exe_stem)))
+            || (name_ok && (tip == &name || (tip_ok && (tip.contains(&name) || name.contains(tip.as_str()))) || hint == &name))
+    })
+}
+
+/// Recognizes the Windows Bluetooth system tray icon so it renders as a monochrome theme glyph
+/// while keeping native click/context-menu forwarding intact.
+fn is_windows_bluetooth_tray(icon: &tray_source::TrayIcon) -> bool {
+    let tip = rules::clean(&icon.tip).to_ascii_lowercase();
+    if !tip.contains("bluetooth") {
+        return false;
+    }
+    let id = icon.id.as_str();
+    id.contains("explorer.exe")
+        || id.contains("bth")
+        || id.contains("fsquirt")
+        || id.contains("7820ae76-")
+        || tip == "bluetooth"
+        || tip == "bluetooth devices"
+}
+
 /// An icon's picture at `size` logical px: its bitmap, or its first letter on a plain square until (or if) it has one.
 /// `shadow` is how opaque the shadow under the picture is (`icon_shadow::opacity`), `None` for none.
 fn picture_of(st: &TrayState, i: usize, size: f32, scale: f32, pal: Palette, shadow: Option<f32>) -> AnyElement {
     let Some(icon) = st.icons().get(i) else { return div().size(px(size)).into_any_element() };
+    if is_windows_bluetooth_tray(icon) {
+        return div()
+            .size(px(size))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(Icon::new(L::Bluetooth).size(px(size.min(19.0))).text_color(pal.text().hsla()))
+            .into_any_element();
+    }
     if let Some((_, img, under)) = st.images.get(&icon.key) {
         // (at its own pixels when they are close to the place: sharp, not scaled to a blur; `ts::picture_size`)
         let own = img.size(0).width.0.max(0) as u32;
@@ -798,9 +1029,81 @@ pub fn strip_element(pal: Palette, turn: f32, cx: &App) -> Option<AnyElement> {
             .items_center()
             .flex_shrink_0()
             .child(row)
-            .child(div().when(!vertical, |d| d.mx(px(ts::SEP_GAP * k)).w(px(ts::SEP_W * k)).h(px(super::plan::RIGHT_SEP_HEIGHT * k))).when(vertical, |d| d.my(px(ts::SEP_GAP * k)).h(px(ts::SEP_W * k)).w(px(super::plan::RIGHT_SEP_HEIGHT * k))).bg(pal.separator().hsla()))
+            .child(div().when(!vertical, |d| d.w(px(4.0 * k))).when(vertical, |d| d.h(px(4.0 * k))))
             .into_any_element(),
     )
+}
+
+/// Right-pinned tray strip rendered between the status icons and the clock separator.
+/// Also renders a live accent drop indicator when dragging an icon toward the right corner even while empty.
+pub fn right_strip_element(pal: Palette, has_status: bool, cx: &App) -> Option<AnyElement> {
+    let st = cx.try_global::<TrayState>()?;
+    if st.snap.is_none() {
+        return None;
+    }
+    let drop_at = match st.drag.as_ref().map(|d| d.target) {
+        Some(DropTarget::RightStrip(at)) => Some(at.min(st.right_visible.len())),
+        _ => None,
+    };
+    if st.right_visible.is_empty() && drop_at.is_none() {
+        return None;
+    }
+    let k = host::side_size_on(host::MonId::HOME, cx);
+    let ring = accent(cx);
+    let hover_bg = pal.hover_fill().hsla();
+    let press_bg = pal.press_plate().hsla();
+    let pressed = st.press.as_ref().filter(|p| !p.press.dragging).map(|p| p.source);
+    let dragging = st.drag.as_ref().map(|d| d.key);
+    let vertical = host::vertical(cx);
+    let shadow = super::icon_shadow::opacity(pal, cx);
+    let cw = ts::cell_w();
+    let ch = ts::CELL;
+    let lead = if has_status && !st.right_visible.is_empty() { 4.0 } else { 0.0 };
+    let mut row = div()
+        .id("tray-right-strip")
+        .relative()
+        .flex_shrink_0()
+        .when(!vertical, |d| d.ml(px(lead * k)).w(px(st.right_visible.len() as f32 * cw * k)).h(px(rf_win::dock::layout::SIDE_HEIGHT * k)))
+        .when(vertical, |d| d.mt(px(lead * k)).h(px(st.right_visible.len() as f32 * cw * k)).w(px(rf_win::dock::layout::SIDE_HEIGHT * k)));
+    let by = (rf_win::dock::layout::SIDE_HEIGHT - ch) * 0.5;
+    for (j, &i) in st.right_visible.iter().enumerate() {
+        let key = st.icons()[i].key;
+        let hot = dragging.is_none() && st.hover == Some(Source::RightStrip(j));
+        let bx = j as f32 * cw;
+        let cell = div()
+            .id(("tray-rcell", j))
+            .absolute()
+            .when(!vertical, |d| d.left(px(bx * k)).top(px(by * k)).w(px(cw * k)).h(px(ch * k)))
+            .when(vertical, |d| d.top(px(bx * k)).left(px(by * k)).h(px(cw * k)).w(px(ch * k)))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6. * k))
+            .cursor_pointer()
+            .when(hot, |d| d.bg(hover_bg))
+            .when(pressed == Some(Source::RightStrip(j)), |d| d.bg(press_bg))
+            .when(dragging == Some(key), |d| d.opacity(0.35))
+            .child(picture_of(st, i, ts::ICON * k, host::monitor_work(cx).map_or(1.0, |(s, _)| s), pal, shadow));
+        let hit = div()
+            .id(("tray-rhit", j))
+            .absolute()
+            .when(!vertical, |d| d.left(px(bx * k)).top(px(by * k)).w(px(cw * k)).h(px(ch * k)))
+            .when(vertical, |d| d.top(px(bx * k)).left(px(by * k)).h(px(cw * k)).w(px(ch * k)))
+            .cursor_pointer();
+        row = row.child(cell).child(wire(hit, Source::RightStrip(j)));
+    }
+    if let Some(at) = drop_at {
+        let bx = at as f32 * cw;
+        row = row.child(
+            div()
+                .absolute()
+                .when(!vertical, |d| d.left(px(bx * k - 1.0)).top(px((by + 2.) * k)).w(px(2.)).h(px((ch - 4.) * k)))
+                .when(vertical, |d| d.top(px(bx * k - 1.0)).left(px((by + 2.) * k)).h(px(2.)).w(px((ch - 4.) * k)))
+                .rounded_full()
+                .bg(ring),
+        );
+    }
+    Some(row.into_any_element())
 }
 
 // ---------------------------------------------------------------- what the overflow panel needs
@@ -1073,9 +1376,10 @@ fn poll_once(cx: &mut App) -> bool {
             true
         }
         Step::Released { dragged } => {
+            let target = dragged.then(|| drop_target_at(cursor, cx)).flatten();
             end_press(cx);
             if dragged {
-                if let Some(target) = drop_target_at(cursor, cx) {
+                if let Some(target) = target {
                     drop_icon(key, target, cx);
                 }
             } else {
@@ -1133,17 +1437,44 @@ fn drop_target_at(cursor: (i32, i32), cx: &App) -> Option<DropTarget> {
         return Some(DropTarget::OverflowAt(ts::ovf_drop_slot(ovf, unit, st.lay.overflow.len(), panel_limits(st, cx), cursor)));
     }
     let edge = host::dock_edge(cx).upright();
-    if edge.is_vertical() {
-        return Some(ts::drop_target(&Geometry { glass: rf_win::dock::layout::edge_axes(glass, edge), scale: unit, visible: st.lay.visible.len(), chevron: st.lay.chevron, overflow: None }, host::logical_point(cursor, edge)));
+    let (g, c) = if edge.is_vertical() {
+        (rf_win::dock::layout::edge_axes(glass, edge), host::logical_point(cursor, edge))
+    } else {
+        (glass, cursor)
+    };
+    let base = ts::drop_target(&Geometry { glass: g, scale: unit, visible: st.lay.visible.len(), chevron: st.lay.chevron, overflow: None }, c);
+    if base == DropTarget::Island {
+        let drag_key = st.drag.map(|d| d.key);
+        let from_overflow = drag_key.and_then(|k| st.index_of(k)).is_some_and(|i| st.lay.overflow.contains(&i));
+        let status_row_w = st.status_row_w.get();
+        let left_extra = st.lay.extra_width();
+        let lead_gap = if status_row_w > 0.0 && !st.right_visible.is_empty() { 4.0 } else { 0.0 };
+        let rstart = g.left as f32 + (super::plan::SIDE_PAD + left_extra + status_row_w + lead_gap) * unit;
+        let in_right_zone = (c.0 as f32) >= rstart;
+        // Dragging a strip/right-strip icon past the left strip (or any icon directly into the right zone beside the clock) pins it right.
+        if !from_overflow || in_right_zone {
+            let cell = (ts::cell_w() * unit).max(1.0);
+            let slot = if (c.0 as f32) < rstart {
+                0
+            } else {
+                (((c.0 as f32 - rstart) / cell) + 0.5).floor().max(0.0) as usize
+            };
+            return Some(DropTarget::RightStrip(slot.min(st.right_visible.len())));
+        }
     }
-    Some(ts::drop_target(&Geometry { glass, scale: unit, visible: st.lay.visible.len(), chevron: st.lay.chevron, overflow: None }, cursor))
+    Some(base)
 }
 
 /// A dragged icon was let go on `target`: the order changes (and is written) when that moves something.
 fn drop_icon(key: IconKey, target: DropTarget, cx: &mut App) {
     let Some(st) = cx.try_global::<TrayState>() else { return };
     let Some(icon) = st.index_of(key) else { return };
-    let Some((dest, at)) = ts::drop_move_in(&st.lay.visible, &st.lay.overflow, icon, target, ts::capacity(st.limit)) else { return };
+    let Some((dest, mut at)) = ts::drop_move_in(&st.lay.visible, &st.lay.overflow, icon, target, ts::capacity(st.limit)) else { return };
+    if dest == Dest::RightStrip
+        && let Some(src) = st.right_visible.iter().position(|&v| v == icon)
+    {
+        at = ts::reorder_index(Some(src), at);
+    }
     let changed = cx.update_global::<TrayState, _>(|s, _| s.move_icon(icon, dest, at));
     if changed {
         save_order(cx);
@@ -1404,10 +1735,13 @@ mod tests {
             unreadable: false,
             arr: Arrangement::default(),
             lay: Layout::default(),
+            right_visible: Vec::new(),
+            status_row_w: std::cell::Cell::new(0.0),
             limit,
             all_icons: false,
             ovf: ts::OvfLimits::for_work(2560.0, 1392.0),
             images: HashMap::new(),
+            badge_apps: Vec::new(),
             hover: None,
             press: None,
             drag: None,
@@ -1445,7 +1779,7 @@ mod tests {
         };
         assert_eq!(sorted(&st.lay.overflow), vec![0, 1, 2, 3, 4, 5]);
         assert!(st.lay.chevron);
-        assert_eq!(st.lay.extra_width(), 24.0 + 17.0, "just the chevron and the separator");
+        assert_eq!(st.lay.extra_width(), 24.0 + 4.0, "just the chevron and the compact gap");
         // the user drags the second icon to the strip: it is the only one there, the rest stay in the panel
         let (dest, at) = ts::drop_move(&st.lay.visible, 1, true, DropTarget::Strip(0), 9).unwrap();
         assert!(st.move_icon(1, dest, at));
@@ -1516,7 +1850,7 @@ mod tests {
         assert!(st.lay.overflow.is_empty());
         assert!(!st.lay.chevron, "the panel holds nothing: there is no chevron");
         assert_eq!(st.images.len(), 6);
-        assert_eq!(st.lay.extra_width(), 6.0 * 24.0 + 17.0);
+        assert_eq!(st.lay.extra_width(), 6.0 * 24.0 + 4.0);
     }
 
     #[test]
@@ -1542,7 +1876,7 @@ mod tests {
         assert_eq!(st.lay.visible, vec![0, 1, 2, 3, 4, 5]);
         assert!(st.lay.overflow.is_empty());
         assert!(!st.lay.chevron, "nothing waits in the panel: there is no chevron");
-        assert_eq!(st.lay.extra_width(), 6.0 * 24.0 + 17.0, "the island grows by the whole strip");
+        assert_eq!(st.lay.extra_width(), 6.0 * 24.0 + 4.0, "the island grows by the whole strip");
         // and the switch off again puts the last two back in the panel, on the same narrow screen
         st.all_icons = false;
         st.limit = st.limit_for(Some(480.0));
@@ -1750,6 +2084,60 @@ mod tests {
             }
         };
         needs(&cb);
+    }
+
+    #[test]
+    fn detects_windows_bluetooth_tray_icon_without_matching_regular_apps() {
+        use super::is_windows_bluetooth_tray;
+        let mk = |id: StableId, tip: &str| tray_source::TrayIcon {
+            key: 1,
+            id,
+            tip: tip.into(),
+            picture: None,
+            generation: 1,
+        };
+        assert!(is_windows_bluetooth_tray(&mk(
+            StableId::from_program(r"C:\Windows\explorer.exe", 1),
+            "Bluetooth Devices"
+        )));
+        assert!(is_windows_bluetooth_tray(&mk(
+            StableId::from_program(r"C:\Windows\System32\fsquirt.exe", 2),
+            "Bluetooth File Transfer"
+        )));
+        assert!(is_windows_bluetooth_tray(&mk(
+            StableId::from_guid("{7820ae76-23e3-4229-82c1-e41cb67d5b9c}").unwrap(),
+            "Bluetooth"
+        )));
+        assert!(!is_windows_bluetooth_tray(&mk(
+            StableId::from_program(r"C:\Apps\Zalo.exe", 1),
+            "Zalo"
+        )));
+        assert!(!is_windows_bluetooth_tray(&mk(
+            StableId::from_program(r"C:\Apps\MyAudio.exe", 1),
+            "My Bluetooth Headset Utility"
+        )));
+        assert!(!is_windows_bluetooth_tray(&mk(
+            StableId::from_program(r"C:\Apps\BatMon.exe", 1),
+            "Bluetooth Battery Monitor"
+        )));
+    }
+
+    #[test]
+    fn detects_tray_red_badge_dot_without_flagging_solid_red_icons() {
+        let mk = |fill: [u8; 4], dot: Option<[u8; 4]>| {
+            let mut rgba = vec![0u8; 16 * 16 * 4];
+            for y in 0..16usize {
+                for x in 0..16usize {
+                    let i = (y * 16 + x) * 4;
+                    let c = if let Some(d) = dot && x >= 11 && y <= 4 { d } else { fill };
+                    rgba[i..i + 4].copy_from_slice(&c);
+                }
+            }
+            tray_source::Bitmap { width: 16, height: 16, rgba }
+        };
+        assert!(super::has_tray_red_badge(&mk([0, 120, 255, 255], Some([235, 45, 45, 255]))));
+        assert!(!super::has_tray_red_badge(&mk([0, 120, 255, 255], None)));
+        assert!(!super::has_tray_red_badge(&mk([235, 45, 45, 255], None)));
     }
 
     #[test]

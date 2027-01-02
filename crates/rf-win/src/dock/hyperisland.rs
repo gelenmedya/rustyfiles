@@ -110,7 +110,7 @@ impl Activity {
 
     fn lifetime(&self) -> u64 {
         match self {
-            Activity::AddOn(n) => n.ms,
+            Activity::AddOn(n) => n.ms.clamp(1200, 3500),
             _ => duration_ms(self.kind()),
         }
     }
@@ -123,7 +123,7 @@ pub fn duration_ms(kind: Kind) -> u64 {
         Kind::Headset | Kind::Power | Kind::Language | Kind::SafeToRemove | Kind::Music => 3000,
         // (a running operation is updated about once a second, each time with its time again: it stays while it runs)
         Kind::Transfer => 3000,
-        Kind::AddOn => 4000,
+        Kind::AddOn => 2200,
     }
 }
 
@@ -141,7 +141,7 @@ pub enum Form {
 
 /// The longest an add-on notice waits for a pointer resting on it. The island never takes the focus, and a pointer that left it
 /// quickly could leave no "pointer out" behind: the notice then stood for ever (the owner, 2026-12-23, a hypersnip "Copied" notice).
-pub const MAX_HOVER_MS: u64 = 30_000;
+pub const MAX_HOVER_MS: u64 = 4_000;
 
 /// The activities and the form. Newest first.
 #[derive(Debug, Clone, Default)]
@@ -219,7 +219,7 @@ impl Island {
             if over {
                 self.hover_since = now_ms;
             } else {
-                *until = now_ms + n.ms;
+                *until = now_ms + n.ms.min(900);
             }
         }
     }
@@ -395,6 +395,14 @@ pub fn content_width(a: &Activity) -> f32 {
     w.clamp(MIN_W, MAX_W)
 }
 
+/// The expanded form's width for `kind`.
+pub fn expanded_width(kind: Kind) -> f32 {
+    match kind {
+        Kind::AddOn => 292.0,
+        _ => EXPANDED_W,
+    }
+}
+
 /// The expanded form's height for `kind`.
 pub fn expanded_height(kind: Kind) -> f32 {
     match kind {
@@ -402,7 +410,8 @@ pub fn expanded_height(kind: Kind) -> f32 {
         Kind::Headset | Kind::Power | Kind::Language | Kind::SafeToRemove => 120.0,
         // (the words, the track's bar and the buttons)
         Kind::Music => 160.0,
-        Kind::Transfer | Kind::AddOn => 120.0,
+        Kind::Transfer => 120.0,
+        Kind::AddOn => 80.0,
     }
 }
 
@@ -410,7 +419,11 @@ pub fn expanded_height(kind: Kind) -> f32 {
 /// times beside the bar would be cut off by the corners.
 pub fn corner_radius(kind: Kind, h: f32) -> f32 {
     let full = h / 2.0;
-    if kind == Kind::Music { full.min(44.0) } else { full }
+    match kind {
+        Kind::Music => full.min(44.0),
+        Kind::AddOn => full.min(20.0),
+        _ => full,
+    }
 }
 
 /// Where HyperIsland stands in `form`, device px. In the Dock `anchor` is the middle island's glass rectangle and the island stands
@@ -430,7 +443,7 @@ pub fn rect_sized(form: Form, kind: Kind, compact_w: f32, anchor: Rect, unit: f3
         Form::Hidden => (px(compact_w), 0),
         Form::Compact => (px(compact_w), px(COMPACT_H)),
         Form::CompactAndMinimal => (px(compact_w) + px(GAP) + px(MINIMAL_D), px(COMPACT_H)),
-        Form::Expanded => (px(EXPANDED_W), px(expanded_height(kind))),
+        Form::Expanded => (px(expanded_width(kind)), px(expanded_height(kind))),
     };
     let centre = (anchor.left + anchor.right) / 2;
     let left = centre - w / 2;

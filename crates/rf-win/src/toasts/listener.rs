@@ -423,27 +423,74 @@ fn has_visible_text(n: &UserNotification) -> bool {
     false
 }
 
-/// The number of notifications in the list, for the bell's dot, read once on the calling thread (a worker; it starts COM as MTA).
-/// `None` when the list cannot be read; `Some((access, n))` otherwise. The notifications themselves are dropped at once.
-pub fn count_now() -> Option<(Access, usize)> {
+/// The count and unique `(app_id, display_name)` pairs (lowercased, trimmed) of visible notifications in the list.
+/// No notification titles or body texts are kept.
+pub fn summary_now() -> Option<(Access, usize, Vec<(String, String)>)> {
     if let Some(f) = fake_from_env() {
         let s = fake_snapshot(f, &fake_toasts(now_unix()));
-        return Some((s.access, s.toasts.len()));
+        let mut apps: Vec<(String, String)> = s
+            .toasts
+            .iter()
+            .map(|t| (t.app_id.trim().to_ascii_lowercase(), t.app.trim().to_ascii_lowercase()))
+            .filter(|(a, d)| !a.is_empty() || !d.is_empty())
+            .collect();
+        apps.sort();
+        apps.dedup();
+        return Some((s.access, s.toasts.len(), apps));
     }
     init_mta();
     let l = UserNotificationListener::Current().ok()?;
     let access = access_of(raw_access(&l));
     if !access.may_read() {
-        return Some((access, 0));
+        return Some((access, 0, Vec::new()));
     }
     if let Some(count) = super::store::count() {
-        return Some((access, count));
+        return Some((access, count, Vec::new()));
     }
     let list = l.GetNotificationsAsync(NotificationKinds::Toast).ok()?.join().ok()?;
     let n = list.Size().ok()?;
     // The panel leaves out an item it cannot read, cannot get a number for, or that has no visible text.
     // The badge counts those same items and no others so the two cannot disagree (issues 4843, 5189).
-    Some((access, readable_count((0..n).map(|i| list.GetAt(i).ok().filter(has_visible_text).and_then(|item| item.Id().ok())))))
+    let mut ids = Vec::with_capacity(n as usize);
+    let mut apps = Vec::new();
+    for i in 0..n {
+        let Some(item) = list.GetAt(i).ok().filter(has_visible_text) else { continue };
+        let Some(id) = item.Id().ok() else { continue };
+        ids.push(Some(id));
+        if let Ok(info) = item.AppInfo() {
+            let app_id = info.AppUserModelId().map(|s| s.to_string()).unwrap_or_default().trim().to_ascii_lowercase();
+            let mut display = info
+                .DisplayInfo()
+                .and_then(|d| d.DisplayName())
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            if super::restext::is_reference(&display) {
+                let package = info
+                    .Package()
+                    .and_then(|p| p.Id())
+                    .and_then(|pid| pid.FullName())
+                    .map(|s| s.to_string())
+                    .unwrap_or_default();
+                display = super::restext::real(display, &package).unwrap_or_default();
+            }
+            if display.trim().is_empty() {
+                display = crate::sysstatus::media::app_name(&app_id);
+            }
+            let display = display.trim().to_ascii_lowercase();
+            if !app_id.is_empty() || !display.is_empty() {
+                apps.push((app_id, display));
+            }
+        }
+    }
+    apps.sort();
+    apps.dedup();
+    Some((access, readable_count(ids.into_iter()), apps))
+}
+
+/// The number of notifications in the list, for the bell's dot, read once on the calling thread (a worker; it starts COM as MTA).
+/// `None` when the list cannot be read; `Some((access, n))` otherwise. The notifications themselves are dropped at once.
+pub fn count_now() -> Option<(Access, usize)> {
+    summary_now().map(|(access, count, _)| (access, count))
 }
 
 /// Removes a single notification from Windows' list on the calling worker thread (starting COM as MTA).
