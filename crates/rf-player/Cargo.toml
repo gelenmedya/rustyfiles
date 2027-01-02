@@ -23,6 +23,9 @@ fast_image_resize = { version = "6.2", features = ["only_u8x4"] }
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 # (our MP3 encoder's files, decoded by the player's engine in its tests)
 rf-convert.workspace = true

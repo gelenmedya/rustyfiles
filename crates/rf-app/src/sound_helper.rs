@@ -170,7 +170,7 @@ fn output() -> Option<Box<dyn AudioSink>> {
     if std::env::var_os("RUSTYFILES_MUTE").is_some() {
         return Some(Box::new(rf_player::NullSink::new(48000, 2)));
     }
-    rf_player::wasapi_sink().ok()
+    rf_player::default_sink().ok()
 }
 
 // ---------- the file manager's side ----------
