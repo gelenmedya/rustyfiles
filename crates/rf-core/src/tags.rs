@@ -67,6 +67,9 @@ impl Default for TagStore {
 /// The key an item is kept under: the path identity the rest of the app compares paths by
 /// (lower case, backslashes, no verbatim prefix, no trailing separator), so one file reached by
 /// two spellings is one item and a delete takes it off every tag it has (issue 2187).
+///
+/// A path of a Linux disk keeps its slashes: a backslash can be part of a name there, and `one\two` and `one/two` were one item
+/// (issue 9432).
 fn key(p: &Path) -> String {
     #[cfg(target_os = "linux")]
     {
@@ -79,8 +82,14 @@ fn key(p: &Path) -> String {
     crate::navtree::norm(p)
 }
 
+/// What stands between the names in the key `k`.
+fn separator(k: &str) -> char {
+    if cfg!(target_os = "linux") && k.starts_with('/') { '/' } else { '\\' }
+}
+
+/// What the keys of everything under `k` begin with.
 fn child_prefix(k: &str) -> String {
-    let sep = if cfg!(target_os = "linux") && k.starts_with('/') { '/' } else { '\\' };
+    let sep = separator(k);
     let mut under = k.to_string();
     if !under.ends_with(sep) {
         under.push(sep);
@@ -219,7 +228,7 @@ impl TagStore {
     /// its tag column will show. `dir` in any letter case, with or without a trailing separator.
     pub fn tagged_in(&self, dir: &Path) -> impl Iterator<Item = &Tagged> + '_ {
         let prefix = child_prefix(&key(dir));
-        let sep = if cfg!(target_os = "linux") && prefix.starts_with('/') { '/' } else { '\\' };
+        let sep = separator(&prefix);
         let n = prefix.len();
         self.items.range(prefix.clone()..).take_while(move |(k, _)| k.starts_with(&prefix)).filter(move |(k, _)| !k[n..].contains(sep)).map(|(_, v)| v)
     }
@@ -300,12 +309,12 @@ impl TagStore {
             let spelled = v.path.to_string_lossy();
             // (a long path's verbatim prefix is not a segment, as `key` reads it)
             let spelled = spelled.strip_prefix(r"\\?\").filter(|r| !r.starts_with("UNC\\")).unwrap_or(&spelled).to_string();
-            let inside: Vec<&str> = spelled.split(['\\', '/']).filter(|c| !c.is_empty()).skip(depth).collect();
-            v.path = if inside.is_empty() {
-                to.to_path_buf()
+            let inside: PathBuf = if separator(&from_key) == '/' {
+                v.path.components().skip(from.components().count()).collect()
             } else {
-                to.join(inside.iter().collect::<PathBuf>())
+                spelled.split(['\\', '/']).filter(|c| !c.is_empty()).skip(depth).collect()
             };
+            v.path = if inside.as_os_str().is_empty() { to.to_path_buf() } else { to.join(inside) };
             // a stale item already at the new place keeps its tags too, as in `rekey`
             let e = self.items.entry(key(&v.path)).or_insert_with(|| Tagged { path: v.path.clone(), tags: Vec::new() });
             e.path = v.path;
@@ -405,10 +414,7 @@ fn keys_at_or_under<'a>(items: &'a BTreeMap<String, Tagged>, root: &str) -> Vec<
 }
 
 fn extend_keys_at_or_under<'a>(items: &'a BTreeMap<String, Tagged>, root: &str, keys: &mut Vec<&'a String>) {
-    let mut under = root.to_string();
-    if !under.ends_with('\\') {
-        under.push('\\');
-    }
+    let under = child_prefix(root);
     if under != root
         && let Some((k, _)) = items.get_key_value(root)
     {
@@ -447,13 +453,14 @@ pub fn moved_to(tagged: &[PathBuf], pairs: &[(PathBuf, PathBuf)]) -> Vec<(PathBu
     let mut out = Vec::new();
     for item in tagged {
         let k = key(item);
+        let sep = separator(&k);
         let exact = by_key.get(k.as_str()).map(|e| &pairs[e.0].1);
         let mut above: Option<(&PathBuf, &PathBuf)> = None;
         let mut inside: Option<(&PathBuf, &PathBuf)> = None;
         if exact.is_none() {
             let mut best: Option<usize> = None;
             for (i, b) in k.bytes().enumerate() {
-                if b != b'\\' {
+                if b != sep as u8 {
                     continue;
                 }
                 let over = &k[..i];
@@ -486,7 +493,7 @@ pub fn moved_to(tagged: &[PathBuf], pairs: &[(PathBuf, PathBuf)]) -> Vec<(PathBu
                 }
                 (order, tree)
             });
-            let below = format!("{}\\", k.trim_end_matches('\\'));
+            let below = child_prefix(&k);
             let lo = order.partition_point(|&i| keyed[i].0 < below);
             let hi = order.partition_point(|&i| keyed[i].0 < below || keyed[i].0.starts_with(&below));
             if lo < hi {
@@ -593,6 +600,26 @@ mod tests {
         s.shift(ids[1], false);
         s.shift(99, true);
         assert_eq!(order(&s), "cab", "at the end too, and an unknown tag moves nothing");
+    }
+
+    /// Issue 9432: a backslash is part of a name on Linux, and a folder still takes what is tagged in it along.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_backslash_in_a_linux_name_is_not_a_separator() {
+        let p = |s: &str| PathBuf::from(s);
+        let mut s = TagStore::default();
+        let id = s.defs[0].id;
+        s.toggle(&[p("/data/one/two"), p(r"/data/one\two"), p(r"/data/one/a\b")], id);
+        assert_eq!(s.items.len(), 3);
+        s.moved(&p("/data/one"), &p("/data/new"));
+        let mut now: Vec<PathBuf> = s.items.values().map(|t| t.path.clone()).collect();
+        now.sort();
+        assert_eq!(now, [p(r"/data/new/a\b"), p("/data/new/two"), p(r"/data/one\two")]);
+        assert_eq!(s.under(&[p("/data/new")]).len(), 2);
+        let moved = moved_to(&[p(r"/data/new/a\b")], &[(p("/data/new"), p("/else/new"))]);
+        assert_eq!(moved, [(p(r"/data/new/a\b"), p(r"/else/new/a\b"))]);
+        s.forget(&[p("/data/new")]);
+        assert_eq!(s.items.len(), 1, "the file beside the folder keeps its tag");
     }
 
     #[test]
