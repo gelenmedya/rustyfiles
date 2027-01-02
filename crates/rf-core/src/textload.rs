@@ -200,15 +200,29 @@ impl TextFile {
             return false;
         }
         let from = self.scanned.load(Ordering::Acquire);
-        let mut buf = vec![0u8; CHUNK.min((self.len - from) as usize)];
+        // The read buffer is kept per thread and reused: allocating and zeroing up to
+        // 4 MiB for every chunk of a large log was paid again and again on the indexing
+        // thread. It never grows past one chunk, and a nested call on the same thread
+        // simply gets a fresh buffer of its own.
+        thread_local! {
+            static BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        let mut buf = BUF.with(|b| std::mem::take(&mut *b.borrow_mut()));
+        buf.resize(CHUNK.min((self.len - from) as usize), 0);
         if read_at(&self.file, &mut buf, from).is_err() {
+            BUF.with(|b| {
+                let mut kept = b.borrow_mut();
+                if kept.capacity() < buf.capacity() {
+                    *kept = buf;
+                }
+            });
             self.done.store(true, Ordering::Release);
             return false;
         }
         // UTF-16'da parça sınırı çift baytta kalsın
         let next = from + buf.len() as u64;
         self.look_for_old_letters(&buf, next >= self.len);
-        let mut found = Vec::new();
+        let mut found = Vec::with_capacity((buf.len() / 64).min(65_536));
         match self.wide() {
             None if self.cr => found.extend(memchr::memchr2_iter(b'\r', b'\n', &buf).map(|i| from + i as u64 + 1)),
             None => found.extend(memchr::memchr_iter(b'\n', &buf).map(|i| from + i as u64 + 1)),
@@ -229,6 +243,12 @@ impl TextFile {
             }
         }
         self.starts.write().extend(found);
+        BUF.with(|b| {
+            let mut kept = b.borrow_mut();
+            if kept.capacity() < buf.capacity() {
+                *kept = buf;
+            }
+        });
         self.scanned.store(next, Ordering::Release);
         if next >= self.len {
             self.done.store(true, Ordering::Release);
@@ -529,6 +549,23 @@ mod tests {
         assert_eq!(f.line(9_999).unwrap(), "satır 9999");
         assert_eq!(f.encoding_name(), "UTF-8");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn two_files_indexed_on_one_thread_keep_their_own_lines() {
+        let dir = std::env::temp_dir();
+        let (pa, pb) = (dir.join(format!("rf-textload-a-{}.txt", std::process::id())), dir.join(format!("rf-textload-b-{}.txt", std::process::id())));
+        std::fs::write(&pa, (0..5_000).map(|i| format!("a {i}\n")).collect::<String>()).unwrap();
+        std::fs::write(&pb, (0..3_000).map(|i| format!("b {i}\n")).collect::<String>()).unwrap();
+        let (fa, fb) = (TextFile::open(&pa).unwrap(), TextFile::open(&pb).unwrap());
+        // alternate chunk by chunk on this thread, the way two viewers would
+        while fa.index_chunk() | fb.index_chunk() {}
+        assert_eq!((fa.line_count(), fb.line_count()), (5_000, 3_000));
+        assert_eq!(fa.line(4_999).unwrap(), "a 4999");
+        assert_eq!(fb.line(2_999).unwrap(), "b 2999");
+        drop((fa, fb));
+        let _ = std::fs::remove_file(&pa);
+        let _ = std::fs::remove_file(&pb);
     }
 
     #[test]
