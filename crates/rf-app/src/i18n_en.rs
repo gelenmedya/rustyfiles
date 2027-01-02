@@ -2078,6 +2078,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Dosya bulunamadı", "File not found"),
     ("Değiştirme", "Modified"),
     ("Panoya kopyala", "Copy to clipboard"),
+    ("Farklı kaydet…", "Save as…"),
     ("PNG olarak kaydet…", "Save as PNG…"),
     ("Renkleri ters çevir", "Invert colors"),
     ("EXIF bilgisi", "EXIF info"),

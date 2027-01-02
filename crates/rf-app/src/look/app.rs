@@ -111,6 +111,7 @@ static AGAIN: std::sync::OnceLock<futures::channel::mpsc::UnboundedSender<Msg>> 
 #[derive(Default)]
 struct PngSaves {
     pending: usize,
+    dialogs: usize,
     quit_requested: bool,
 }
 
@@ -136,6 +137,19 @@ pub(super) fn png_save_finished(cx: &mut App) {
     if cx.default_global::<PngSaves>().finish() {
         quit(cx);
     }
+}
+
+pub(super) fn save_dialog_opened(cx: &mut App) {
+    cx.default_global::<PngSaves>().dialogs += 1;
+}
+
+pub(super) fn save_dialog_closed(cx: &mut App) {
+    let saves = cx.default_global::<PngSaves>();
+    saves.dialogs = saves.dialogs.saturating_sub(1);
+}
+
+pub(super) fn save_dialog_open(cx: &App) -> bool {
+    cx.try_global::<PngSaves>().is_some_and(|s| s.dialogs > 0)
 }
 
 fn quit(cx: &mut App) {

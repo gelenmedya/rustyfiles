@@ -1,6 +1,6 @@
 //! Resim görüntüleyici: önce kabuk küçük resmi, sonra tam görüntü (arka planda çözülür);
 //! tekerlekle %10 yakınlaştırma (sığdır ve %100'de yapışır), sürükle-kaydır, çift tık sığdır,
-//! düzey göstergesi, saydamlıkta damalı zemin, animasyon, EXIF katmanı, kopyala, PNG kaydet,
+//! düzey göstergesi, saydamlıkta damalı zemin, animasyon, EXIF katmanı, kopyala, farklı kaydet,
 //! renkleri ters çevir, 90° döndür (yalnız görünüm), koyu/açık zemin.
 
 use std::cell::Cell;
@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::*;
+use rf_convert::{Picture, PictureFormat, PictureOptions};
 use rf_ui::{FluentBuilder as _, h_flex, v_flex};
 use rf_win::look::decode::DecodedSource;
 use rf_win::thumbs::Bgra;
@@ -117,7 +118,7 @@ impl Viewer for ImageViewer {
         };
         vec![
             item(t!("Panoya kopyala"), |v, _, cx| v.copy(cx)),
-            item(t!("PNG olarak kaydet…"), |v, _, cx| v.save_png(cx)),
+            item(t!("Farklı kaydet…"), |v, _, cx| v.save_as(cx)),
             item(t!("Sola döndür"), |v, _, cx| v.turn(3, cx)),
             item(t!("Sağa döndür"), |v, _, cx| v.turn(1, cx)),
             item(t!("Renkleri ters çevir"), |v, _, cx| v.toggle_invert(cx)),
@@ -167,7 +168,7 @@ enum State {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ImageAction {
     Copy,
-    SavePng,
+    SaveAs,
 }
 
 #[derive(Default)]
@@ -371,6 +372,55 @@ fn encode_png(b: Bgra, invert: bool) -> Option<Vec<u8>> {
     let mut out = std::io::Cursor::new(Vec::new());
     img.write_to(&mut out, image::ImageFormat::Png).ok()?;
     Some(out.into_inner())
+}
+
+/// Formats offered in DirectLook's Save as dialog: PNG first as the lossless default, followed by the rest of the converter's targets.
+fn save_formats() -> Vec<PictureFormat> {
+    let mut formats = Vec::with_capacity(PictureFormat::ALL.len());
+    formats.push(PictureFormat::Png);
+    for format in PictureFormat::ALL {
+        if format != PictureFormat::Png {
+            formats.push(format);
+        }
+    }
+    formats
+}
+
+#[cfg(any(windows, test))]
+fn save_filter(format: PictureFormat) -> (String, &'static str) {
+    let pattern = match format {
+        PictureFormat::Png => "*.png",
+        PictureFormat::Jpeg => "*.jpg;*.jpeg",
+        PictureFormat::Webp => "*.webp",
+        PictureFormat::Avif => "*.avif",
+        PictureFormat::Jxl => "*.jxl",
+        PictureFormat::Tiff => "*.tif;*.tiff",
+        PictureFormat::Bmp => "*.bmp",
+        PictureFormat::Gif => "*.gif",
+        PictureFormat::Ico => "*.ico",
+        PictureFormat::Qoi => "*.qoi",
+    };
+    (format!("{} ({pattern})", format.label()), pattern)
+}
+
+/// Picks the format to write for a chosen save path: a known image extension on the path wins so a `.jpg`
+/// name is never written with PNG bytes; otherwise falls back to the selected dialog filter, then PNG.
+fn save_format_for(path: &Path, filter: Option<usize>, formats: &[PictureFormat]) -> PictureFormat {
+    let ext = rf_convert::ext_of(path);
+    PictureFormat::of_ext(&ext)
+        .or_else(|| filter.and_then(|i| formats.get(i).copied()))
+        .unwrap_or(PictureFormat::Png)
+}
+
+fn encode_image(b: Bgra, invert: bool, format: PictureFormat) -> anyhow::Result<Vec<u8>> {
+    let mut rgba = b.data;
+    if invert {
+        invert_pixels(&mut rgba);
+    }
+    for px in rgba.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    rf_convert::encode_picture(Picture { width: b.width, height: b.height, rgba: &rgba }, format, &PictureOptions::default())
 }
 
 /// The checker texture's tiles covering a picture shown at `shown` (width, height) px.
@@ -660,7 +710,7 @@ impl ImageView {
         for action in self.pending_actions.take() {
             match action {
                 ImageAction::Copy => self.copy(cx),
-                ImageAction::SavePng => self.save_png(cx),
+                ImageAction::SaveAs => self.save_as(cx),
             }
         }
     }
@@ -843,19 +893,59 @@ impl ImageView {
         }
     }
 
-    fn save_png(&mut self, cx: &mut Context<Self>) {
-        if self.wait_for_image(ImageAction::SavePng) {
+    fn save_as(&mut self, cx: &mut Context<Self>) {
+        if self.wait_for_image(ImageAction::SaveAs) {
             return;
         }
-        let Some(png) = self.png_bytes() else { return };
-        let dir = self.path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let Some(frame) = self.frame.clone() else { return };
+        let quarters = turns_left(self.shown_turned, self.turned);
+        let invert = self.inverted != self.frame_inverted;
+        let dir = self.path.parent().map(Path::to_path_buf);
         let stem = self.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "resim".into());
+        let default_name = format!("{stem}.png");
+        let formats = save_formats();
         crate::look::app::png_save_started(cx);
-        let rx = cx.prompt_for_new_path(&dir, Some(&format!("{stem}.png")));
+        crate::look::app::save_dialog_opened(cx);
+        #[cfg(windows)]
+        let rx = {
+            let hwnd = self.hwnd;
+            let title = t!("Farklı kaydet").to_string();
+            let filters: Vec<(String, &'static str)> = formats.iter().copied().map(save_filter).collect();
+            let (tx, rx) = futures::channel::oneshot::channel();
+            rf_win::dialogs::pick_save_async(hwnd, title, dir, filters, default_name, move |saved| {
+                let _ = tx.send(saved.map(|s| (s.path, s.filter)));
+            });
+            rx
+        };
+        #[cfg(not(windows))]
+        let rx = {
+            // Keep GPUI's native XDG Desktop Portal dialog on non-Windows platforms.
+            let prompt = cx.prompt_for_new_path(dir.as_deref().unwrap_or_else(|| Path::new("")), Some(&default_name));
+            let (tx, rx) = futures::channel::oneshot::channel();
+            cx.spawn(async move |_, _| {
+                let picked = prompt.await.ok().and_then(Result::ok).flatten().map(|p| (p, None));
+                let _ = tx.send(picked);
+            })
+            .detach();
+            rx
+        };
         cx.spawn(async move |_, cx| {
-            if let Ok(Ok(Some(target))) = rx.await {
-                if let Err(e) = cx.background_spawn(async move { std::fs::write(target, png) }).await {
-                    log::warn!("look save png: {e}");
+            let chosen = rx.await.ok().flatten();
+            cx.update(crate::look::app::save_dialog_closed);
+            if let Some((target, filter)) = chosen {
+                let format = save_format_for(&target, filter, &formats);
+                let write = cx.background_spawn(async move {
+                    let raw = pixels_of(&frame).ok_or_else(|| anyhow::anyhow!("missing image pixels"))?;
+                    let turned = turn_pixels(raw, quarters);
+                    let bytes = encode_image(turned, invert, format)?;
+                    #[cfg(windows)]
+                    std::fs::write(rf_win::wide::exact(&target), bytes)?;
+                    #[cfg(not(windows))]
+                    std::fs::write(&target, bytes)?;
+                    Ok::<_, anyhow::Error>(())
+                });
+                if let Err(e) = write.await {
+                    log::warn!("look save image ({}): {e:#}", format.label());
                 }
             }
             cx.update(crate::look::app::png_save_finished);
@@ -1018,11 +1108,16 @@ impl Render for ImageView {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::path::Path;
 
     use gpui::Modifiers;
+    use rf_convert::PictureFormat;
     use rf_win::thumbs::Bgra;
 
-    use super::{FileStamp, ImageAction, ImageViewer, PendingActions, Probe, Viewer, detail_improves, encode_png, invert_pixels, turn_of_key, turn_pixels, turned_size, turns_left};
+    use super::{
+        FileStamp, ImageAction, ImageViewer, PendingActions, Probe, Viewer, detail_improves, encode_image, encode_png, invert_pixels, save_filter,
+        save_format_for, save_formats, turn_of_key, turn_pixels, turned_size, turns_left,
+    };
 
     fn probe(path: std::path::PathBuf) -> Probe {
         Probe { ext: Probe::ext_of(&path), path, head: Vec::new(), is_dir: false, exists: true }
@@ -1104,11 +1199,11 @@ mod tests {
     #[test]
     fn repeated_actions_during_decode_are_queued_once_in_order() {
         let mut pending = PendingActions::default();
-        pending.push(ImageAction::SavePng);
+        pending.push(ImageAction::SaveAs);
         pending.push(ImageAction::Copy);
-        pending.push(ImageAction::SavePng);
+        pending.push(ImageAction::SaveAs);
         pending.push(ImageAction::Copy);
-        assert_eq!(pending.take(), vec![ImageAction::SavePng, ImageAction::Copy]);
+        assert_eq!(pending.take(), vec![ImageAction::SaveAs, ImageAction::Copy]);
         assert!(pending.take().is_empty());
         pending.push(ImageAction::Copy);
         assert_eq!(pending.take(), vec![ImageAction::Copy]);
@@ -1129,6 +1224,59 @@ mod tests {
         let exported = encode_png(Bgra { width: 1, height: 1, data: vec![11, 37, 199, 127] }, true).unwrap();
         let pixels = image::load_from_memory_with_format(&exported, image::ImageFormat::Png).unwrap().into_rgba8();
         assert_eq!(pixels.as_raw(), &[56, 218, 244, 127]);
+    }
+
+    #[test]
+    fn save_formats_start_with_png_and_cover_every_converter_format() {
+        let formats = save_formats();
+        assert_eq!(formats.first().copied(), Some(PictureFormat::Png), "PNG should stay the default first choice");
+        assert_eq!(formats.len(), PictureFormat::ALL.len(), "every converter format should be listed once");
+        for expected in PictureFormat::ALL {
+            assert!(formats.contains(&expected), "{expected:?} should be in the save dialog list");
+            let (label, pattern) = save_filter(expected);
+            assert!(label.contains(expected.label()), "filter label should name {}", expected.label());
+            assert!(pattern.starts_with("*."), "filter pattern should be a wildcard: {pattern}");
+        }
+    }
+
+    #[test]
+    fn save_format_follows_a_known_extension_before_the_chosen_filter() {
+        let formats = save_formats();
+        assert_eq!(save_format_for(Path::new("photo.jpg"), Some(0), &formats), PictureFormat::Jpeg);
+        assert_eq!(save_format_for(Path::new("photo.JPEG"), Some(0), &formats), PictureFormat::Jpeg);
+        assert_eq!(save_format_for(Path::new("photo.jfif"), Some(0), &formats), PictureFormat::Jpeg);
+        assert_eq!(save_format_for(Path::new("a.v1.2.webp"), Some(0), &formats), PictureFormat::Webp);
+        assert_eq!(save_format_for(Path::new("照片.webp"), Some(0), &formats), PictureFormat::Webp);
+        assert_eq!(save_format_for(Path::new("фото.JPG"), Some(0), &formats), PictureFormat::Jpeg);
+        assert_eq!(save_format_for(Path::new("photo.tiff"), Some(0), &formats), PictureFormat::Tiff);
+        assert_eq!(save_format_for(Path::new("photo.tif"), Some(0), &formats), PictureFormat::Tiff);
+        assert_eq!(save_format_for(Path::new("photo.dib"), Some(0), &formats), PictureFormat::Bmp);
+    }
+
+    #[test]
+    fn save_format_falls_back_to_the_chosen_filter_then_png() {
+        let formats = save_formats();
+        let jpeg_idx = formats.iter().position(|&f| f == PictureFormat::Jpeg).unwrap();
+        assert_eq!(save_format_for(Path::new("photo"), Some(jpeg_idx), &formats), PictureFormat::Jpeg);
+        assert_eq!(save_format_for(Path::new("photo.custom"), Some(jpeg_idx), &formats), PictureFormat::Jpeg);
+        assert_eq!(save_format_for(Path::new("photo"), Some(99), &formats), PictureFormat::Png);
+        assert_eq!(save_format_for(Path::new("photo"), None, &formats), PictureFormat::Png);
+    }
+
+    #[test]
+    fn encode_image_writes_chosen_formats_and_applies_inversion() {
+        let png = encode_image(Bgra { width: 1, height: 1, data: vec![11, 37, 199, 127] }, true, PictureFormat::Png).unwrap();
+        let pixels = image::load_from_memory_with_format(&png, image::ImageFormat::Png).unwrap().into_rgba8();
+        assert_eq!(pixels.as_raw(), &[56, 218, 244, 127], "PNG export should keep alpha and apply pending inversion");
+
+        let jpeg = encode_image(Bgra { width: 2, height: 2, data: [10, 20, 200, 255].repeat(4) }, false, PictureFormat::Jpeg).unwrap();
+        assert_eq!(image::guess_format(&jpeg).unwrap(), image::ImageFormat::Jpeg, "JPEG export should write valid JPEG bytes");
+
+        let webp = encode_image(Bgra { width: 2, height: 2, data: [10, 20, 200, 128].repeat(4) }, false, PictureFormat::Webp).unwrap();
+        assert_eq!(image::guess_format(&webp).unwrap(), image::ImageFormat::WebP, "WebP export should write valid WebP bytes");
+
+        let bmp = encode_image(Bgra { width: 2, height: 2, data: [10, 20, 200, 128].repeat(4) }, false, PictureFormat::Bmp).unwrap();
+        assert_eq!(image::guess_format(&bmp).unwrap(), image::ImageFormat::Bmp, "BMP export should flatten transparency and write BMP bytes");
     }
 
     #[test]
