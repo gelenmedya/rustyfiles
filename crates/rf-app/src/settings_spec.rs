@@ -2047,6 +2047,10 @@ pub(crate) const LOOK_LABELS: &[(&str, &str)] = &[
     ("look_text_line_numbers", "Metinde satır numaraları"),
     ("look_text_wrap", "Metinde sözcük kaydırma"),
     ("look_f3d", "3B modelleri F3D ile göster"),
+    ("look_model_edges", "Kenar yumuşatma"),
+    ("look_model_texture", "En büyük doku"),
+    ("look_model_soft_light", "Işık"),
+    ("look_model_triangles", "En büyük model"),
     ("look_text_font", "Metin yazı tipi"),
     ("look_text_font_size", "Metin boyutu"),
     ("look_ext_allow_mode", "DirectLook hangi dosyaları önizlesin"),
@@ -2074,6 +2078,10 @@ pub(crate) fn look_value_words(field: &str, l: &crate::look::config::LookSetting
         "look_ext_allow_mode" => if l.look_ext_allow_mode { t!("Yalnızca listedekiler") } else { t!("Hepsi, listedekiler hariç") }.to_string(),
         "look_ext_allowlist" => or(&l.look_ext_allowlist, "—"),
         "look_ext_blocklist" => or(&l.look_ext_blocklist, "—"),
+        "look_model_edges" => if l.look_model_edges > 1 { format!("{}x", l.look_model_edges) } else { t!("Kapalı").to_string() },
+        "look_model_texture" => if l.look_model_texture == 0 { t!("Özgün boyut").to_string() } else { format!("{}K", l.look_model_texture / 1024) },
+        "look_model_soft_light" => if l.look_model_soft_light { t!("Yumuşak") } else { t!("Basit") }.to_string(),
+        "look_model_triangles" => t!("{n} milyon üçgen").replace("{n}", &l.look_model_triangles.to_string()),
         _ => {
             let on = toml::Table::try_from(l.clone()).ok()?.get(field)?.as_bool()?;
             if on { t!("Açık") } else { t!("Kapalı") }.to_string()
