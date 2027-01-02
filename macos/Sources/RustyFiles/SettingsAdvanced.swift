@@ -13,10 +13,10 @@ extension AppSettings {
         NotificationCenter.default.post(name: .rfSettingsChanged, object: nil, userInfo: ["key": key])
     }
 
-    static let defaultPackageExtensions = ["app", "appex", "bundle", "framework", "plugin", "prefpane", "kext", "xcodeproj", "xcworkspace", "playground", "photoslibrary", "rtfd"]
+    nonisolated static let defaultPackageExtensions = ["app", "appex", "bundle", "framework", "plugin", "prefpane", "kext", "xcodeproj", "xcworkspace", "playground", "photoslibrary", "rtfd"]
 
-    static var packageExtensions: [String] {
-        d.stringArray(forKey: "packageExtensions") ?? defaultPackageExtensions
+    nonisolated static var packageExtensions: [String] {
+        UserDefaults.standard.stringArray(forKey: "packageExtensions") ?? defaultPackageExtensions
     }
 
     private(set) static var packageExtensionSet = Set(packageExtensions)
@@ -289,7 +289,8 @@ extension FileOps {
         for f in files {
             var target = dir.appendingPathComponent(f.lastPathComponent)
             if fm.fileExists(atPath: target.path) {
-                target = unique(f.deletingPathExtension().lastPathComponent, ext: f.pathExtension, in: dir)
+                let (stem, ext) = nameParts(f.lastPathComponent, of: f)
+                target = unique(stem, ext: ext, in: dir)
             }
             try fm.moveItem(at: f, to: target)
             moves.append((from: target, to: f))

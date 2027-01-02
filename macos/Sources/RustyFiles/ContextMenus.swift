@@ -266,7 +266,7 @@ extension FileOps {
     /// folder they are in, made unique.
     static func archiveName(for urls: [URL], ext: String) -> URL {
         let dir = urls[0].deletingLastPathComponent()
-        let base = urls.count == 1 ? urls[0].deletingPathExtension().lastPathComponent : dir.lastPathComponent
+        let base = urls.count == 1 ? nameParts(urls[0].lastPathComponent, of: urls[0]).stem : dir.lastPathComponent
         return unique(base.isEmpty ? String(localized: "Archive") : base, ext: ext, in: dir)
     }
 }

@@ -23,6 +23,19 @@ enum FileOps {
         return candidate
     }
 
+    /// Splits `name` into the name without its extension and the extension, so that a number or " - Copy" can go between them.
+    /// A folder has no extension, as on Windows, unless it is an app or another package. `item` is the file or folder the name
+    /// is for. It is looked up on the disk, and its own name can differ. (`URL.deletingPathExtension` also cuts "St. Louis trip"
+    /// at the dot.)
+    static func nameParts(_ name: String, of item: URL) -> (stem: String, ext: String) {
+        let ext = (name as NSString).pathExtension
+        var folder: ObjCBool = false
+        if ext.isEmpty || FileManager.default.fileExists(atPath: item.path, isDirectory: &folder) && folder.boolValue
+            && !AppSettings.packageExtensions.contains(ext.lowercased())
+            && (try? item.resolvingSymlinksInPath().resourceValues(forKeys: [.isPackageKey]).isPackage) != true { return (name, "") }
+        return ((name as NSString).deletingPathExtension, ext)
+    }
+
     static func newFolder(in dir: URL) throws -> URL {
         let url = unique(String(localized: "New folder"), ext: "", in: dir)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
@@ -60,8 +73,7 @@ enum FileOps {
         let fm = FileManager.default
         var made: [URL] = []
         for src in urls {
-            let ext = src.pathExtension
-            let stem = src.deletingPathExtension().lastPathComponent
+            let (stem, ext) = nameParts(src.lastPathComponent, of: src)
             var dest = dir.appendingPathComponent(src.lastPathComponent)
             if move && src.deletingLastPathComponent().standardizedFileURL == dir.standardizedFileURL { continue }
             if isInside(dir, src) {

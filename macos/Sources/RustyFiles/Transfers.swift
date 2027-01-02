@@ -488,8 +488,8 @@ final class Transfer: @unchecked Sendable {
             var target = d.appendingPathComponent(s.lastPathComponent)
             // a copy into its own folder is "name - Copy", as on Windows
             if kind == .copy && s.deletingLastPathComponent() == d {
-                let ext = s.pathExtension
-                target = FileOps.unique(s.deletingPathExtension().lastPathComponent + " - " + String(localized: "Copy"), ext: ext, in: d)
+                let (stem, ext) = FileOps.nameParts(s.lastPathComponent, of: s)
+                target = FileOps.unique(stem + " - " + String(localized: "Copy"), ext: ext, in: d)
             }
             steps.append(Step(source: s, target: target, replace: false))
         }
@@ -532,13 +532,15 @@ final class Transfer: @unchecked Sendable {
             return caseSensitive ? name : name.lowercased()
         }
         for i in steps.indices {
-            let t = steps[i].target, stem = t.deletingPathExtension().lastPathComponent, ext = t.pathExtension
+            let t = steps[i].target
+            // (only for a name that is taken: it looks the item up on the disk)
+            lazy var name = FileOps.nameParts(t.lastPathComponent, of: steps[i].source)
             var n = 1
             while given.contains(key(steps[i].target)) || steps[i].numbered && Self.identity(steps[i].target.path) != nil {
                 n += 1
                 steps[i].numbered = true
                 steps[i].replace = false
-                steps[i].target = t.deletingLastPathComponent().appendingPathComponent(ext.isEmpty ? "\(stem) (\(n))" : "\(stem) (\(n)).\(ext)")
+                steps[i].target = t.deletingLastPathComponent().appendingPathComponent(name.ext.isEmpty ? "\(name.stem) (\(n))" : "\(name.stem) (\(n)).\(name.ext)")
             }
             given.insert(key(steps[i].target))
         }
@@ -735,8 +737,8 @@ final class Transfer: @unchecked Sendable {
     /// "name (old 2026-12-23).ext" beside the item, numbered if that is taken too.
     private static func asideName(for url: URL) -> URL {
         let day = Date().formatted(.iso8601.year().month().day())
-        let stem = url.deletingPathExtension().lastPathComponent
-        return FileOps.unique("\(stem) (old \(day))", ext: url.pathExtension, in: url.deletingLastPathComponent())
+        let (stem, ext) = FileOps.nameParts(url.lastPathComponent, of: url)
+        return FileOps.unique("\(stem) (old \(day))", ext: ext, in: url.deletingLastPathComponent())
     }
 
     // MARK: copying with progress

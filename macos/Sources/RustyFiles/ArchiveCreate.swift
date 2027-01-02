@@ -44,7 +44,7 @@ enum CreateArchiveDialog {
     static func ask(for urls: [URL]) -> Choice? {
         guard let first = urls.first else { return nil }
         let dir = first.deletingLastPathComponent()
-        let stem = urls.count == 1 ? first.deletingPathExtension().lastPathComponent : dir.lastPathComponent
+        let stem = urls.count == 1 ? FileOps.nameParts(first.lastPathComponent, of: first).stem : dir.lastPathComponent
         let kinds = ArchiveKinds.offered
 
         let alert = NSAlert()

@@ -970,7 +970,7 @@ enum SelfTest {
                 check(fm.fileExists(atPath: mine.path), "Stop deletes nothing when something else is in the new folder")
                 check(!fm.fileExists(atPath: to[2].path), "Stop deletes a half copied folder")
                 check(next.flatMap(text) == "m", "a copy with a speed limit does not overwrite a file that is there by then")
-                replacing(root) { sameNames(root, then: done) }
+                replacing(root) { sameNames(root) { dottedNames(root, then: done) } }
             }
         }
     }
@@ -1130,6 +1130,50 @@ enum SelfTest {
                     check((from + [to]).map(texts) == before, "and undo puts all back (\(what))")
                 }
             }
+            um.removeAllActions()
+            done()
+        }
+    }
+
+    /// 12e. a dot in a folder's name is part of the name: a copy, Keep both, Put Back and an archive keep the whole name, and
+    /// so does Flatten folder for a file with a space after the dot. A file, an app and a package keep their extension at the end.
+    private static func dottedNames(_ root: URL, then done: @escaping () -> Void) {
+        let fm = FileManager.default, um = FileUndo.shared.manager
+        let dir = root.appendingPathComponent("dotted-names"), to = dir.appendingPathComponent("to")
+        let folders = ["Project v1.2", "01. Introduction", "Tool.app", "Kit.framework", "Disk.sparsebundle"], files = ["St. Louis trip", "notes.txt", ".hidden"]
+        for d in [dir, to] {
+            for n in folders { try? fm.createDirectory(at: d.appendingPathComponent(n), withIntermediateDirectories: true) }
+            for n in files { fm.createFile(atPath: d.appendingPathComponent(n).path, contents: Data()) }
+        }
+        let items = (folders + files).map(dir.appendingPathComponent)
+        func transfer(into d: URL) async -> [String] {
+            var made: [URL]?
+            Transfer(.copy, items, into: d).start(window: nil) { made = $0 }
+            for _ in 0..<100 where made == nil { try? await Task.sleep(for: .milliseconds(20)) }
+            return (made ?? []).map(\.lastPathComponent)
+        }
+        Task { @MainActor in
+            let copies = await transfer(into: dir)
+            check(copies == ["Project v1.2 - Copy", "01. Introduction - Copy", "Tool - Copy.app", "Kit - Copy.framework", "Disk - Copy.sparsebundle", "St. Louis trip - Copy", "notes - Copy.txt", ".hidden - Copy"],
+                  "a copy of a folder with a dot in its name keeps the whole name (\(copies))")
+            ConflictDialog.answer = .keepBoth
+            let both = await transfer(into: to)
+            ConflictDialog.answer = nil
+            check(both == ["Project v1.2 (2)", "01. Introduction (2)", "Tool (2).app", "Kit (2).framework", "Disk (2).sparsebundle", "St. Louis trip (2)", "notes (2).txt", ".hidden (2)"],
+                  "Keep both puts the number after the whole name of a folder with a dot (\(both))")
+            let archives = items.map { FileOps.archiveName(for: [$0], ext: "zip").lastPathComponent }
+            check(archives == ["Project v1.2.zip", "01. Introduction.zip", "Tool.zip", "Kit.zip", "Disk.zip", "St. Louis trip.zip", "notes.zip", ".hidden.zip"],
+                  "an archive of a folder with a dot in its name has the whole name (\(archives))")
+            let trashed = dir.appendingPathComponent("trashed/Project v1.2")
+            try? fm.createDirectory(at: trashed, withIntermediateDirectories: true)
+            let back = (try? TrashBin.putBack([(trashed: trashed, origin: items[0])]))?.first?.from.lastPathComponent
+            check(back == "Project v1.2 (2)", "Put Back numbers a folder with a dot after its whole name (\(back ?? "not put back"))")
+            let flat = dir.appendingPathComponent("flat")
+            try? fm.createDirectory(at: flat.appendingPathComponent("sub"), withIntermediateDirectories: true)
+            for n in ["St. Louis trip", "sub/St. Louis trip"] { fm.createFile(atPath: flat.appendingPathComponent(n).path, contents: Data()) }
+            _ = try? FileOps.flatten(flat)
+            let flattened = ((try? fm.contentsOfDirectory(atPath: flat.path)) ?? []).sorted()
+            check(flattened == ["St. Louis trip", "St. Louis trip (2)"], "Flatten folder numbers a file with a dot after its whole name (\(flattened))")
             um.removeAllActions()
             done()
         }
