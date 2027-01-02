@@ -40,6 +40,13 @@ pub enum LoadOutcome {
     Unreadable { reason: String },
 }
 
+/// Just the version of a rules file, read before the rules themselves.
+#[derive(Deserialize)]
+struct VersionProbe {
+    #[serde(default)]
+    version: Option<serde_json::Value>,
+}
+
 impl RulesFile {
     pub fn load(path: &Path) -> LoadOutcome {
         let text = match crate::read_config(path) {
@@ -50,19 +57,17 @@ impl RulesFile {
             Err(e) => return LoadOutcome::Unreadable { reason: e.to_string() },
         };
         let text = text.trim_start_matches('\u{feff}');
-        let value: serde_json::Value = match serde_json::from_str(text) {
+        // the version alone first (a bare list is not the object the file holds), then the rules straight from the
+        // text: parsing the whole file into a value tree first allocated every string and map twice
+        let probe: VersionProbe = match serde_json::from_str(text) {
             Ok(v) => v,
             Err(e) => return corrupt(path, e.to_string()),
         };
-        // (serde would take a bare list for the struct's fields in order)
-        if !value.is_object() {
-            return corrupt(path, "the file is not a JSON object".into());
-        }
-        let version = value.get("version").and_then(serde_json::Value::as_u64).unwrap_or(1);
+        let version = probe.version.as_ref().and_then(serde_json::Value::as_u64).unwrap_or(1);
         if version > VERSION as u64 {
             return corrupt(path, format!("version {version}, this build reads up to {VERSION}"));
         }
-        match serde_json::from_value::<RulesFile>(value) {
+        match serde_json::from_str::<RulesFile>(text) {
             Ok(mut f) => {
                 f.version = VERSION;
                 // ids must be unique and below next_id, whatever the file says

@@ -185,6 +185,13 @@ pub struct Store {
     pub(crate) blocked: Option<Blocked>,
 }
 
+/// Just the version of a layout file, read before the store itself so a newer file is never touched.
+#[derive(Deserialize)]
+struct VersionProbe {
+    #[serde(default)]
+    version: Option<serde_json::Value>,
+}
+
 impl Default for Store {
     fn default() -> Self {
         Store {
@@ -282,11 +289,13 @@ impl Store {
                 return (s, LoadOutcome::Unreadable { reason });
             }
         };
-        let value: serde_json::Value = match serde_json::from_str(&text) {
+        // the version alone first, so a newer file is left untouched, then the store straight from the text:
+        // parsing the whole file into a value tree first allocated every string and map twice
+        let probe: VersionProbe = match serde_json::from_str(&text) {
             Ok(v) => v,
             Err(e) => return Self::corrupt(path, format!("not JSON: {e}")),
         };
-        let Some(version) = value.get("version").and_then(|v| v.as_u64()) else {
+        let Some(version) = probe.version.as_ref().and_then(|v| v.as_u64()) else {
             return Self::corrupt(path, "no version number".into());
         };
         if version > STORE_VERSION as u64 {
@@ -297,7 +306,7 @@ impl Store {
         if version == 0 {
             return Self::corrupt(path, "version 0".into());
         }
-        match serde_json::from_value::<Store>(value) {
+        match serde_json::from_str::<Store>(&text) {
             Ok(mut s) => {
                 s.sanitise();
                 (s, LoadOutcome::Loaded)
