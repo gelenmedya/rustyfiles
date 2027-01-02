@@ -300,6 +300,9 @@ mod tests {
         // more table and Markdown extensions, notebooks, font collections
         assert_eq!(pick(&probe("veri.psv", b"a|b\n1|2\n")).name(), "csv");
         assert_eq!(pick(&probe("analiz.qmd", b"# Title\n")).name(), "markdown");
+        assert_eq!(pick(&probe("ayar.kdl", b"node 1\n")).name(), "structured");
+        assert_eq!(pick(&probe("dub.sdl", b"name \"app\"\n")).name(), "structured");
+        assert_eq!(pick(&probe("notlar.cmk", b"# Title\n")).name(), "structured");
         assert_eq!(pick(&probe("defter.ipynb", b"{\"cells\": []}")).name(), "markdown");
         assert_eq!(pick(&probe("yazi.otc", b"ttcf\0\x02\0\0")).name(), "font");
         assert_eq!(pick(&probe("rapor.pdf", b"%PDF-1.7\n")).name(), "pdf");

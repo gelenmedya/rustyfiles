@@ -61,7 +61,7 @@ fn is_web_link(url: &str) -> bool {
     url.split_once(':').is_some_and(|(scheme, _)| ["http", "https", "mailto"].iter().any(|s| scheme.eq_ignore_ascii_case(s)))
 }
 
-fn read(path: &std::path::Path) -> std::io::Result<String> {
+pub(crate) fn read(path: &std::path::Path) -> std::io::Result<String> {
     use std::io::Read;
     let mut buf = Vec::new();
     std::fs::File::open(path)?.take(READ_MAX as u64).read_to_end(&mut buf)?;

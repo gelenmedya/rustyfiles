@@ -201,7 +201,7 @@ mod tests {
     #[test]
     fn the_code_types_directlook_opens_have_colours() {
         // plain by nature, or a language nobody asked for yet
-        let plain = ["txt", "log", "csv", "tsv", "srt", "vtt", "ass", "nfo", "adoc", "asm", "fs", "sed", "sln", "make", "gitignore", "gitattributes"];
+        let plain = ["txt", "log", "csv", "tsv", "srt", "vtt", "ass", "nfo", "adoc", "asm", "fs", "sed", "sln", "make", "gitignore", "gitattributes", "kdl", "sdl", "sdlang", "cmk", "centrmark"];
         let without: Vec<_> = EXTENSIONS.iter().filter(|e| !plain.contains(e) && name_of(&format!("a.{e}")).is_none()).collect();
         assert!(without.is_empty(), "{without:?}");
     }
