@@ -211,10 +211,26 @@ impl PropSource for SystemSource {
 }
 
 fn set_cell(names: &[Arc<str>], cells: &mut [PropCell], want: &str, value: PropCell) {
-    for (n, c) in names.iter().zip(cells.iter_mut()) {
+    // The usual case is one empty cell with this name: move the value into it
+    // instead of cloning. A repeated name still fills every empty cell.
+    let mut first = None;
+    for (i, (n, c)) in names.iter().zip(cells.iter()).enumerate() {
         if &**n == want && c.value.is_empty() && c.text.is_empty() {
-            *c = value.clone();
+            match first {
+                None => first = Some(i),
+                Some(_) => {
+                    for (n, c) in names.iter().zip(cells.iter_mut()) {
+                        if &**n == want && c.value.is_empty() && c.text.is_empty() {
+                            *c = value.clone();
+                        }
+                    }
+                    return;
+                }
+            }
         }
+    }
+    if let Some(i) = first {
+        cells[i] = value;
     }
 }
 
