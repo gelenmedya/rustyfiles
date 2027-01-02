@@ -1944,14 +1944,25 @@ mod tests {
     }
 }
 
-/// "Empty the Recycle Bin?": our dialog, so the bin's button, the sidebar menu and the Desktop's icon ask the same way and none of them
-/// shows Windows' progress window (issue 870). `on_yes` runs when the user agrees.
+/// "Empty the Recycle Bin?": our dialog, so the bin's button, the sidebar menu, the Desktop's icon and the Dock's bin icon ask the same
+/// way and none of them shows Windows' progress window (issue 870). `on_yes` runs when the user agrees.
 pub(crate) fn confirm_empty(window: &mut Window, cx: &mut App, on_yes: impl Fn(&mut App) + 'static) {
+    let (title, message, buttons) = confirm_empty_parts(on_yes);
+    crate::prompt::show(title, message, None, buttons, window, cx);
+}
+
+/// Standalone version of [`confirm_empty`] for the Dock's Recycle Bin menu, which closes before the dialog is answered.
+#[cfg(windows)]
+pub(crate) fn confirm_empty_standalone(cx: &mut App, on_yes: impl Fn(&mut App) + 'static) {
+    let (title, message, buttons) = confirm_empty_parts(on_yes);
+    crate::prompt::show_standalone(title, message, None, buttons, cx);
+}
+
+fn confirm_empty_parts(on_yes: impl Fn(&mut App) + 'static) -> (&'static str, Option<String>, Vec<crate::prompt::Button>) {
     let on_yes = std::rc::Rc::new(on_yes);
-    crate::prompt::show(
+    (
         t!("Geri Dönüşüm Kutusu boşaltılsın mı?"),
         Some(t!("Kutudaki tüm öğeler kalıcı olarak silinecek. Bu geri alınamaz.").to_string()),
-        None,
         vec![
             crate::prompt::Button::new(t!("Boşalt"), crate::prompt::Kind::Danger, move |_, _, cx| {
                 on_yes(cx);
@@ -1959,7 +1970,5 @@ pub(crate) fn confirm_empty(window: &mut Window, cx: &mut App, on_yes: impl Fn(&
             }),
             crate::prompt::Button::cancel(),
         ],
-        window,
-        cx,
-    );
+    )
 }

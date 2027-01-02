@@ -905,9 +905,10 @@ impl MenuView {
             }
             Row::RestoreLastDeleted => super::actions::restore_last_deleted(),
             Row::EmptyBin => {
-                // (Windows' question comes to the front)
-                rf_win::look::win::allow_any_foreground();
-                super::actions::empty_bin();
+                // Use rustyfiles' own confirmation dialog, matching the desktop Recycle Bin icon.
+                cx.defer(|cx| {
+                    crate::recycle_view::confirm_empty_standalone(cx, |_| super::actions::empty_bin());
+                });
             }
             Row::OpenDownloads => {
                 rf_win::look::win::allow_any_foreground();

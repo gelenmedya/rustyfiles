@@ -128,6 +128,85 @@ pub struct Rich {
 struct Host(Option<(AnyWindowHandle, Entity<DialogView>, Option<FocusHandle>, Option<AnyWindowHandle>)>);
 impl Global for Host {}
 
+/// Shows a standalone topmost dialog window centered on the primary display (for callers without a persistent owner window, such as
+/// the Dock's context menu).
+#[cfg(windows)]
+pub fn show_standalone(
+    title: impl Into<SharedString>,
+    message: Option<String>,
+    input: Option<(String, String)>,
+    buttons: Vec<Button>,
+    cx: &mut App,
+) {
+    crate::hover_tip::dismiss(cx);
+    let parts = Parts {
+        title: title.into(),
+        message,
+        input,
+        masked: false,
+        multiline: false,
+        choices: Vec::new(),
+        checks: Vec::new(),
+        buttons,
+        rich: None,
+        side: None,
+        body: None,
+        default: None,
+    };
+    let width = PLAIN_W;
+    let height = 220.;
+    let display = cx.primary_display();
+    let origin = match display.as_ref().map(|d| d.visible_bounds()) {
+        Some(area) => point(area.origin.x + (area.size.width - px(width)) / 2., area.origin.y + (area.size.height - px(height)) / 2.),
+        None => point(px(100.), px(100.)),
+    };
+    let dark = Palette::for_appearance(crate::settings::theme_override(), || cx.window_appearance()).dark;
+    let glass = crate::fluent_menu::desktop_has_glass();
+    let surface = theme::popup(cx, glass, !glass);
+    let opts = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, size(px(width), px(height))))),
+        display_id: display.map(|d| d.id()),
+        titlebar: None,
+        focus: true,
+        show: true,
+        kind: WindowKind::PopUp,
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        window_background: surface.background(false),
+        ..Default::default()
+    };
+    let made: Rc<std::cell::RefCell<Option<Entity<DialogView>>>> = Rc::default();
+    let got = made.clone();
+    let opened = cx.open_window_sync(opts, move |w, cx| {
+        let hwnd = crate::theme::style_popup(w, cx, dark, false);
+        crate::glass::keep_out_of_capture(hwnd);
+        let view = make_view(parts, None, w, cx);
+        view.update(cx, |v, cx| {
+            v.surface = surface;
+            if surface.glass() {
+                v.glass = Some(crate::glass_watch::PopupGlass::start_panel(hwnd, dark));
+                v._glass_watch = Some(crate::glass_watch::watch(cx, |t: &mut DialogView| t.glass.as_mut()));
+            }
+        });
+        snap_pointer(&view, w, cx);
+        focus_view(&view, w, cx);
+        rf_win::window::bring_to_front(hwnd);
+        let _ = rf_win::window::set_topmost(hwnd, true);
+        *got.borrow_mut() = Some(view.clone());
+        view
+    });
+    let view = made.borrow_mut().take();
+    match (opened, view) {
+        (Ok(handle), Some(view)) => {
+            let any: AnyWindowHandle = handle.into();
+            cx.set_global(Host(Some((any, view, None, Some(any)))));
+        }
+        (Err(e), _) => log::warn!("standalone dialog window: {e:#}"),
+        (Ok(_), None) => {}
+    }
+}
+
 /// Shows a dialog. `input = Some(initial)` adds a text box (Enter = first Primary button).
 pub fn show(
     title: impl Into<SharedString>,
@@ -621,6 +700,10 @@ pub fn close(window: &mut Window, cx: &mut App) {
             window.remove_window();
         } else {
             let _ = popup.update(cx, |_, w, _| w.remove_window());
+        }
+        // A standalone dialog has no separate owner window to refresh or refocus.
+        if owner == popup {
+            return;
         }
     }
     let give_back = move |w: &mut Window, cx: &mut App| {
