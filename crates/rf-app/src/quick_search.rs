@@ -1178,7 +1178,7 @@ pub(crate) fn file_name(p: &Path) -> String {
 }
 
 /// Recognizes a whole web address without turning a file name or search phrase into a URL.
-fn direct_web_url(query: &str) -> Option<String> {
+pub(crate) fn direct_web_url(query: &str) -> Option<String> {
     let query = query.trim();
     if query.chars().any(|c| c.is_whitespace() || c.is_control() || c == '\\') {
         return None;
