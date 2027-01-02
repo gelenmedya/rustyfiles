@@ -8544,6 +8544,15 @@ impl FolderView {
         }
     }
 
+    /// The square a tile's picture is drawn in.
+    fn grid_visual_px(&self) -> Pixels {
+        match self.grid_style {
+            GridStyle::Tiles | GridStyle::Photos => px(self.grid_thumb_px() as f32 * TILE_VISUAL),
+            GridStyle::Cards => px(60.),
+            GridStyle::List => px(20.),
+        }
+    }
+
     /// The details list's empty strip on its right, for this list's width (see [`details_gutter`]).
     pub(crate) fn gutter(&self) -> f32 {
         details_gutter(f32::from(self.content_width))
@@ -9131,11 +9140,7 @@ impl FolderView {
         let cols = self.grid_cols.max(1);
         let (tile_w, row_h, thumb_px) = (self.grid_cell_w(cx), self.grid_row_h(), self.grid_thumb_px());
         let style = self.grid_style;
-        let visual_px = match style {
-            GridStyle::Tiles | GridStyle::Photos => px(thumb_px as f32 * TILE_VISUAL),
-            GridStyle::Cards => px(60.),
-            GridStyle::List => px(20.),
-        };
+        let visual_px = self.grid_visual_px();
         // the picture is asked for at the screen's pixels: at 150 % and more the tile shows more pixels than the size step's own,
         // and a folder (Windows' own picture of it) came out blurred (issue 253)
         let thumb_px = picture_px(thumb_px, visual_px, window.scale_factor());
@@ -10033,6 +10038,21 @@ impl FolderView {
             self.own_drag = None;
         }
         self.drag_origin = Some(RowPress { origin: ev.position, item: ei, open_on_release: plain && single && !second, on_release, band });
+        // A row's bigger picture is asked for before the drag begins, so that it is there by then: at the press's first move, or here
+        // once the button has been down for longer than a quick click. Such a click asks for nothing.
+        #[cfg(windows)]
+        if band.is_none() {
+            let origin = ev.position;
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(HELD_AFTER).await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if this.drag_origin.as_ref().is_some_and(|p| p.item == ei && p.origin == origin) {
+                        let _ = this.held_picture(ei, 1, window, cx);
+                    }
+                });
+            })
+            .detach();
+        }
         // Explorer: a click on the name of the item that was already the only one selected
         // renames it, once the double-click time passes without a second click or a drag
         if plain && !single && ev.click_count == 1 && on_name && was_only && had_focus && !was_renaming {
@@ -10587,7 +10607,46 @@ impl FolderView {
                 self.own_drag = Some((grabbed, ExternalPaths(paths.into_iter().collect())));
                 cx.notify();
             }
+        } else if press.band.is_none() && d != Point::default() {
+            // (see the press; a move that goes nowhere is one Windows sends by itself, with a click too)
+            #[cfg(windows)]
+            {
+                let item = press.item;
+                let _ = self.held_picture(item, 1, window, cx);
+            }
         }
+    }
+
+    /// What the drag of entry `ei` and `count - 1` more shows at the pointer: the item's picture as the list has it, a row's at a size
+    /// that can be seen there (a photo's is the photo). Only what has come already: nothing is waited for.
+    #[cfg(windows)]
+    pub(crate) fn held_picture(&mut self, ei: u32, count: usize, window: &Window, cx: &mut Context<Self>) -> Option<crate::shell::desktop::drag_picture::Held> {
+        use crate::shell::desktop::drag_picture::{HELD_MOST, HELD_ROW, Held};
+        let scale = window.scale_factor();
+        let e = self.entries.get(ei as usize)?.clone();
+        let (folders, thumbs) = {
+            let s = cx.global::<crate::settings::Settings>();
+            let list = self.view_mode == ViewMode::Grid && self.grid_style == GridStyle::List;
+            (s.thumbnails_for(true), s.thumbnails_for(e.is_dir()) && (!list || s.list_thumbnails))
+        };
+        let row = f32::from(if self.view_mode == ViewMode::Columns { icons::row_icon_side(px(COL_ROW_H)) } else { icons::row_icon_side(self.row_h()) }) as u32;
+        // (the List layout is a list of rows as well)
+        let tile = (self.view_mode == ViewMode::Grid && self.grid_style != GridStyle::List).then(|| {
+            let visual = self.grid_visual_px();
+            (picture_px(self.grid_thumb_px(), visual, scale), (f32::from(visual) * scale).ceil() as u32)
+        });
+        let image = match (self.drive_root(ei).map(|root| root.to_string_lossy().into_owned()), self.parent_of(ei).map(Path::to_path_buf)) {
+            (Some(root), _) => self.images.update(cx, |c, cx| c.shell_icon_ui(&root, HELD_ROW, cx)),
+            (None, Some(dir)) => self.images.update(cx, |c, cx| match tile {
+                Some((size, fit)) if thumbs => c.thumbnail_fit(&dir, &e, size, fit, cx).or_else(|| c.icon_sized(&dir, &e, size, cx)),
+                Some((size, _)) => c.icon_sized(&dir, &e, size, cx),
+                None if thumbs && let Some(photo) = c.own_thumbnail(&dir, &e, crate::image_cache::ui_px(HELD_MOST as u32), cx) => Some(photo),
+                None => c.row_picture(&dir, &e, HELD_ROW, folders, cx).or_else(|| c.row_picture(&dir, &e, row, folders, cx)),
+            }),
+            _ => None,
+        }?;
+        let p = Palette::for_window(window);
+        Some(Held { image, scale, count, colors: (p.accent, p.accent_text), family: cx.global::<crate::settings::InterfaceFont>().0.clone() })
     }
 
     /// Window position → coordinates inside the scrolled list content.
@@ -19040,6 +19099,10 @@ struct ColPick {
     is_dir: bool,
     at: Instant,
 }
+
+/// How long the button is down on an item before its picture for a drag is asked for: longer than a quick click.
+#[cfg(windows)]
+const HELD_AFTER: std::time::Duration = std::time::Duration::from_millis(80);
 
 struct RowPress {
     origin: Point<Pixels>,

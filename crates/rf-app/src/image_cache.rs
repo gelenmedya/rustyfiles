@@ -172,6 +172,19 @@ fn file_picture_key(pane: bool, dir: &Path, name: &str, ext: &str, timestamps: &
     key_of(&[&(if pane { "pane" } else { "thumb" }), &dir, &name, timestamps, &file_size, &size, &generation, &dir_gen])
 }
 
+/// How the own picture of `e` is asked for ([`ImageCache::own_thumbnail`]), when it can have one that costs no download: none from a
+/// server, and of an online-only file only the one Windows has.
+#[cfg(windows)]
+fn own_thumbnail_kind(dir: &Path, e: &Entry) -> Option<Kind> {
+    if rf_win::ftp::is_remote(dir) {
+        None
+    } else if e.is_cloud_placeholder() {
+        crate::icons::has_cached_thumbnail(e).then_some(Kind::CachedThumbnail)
+    } else {
+        crate::icons::has_thumbnail(e).then_some(Kind::ThumbnailOnly)
+    }
+}
+
 #[cfg(windows)]
 fn cached_thumbnail_key(pane: bool, dir: &Path, e: &Entry, size: (u32, Option<u32>, bool)) -> u64 {
     // Refresh Windows' cached picture on F5 too (#4192), separately from the cloud fallback.
@@ -1347,6 +1360,27 @@ impl ImageCache {
         self.thumbnail_as(dir, e, size, None, false, None, true, cx).0
     }
 
+    /// The file's own picture, at most `px` of the screen's pixels long, or nothing: where the asker has something better than a big icon
+    /// for a file without one (a drag's picture). Asked for the way the tiles do: a file that is not on this PC is not read for it.
+    #[cfg(windows)]
+    pub fn own_thumbnail(&mut self, dir: &Path, e: &Entry, px: u32, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
+        let kind = own_thumbnail_kind(dir, e)?;
+        let key = file_picture_key(false, dir, &e.name, &e.ext, &(e.modified_ms, e.created_ms, "own-thumb", e.is_cloud_placeholder()), e.size, px);
+        let path = dir.join(&*e.name);
+        let r = self.lookup(
+            key,
+            || {
+                let mut req = Request::new(key, path, px, kind);
+                req.fit = Some(px);
+                req
+            },
+            true,
+        );
+        self.evict_over_budget();
+        self.release_evicted(cx);
+        r
+    }
+
     /// `thumbnail` for an asker that knows how many of the screen's pixels its box has (`box_px`): a picture Windows hands over
     /// bigger than that is brought to it on the worker, and the box then draws it pixel for pixel. A folder's preview always
     /// comes at 256 px, and squeezed into a tile by the graphics card it was soft and jagged (issue 253). The grid's tiles ask
@@ -2250,6 +2284,20 @@ mod tests {
         assert!(super::onedrive_folder_colour(8) && super::onedrive_folder_colour(67));
         assert!(!super::onedrive_folder_colour(7) && !super::onedrive_folder_colour(0), "the stamps");
         assert!(!super::onedrive_folder_colour(68), "the Microsoft 365 logo");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_dragged_file_shows_its_own_picture_without_a_download() {
+        use super::{Kind, own_thumbnail_kind};
+        use rf_core::{Entry, EntryKind};
+        let kind = |dir: &str, name: &str, kind, attrs| own_thumbnail_kind(Path::new(dir), &Entry::new(name, kind, 9, 0, 0, attrs));
+        assert_eq!(kind(r"C:\Photos", "a.jpg", EntryKind::File, 0x20), Some(Kind::ThumbnailOnly));
+        assert_eq!(kind(r"C:\Photos", "a.jpg", EntryKind::File, 0x20 | 0x0040_0000), Some(Kind::CachedThumbnail), "online only: what Windows has");
+        assert_eq!(kind("sftp://example.com/Photos", "a.jpg", EntryKind::File, 0x20), None);
+        assert_eq!(kind("ftp://example.com/Photos", "a.jpg", EntryKind::File, 0x20), None);
+        assert_eq!(kind(r"C:\Photos", "a.exe", EntryKind::File, 0x20), None, "its icon is its picture");
+        assert_eq!(kind(r"C:\Photos", "Summer.jpg", EntryKind::Dir, 0x10), None);
     }
 
     #[test]

@@ -16,8 +16,8 @@ use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentProcessId, 
 use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetClassNameW, GetSystemMetrics, GetWindowThreadProcessId, IsWindowVisible, SM_SWAPBUTTON, SW_HIDE, ShowWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
-use windows::Win32::UI::Shell::{CLSID_DragDropHelper, IDragSourceHelper, ILFindLastID, SHCreateDataObject, SHDRAGIMAGE, SHDoDragDrop, SHParseDisplayName};
-use windows::core::PCWSTR;
+use windows::Win32::UI::Shell::{CLSID_DragDropHelper, DSH_ALLOWDROPDESCRIPTIONTEXT, IDragSourceHelper, IDragSourceHelper2, ILFindLastID, SHCreateDataObject, SHDRAGIMAGE, SHDoDragDrop, SHParseDisplayName};
+use windows::core::{Interface, PCWSTR};
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -145,6 +145,11 @@ fn set_picture(data: &IDataObject, bgra: &crate::thumbs::Bgra, grab: (i32, i32))
     let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
     unsafe {
         let source: IDragSourceHelper = CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER)?;
+        // Beside a picture of its own Windows writes what a drop would do ("Move to Photos") by itself, beside ours only when it is told
+        // to, and before the picture is set. Without that only its small arrow was left.
+        if let Err(e) = source.cast::<IDragSourceHelper2>().and_then(|s| s.SetFlags(DSH_ALLOWDROPDESCRIPTIONTEXT.0 as u32)) {
+            log::warn!("drag: Windows will not write what the drop does: {e:#}");
+        }
         let bmp = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0)?;
         // SAFETY: a 32-bit section of w x h holds exactly the bytes checked above
         std::ptr::copy_nonoverlapping(bgra.data.as_ptr(), bits.cast::<u8>(), bgra.data.len());
@@ -1016,6 +1021,12 @@ mod tests {
             let mut got = data.GetData(&format).unwrap();
             let p = GlobalLock(got.u.hGlobal) as *const u8;
             assert_eq!(std::slice::from_raw_parts(p as *const i32, 4), &[40, 48, 7, 9]);
+            let _ = GlobalUnlock(got.u.hGlobal);
+            windows::Win32::System::Ole::ReleaseStgMedium(&mut got);
+            // (what the drop would do is written beside it: the flag goes with the data to whoever draws the drag)
+            let flags = FORMATETC { cfFormat: RegisterClipboardFormatW(windows::core::w!("DragSourceHelperFlags")) as u16, ..format };
+            let mut got = data.GetData(&flags).expect("the flags are in the data");
+            assert_eq!(*(GlobalLock(got.u.hGlobal) as *const i32), DSH_ALLOWDROPDESCRIPTIONTEXT.0);
             let _ = GlobalUnlock(got.u.hGlobal);
             windows::Win32::System::Ole::ReleaseStgMedium(&mut got);
         }
