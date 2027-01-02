@@ -1342,6 +1342,7 @@ fn copy_out_of_archive(cx: &mut App, sources: Vec<std::path::PathBuf>, dest: std
     let title = format!("{} {} → {}", t!("Arşivden kopyalanıyor:"), named(&sources), short(&dest));
     let route = route_of(&sources, &dest);
     let ask = crate::archive_view::password_asker(cx);
+    let open = crate::archive_view::OpenPlace::of_items(&sources);
     let (reread, noted) = reread_after();
     let on_done: OnDone = Box::new(move |_, cx: &mut App| {
         reread(cx);
@@ -1351,6 +1352,7 @@ fn copy_out_of_archive(cx: &mut App, sources: Vec<std::path::PathBuf>, dest: std
         cx,
         title,
         move |t| {
+            let _open = open;
             let cancel = t.cancel.clone();
             let mut prog = archive_progress(&t);
             // Unpack onto the destination's own drive when possible so the free-space check measures it, not %TEMP% (issue 6749).
@@ -2051,6 +2053,8 @@ fn one_per_set(archives: Vec<std::path::PathBuf>, set_of: &dyn Fn(&std::path::Pa
 /// Extracts each archive as its own job. Protected ones ask for their password one after the
 /// other (probed off the UI thread); the others start at once.
 pub fn extract_to(cx: &mut App, archives: Vec<std::path::PathBuf>, to: ExtractTo) {
+    // (until each has its operation: a password that is known now is not asked for)
+    let open: Vec<_> = archives.iter().cloned().map(crate::archive_view::OpenPlace::new).collect();
     let probe = cx.background_spawn(async move {
         // (the parts of one split set are one archive: `one_per_set`; the disk is asked for the set's parts here, off the interface)
         let list = one_per_set(archives, &|p| rf_archive::volume_set(p));
@@ -2058,6 +2062,7 @@ pub fn extract_to(cx: &mut App, archives: Vec<std::path::PathBuf>, to: ExtractTo
         (list, need)
     });
     cx.spawn(async move |cx| {
+        let _open = open;
         let (archives, need) = probe.await;
         cx.update(|cx| {
             let mut ask = Vec::new();
@@ -2127,10 +2132,7 @@ pub fn move_pick(cx: &mut App, sources: Vec<std::path::PathBuf>) {
 /// Asks for `archive`'s password in a main window; `then` runs once one was entered. False when there is no window to ask in.
 pub(crate) fn ask_password_in_front(cx: &mut App, archive: std::path::PathBuf, wrong: bool, then: impl Fn(&mut App) + 'static) -> bool {
     let kept = archive.clone();
-    ask_secret_in_front(cx, archive, wrong, move |pw, cx| {
-        crate::archive_view::set_password(&kept, Some(pw));
-        then(cx);
-    })
+    ask_secret_in_front(cx, archive, wrong, move |pw, cx| crate::archive_view::go_on_with(&kept, pw, || then(cx)))
 }
 
 /// The main window a question goes to. The window in front can be the right-click menu's own, which is closing: the prompt was
@@ -2225,7 +2227,9 @@ fn extract_now(cx: &mut App, archive: std::path::PathBuf, to: ExtractTo) {
     let spent2 = spent.clone();
     let (reread, noted) = reread_after();
     let ask_password = crate::archive_view::password_asker(cx);
+    let open = crate::archive_view::OpenPlace::new(archive.clone());
     let work = move |t: Arc<Tracker>| {
+        let _open = open;
         let mut prog = archive_progress(&t);
         // an archive inside another archive (issue 2973) is extracted from its copy and what
         // comes out lands beside the outer archive: its own place is inside that file
@@ -2254,7 +2258,6 @@ fn extract_now(cx: &mut App, archive: std::path::PathBuf, to: ExtractTo) {
                 None => return Ok(false),
             }
         };
-        crate::archive_view::forget_if_not_remembered(&archive);
         let (into, place) = match &to {
             ExtractTo::Here => (parent.clone(), Place::Folder),
             ExtractTo::Named => (parent.clone(), Place::Named),
@@ -2394,6 +2397,7 @@ fn plan_upload(
     }
     let answers = ask(&clashes.iter().map(|(c, _)| c.clone()).collect::<Vec<_>>())?;
     for ((c, name), r) in clashes.into_iter().zip(answers) {
+        let r = c.settled(r);
         let r = if r == Resolve::Replace && c.mismatched() { Resolve::KeepBoth } else { r };
         let wanted = match &r {
             Resolve::Skip => continue,
@@ -2531,9 +2535,9 @@ fn ask_taken(
             }
         })
         .collect();
-    let answers = ask(&list)?.into_iter().map(|a| match a {
+    let answers = ask(&list)?.into_iter().zip(&list).map(|(a, c)| match c.settled(a) {
         Resolve::Replace => Taken::Replace,
-        Resolve::Skip => Taken::Skip,
+        Resolve::Skip | Resolve::Newer => Taken::Skip,
         Resolve::KeepBoth => Taken::KeepBoth,
         Resolve::As(name) => Taken::As(name),
     });
@@ -3253,6 +3257,8 @@ fn render_op(ops: &Entity<Ops>, op: &OpState, p: &Palette, cx: &App) -> AnyEleme
         OpPhase::Cancelled => (t!("İptal edildi").to_string(), p.text_secondary, L::CircleSlash),
         OpPhase::Failed(e) => (format!("{} {}", t!("Hata:"), crate::i18n::td(e)), p.danger, L::CircleAlert),
     };
+    let bar = running.then(|| crate::downloads_view::card_bar(op.id, p)).flatten();
+    let no_bar = running && bar.is_none();
     let icon_color = match &op.phase {
         OpPhase::Running => p.accent,
         OpPhase::Done if !op.nothing_done() => gpui::rgb(0x30D158).into(),
@@ -3303,8 +3309,8 @@ fn render_op(ops: &Entity<Ops>, op: &OpState, p: &Palette, cx: &App) -> AnyEleme
                     d.child(render_names(op, p))
                 })
                 .children(render_route(op, p))
-                .when_some(running.then(|| crate::downloads_view::card_bar(op.id, &p)).flatten(), |d, bar| d.child(bar))
-                .when(running && crate::downloads_view::card_bar(op.id, &p).is_none(), |d| {
+                .when_some(bar, |d, bar| d.child(bar))
+                .when(no_bar, |d| {
                     d.child(
                         div()
                             .h(px(3.))
