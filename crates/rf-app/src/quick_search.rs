@@ -2012,6 +2012,8 @@ pub struct QuickSearch {
     input: Entity<InputState>,
     images: Entity<ImageCache>,
     items: Vec<Item>,
+    /// What can be typed here stands in the place of the results (issue 7585).
+    help: bool,
     index_building: bool,
     index_off: bool,
     selected: usize,
@@ -2150,6 +2152,7 @@ impl QuickSearch {
             placed: asked,
             frame: None,
             pointer: None,
+            help: false,
             previewing: false,
             preview_held: None,
             preview_wanted: false,
@@ -2233,6 +2236,7 @@ impl QuickSearch {
     }
 
     fn run_search(&mut self, cx: &mut Context<Self>) {
+        self.help = false;
         self.generation += 1;
         self.menu_requested = false;
         self.drag_press = None;
@@ -2813,16 +2817,60 @@ fn hypersearch_logo() -> Option<AnyElement> {
     )
 }
 
+/// What can be typed here beside a name: an example and its meaning. "?" lists the commands for the open folder, when they are on.
+fn search_tips(commands_on: bool) -> Vec<(&'static str, &'static str)> {
+    let mut tips = vec![
+        ("240 * 15%", t!("Hesaplar; Enter sonucu kopyalar")),
+        ("*.pdf", t!("Bu kalıba uyan dosyalar")),
+        ("ext:jpg,png", t!("Yalnız bu uzantılı dosyalar")),
+        ("dxdiag", t!("Çalıştır kutusundaki gibi bir programı başlatır")),
+    ];
+    if commands_on {
+        tips.push(("?", t!("Açık klasör için kısa komutlar")));
+    }
+    tips
+}
+
+impl QuickSearch {
+    /// The help in the place of the results. A click writes the example into the box and searches for it.
+    fn render_help(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let tips = search_tips(cx.global::<Settings>().quick_search_commands);
+        v_flex().px_2().py_2().children(tips.into_iter().enumerate().map(|(i, (example, meaning))| {
+            h_flex()
+                .id(("qs-tip", i))
+                .h(px(32.))
+                .px_2()
+                .gap_3()
+                .items_center()
+                .rounded(theme::RADIUS_SM)
+                .text_sm()
+                .cursor_pointer()
+                .hover(|s| s.bg(p.hover))
+                .child(div().w(px(110.)).flex_shrink_0().child(example))
+                .child(div().flex_1().min_w_0().truncate().text_color(p.text_secondary).child(meaning))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.input.update(cx, |s, cx| {
+                        s.set_value(example, window, cx);
+                        s.focus(window, cx);
+                    });
+                    this.run_search(cx);
+                }))
+        }))
+    }
+}
+
 impl Render for QuickSearch {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
         let bar = self.bar;
         let query = self.input.read(cx).value().to_string();
-        let n = self.items.len();
+        // (the help stands in the place of the results: there is no row to go to)
+        let help = self.help;
+        let items = if help { Vec::new() } else { self.items.clone() };
+        let n = items.len();
         // (the bar: room above an answer, which has no title over it)
         let mut list = v_flex().px_2().when(list_has_foot(bar, n, self.index_building), |d| d.pb_2()).when(bar && self.items.first().is_some_and(|i| i.section == Section::Calc), |d| d.pt_2());
         let mut last: Option<Section> = None;
-        let items = self.items.clone();
         // the selected row's place among the list's children (section headers in between)
         let mut child = 0;
         let mut selected_child = 0;
@@ -3069,6 +3117,13 @@ impl Render for QuickSearch {
                 }
                 let m = &ev.keystroke.modifiers;
                 let key = ev.keystroke.key.as_str();
+                // (these keys are for the results, which the help hides: they come back first)
+                if this.help && matches!(key, "up" | "down" | "tab" | "enter" | "escape" | "delete") {
+                    cx.stop_propagation();
+                    this.help = false;
+                    cx.notify();
+                    return;
+                }
                 if result_menu::menu_key(key, m) && (n > 0 || this.items_generation != this.generation) {
                     cx.stop_propagation();
                     this.menu_requested = true;
@@ -3172,6 +3227,25 @@ impl Render for QuickSearch {
                                     ))
                                 })
                                 .child(div().flex_1().map(|d| if bar { d.ml(px(-10.)).text_size(px(16.)) } else { d.text_lg() }).child(crate::text_menu::input(&self.input).appearance(false)))
+                                .when(query.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .id("qs-help")
+                                            .flex_shrink_0()
+                                            .cursor_pointer()
+                                            .opacity(0.7)
+                                            .hover(|s| s.opacity(1.))
+                                            .role(Role::Button)
+                                            .aria_label(t!("HyperSearch ipuçları"))
+                                            .tooltip(|_, cx| rf_ui::tooltip::label(t!("HyperSearch ipuçları"), cx))
+                                            .child(Icon::new(L::Info).size(px(15.)).text_color(if help { p.accent } else { p.text_tertiary }))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.help = !this.help;
+                                                this.input.update(cx, |s, cx| s.focus(window, cx));
+                                                cx.notify();
+                                            })),
+                                    )
+                                })
                                 .when(!bar, |d| d.children(hypersearch_logo()))
                                 .when(bar && !query.is_empty(), |d| {
                                     d.child(
@@ -3191,7 +3265,8 @@ impl Render for QuickSearch {
                                     )
                                 }),
                         )
-                        .when(n > 0 || self.index_building, |d| d.child(div().h(px(1.)).w_full().bg(p.divider)))
+                        .when(n > 0 || help || self.index_building, |d| d.child(div().h(px(1.)).w_full().bg(p.divider)))
+                        .when(help, |d| d.child(self.render_help(&p, cx)))
                         .when(self.index_building, |d| {
                             d.child(div().px_4().pt_2().text_xs().text_color(p.text_tertiary).child(t!("Dosya dizini hazırlanıyor: bazı dosyalar henüz çıkmayabilir")))
                         })
@@ -3384,6 +3459,16 @@ mod tests {
             assert!(list_has_foot(bar, 1, false), "room under the last result, bar {bar}");
         }
         assert!(list_has_foot(false, 0, true), "the note that the index is being built does not touch the window's edge");
+    }
+
+    /// Issue 7585: the help names only what the search understands, and "?" only while the commands are on.
+    #[test]
+    fn every_tip_is_understood() {
+        let tips: Vec<&str> = super::search_tips(true).into_iter().map(|(example, _)| example).collect();
+        assert_eq!(crate::calc::answer(tips[0]).as_deref(), Some("36"));
+        assert!(tips[1].contains('*') && rf_core::namefilter::has_ext_word(tips[2]));
+        assert!(super::commands::names_one(tips[4]));
+        assert!(super::search_tips(false).iter().all(|(example, _)| *example != "?"));
     }
 
     #[test]
