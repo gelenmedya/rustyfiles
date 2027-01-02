@@ -73,7 +73,7 @@ final class ThumbnailCache {
         let request = QLThumbnailGenerator.Request(
             fileAt: URL(fileURLWithPath: path), size: CGSize(width: side, height: side), scale: scale, representationTypes: .thumbnail)
         QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { rep, _ in
-            let cg = rep?.cgImage
+            let cg = rep?.cgImage ?? AviPicture.first(of: path, side: Int((side * scale).rounded()))
             Task { @MainActor in
                 let waiting = ThumbnailCache.shared.pending.removeValue(forKey: key) ?? []
                 guard let cg else {
@@ -189,7 +189,7 @@ final class ThumbnailCache {
             done.signal()
         }
         _ = done.wait(timeout: .now() + 10)
-        return result
+        return result ?? AviPicture.first(of: path, side: maxPx)
     }
 
     /// Forgets every thumbnail (Advanced › Cache › Clear).
