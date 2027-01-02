@@ -128,6 +128,12 @@ fn lines_of(text: &str, width: f32, window: &Window) -> usize {
     shaped.map_or(1, |lines| lines.iter().map(|l| l.wrap_boundaries().len() + 1).sum::<usize>().max(1))
 }
 
+/// The number of a week before its days. A fixed gutter leaves the seven day columns aligned and their keyboard and hover indices unchanged.
+fn week_label(text: String, colour: Hsla) -> Div {
+    div().w(px(WEEK_W)).flex_shrink_0().flex().items_center().justify_center()
+        .text_size(px(11.)).text_color(colour).font_weight(FontWeight::SEMIBOLD).child(text)
+}
+
 fn dot(colour: Hsla) -> Div {
     div().size(px(DOT)).flex_shrink_0().rounded_full().bg(colour)
 }
@@ -202,6 +208,71 @@ impl CalModel {
     }
 }
 
+/// How long the days of another month take to slide in, and how far apart two months stand while they slide (logical px).
+const TURN_MS: f32 = 180.0;
+const TURN_PX: f32 = 28.0;
+
+/// The days on their way to the month that is chosen. A turn that comes meanwhile takes the motion over where it is and as fast as it is.
+struct Turn {
+    /// How many months the days still are from the chosen one (below 0: they are at an earlier one), and their speed (months per ms).
+    behind: f32,
+    speed: f32,
+    at: Instant,
+    /// The month that leaves, when it is not a neighbour of the chosen one (a click on the title goes back to today from anywhere).
+    from: Option<CalModel>,
+}
+
+impl Turn {
+    /// The distance left and the speed `ms` after it began.
+    fn now(&self, ms: f32) -> (f32, f32) {
+        rf_win::dock::spring::Spring::smooth(TURN_MS).at(self.behind, self.speed, ms)
+    }
+}
+
+/// The months to draw while the days are `behind` months from the chosen one: which one (0: the chosen one), how far down it stands and
+/// how opaque it is. A later month comes from below, as in Windows' own calendar. None: the days have arrived.
+fn turn_frame(behind: f32) -> Option<[(i32, f32, f32); 2]> {
+    if !behind.is_finite() || behind.abs() < 0.004 {
+        return None;
+    }
+    let near = behind.floor();
+    // (two numbers over each other cannot be read: halfway both are faint)
+    let one = |k: f32| (k as i32, (k - behind) * TURN_PX, (1.0 - 1.6 * (k - behind).abs()).max(0.0));
+    Some([one(near), one(near + 1.0)])
+}
+
+/// The wheel over the days. With smooth scrolling a notch comes in slices over about 140 ms, so the month turns with the first of them
+/// and not when the notch is whole: it began that much too late.
+#[derive(Default)]
+struct WheelTurn {
+    /// Notches turned one way, and the months that went by for them.
+    turned: f32,
+    months: i32,
+    last: Option<Instant>,
+}
+
+impl WheelTurn {
+    /// This much of a notch is not a turn yet (a finger that rests on a touchpad).
+    const TOUCH: f32 = 0.05;
+    /// After such a pause a turn begins anew. (Longer than the slices of one notch are ever apart, also when frames are slow: each would
+    /// count as a notch of its own. Whole notches need no pause between them.)
+    const PAUSE: Duration = Duration::from_millis(1000);
+
+    /// The months to go by for `notches` more.
+    fn take(&mut self, notches: f32, now: Instant) -> i32 {
+        if !notches.is_finite() || notches == 0.0 {
+            return 0;
+        }
+        if self.turned * notches < 0.0 || self.last.is_none_or(|t| now.saturating_duration_since(t) > Self::PAUSE) {
+            (self.turned, self.months) = (0.0, 0);
+        }
+        self.last = Some(now);
+        self.turned += notches;
+        let due = ((self.turned.abs() - Self::TOUCH).ceil().clamp(0.0, 1200.0) as i32) * self.turned.signum() as i32;
+        due - std::mem::replace(&mut self.months, due)
+    }
+}
+
 /// Milliseconds to the next full second (at least 1, so a timer set from it never shows the old second).
 pub fn ms_to_next_second(millisecond: u16) -> u64 {
     (1000 - u64::from(millisecond.min(999))).max(1)
@@ -231,8 +302,9 @@ pub struct CalView {
     /// The day under the pointer (cell index in the grid). The hover look comes from this state and a repaint at once: a style-only
     /// hover waited for the next tick of the seconds (up to a second or two) before it showed.
     hot_day: Option<usize>,
-    /// A part of a wheel notch not used yet (a touchpad turns in small parts).
-    wheel_rest: f32,
+    wheel: WheelTurn,
+    /// The days slide to the chosen month.
+    turn: Option<Turn>,
 }
 
 impl CalView {
@@ -246,7 +318,8 @@ impl CalView {
             anim: None,
             focus: cx.focus_handle(),
             hot_day: None,
-            wheel_rest: 0.0,
+            wheel: WheelTurn::default(),
+            turn: None,
             stops: RefCell::new(HashMap::new()),
             model: CalModel::new(calendar::today()),
             first_dow: 0,
@@ -319,7 +392,8 @@ impl CalView {
         self._watch = None;
         self._tick = None;
         self.hot_day = None;
-        self.wheel_rest = 0.0;
+        self.wheel = WheelTurn::default();
+        self.turn = None;
         cx.notify();
     }
 
@@ -396,17 +470,43 @@ impl CalView {
 
     // ------------------------------------------------------------------ drawing the parts
 
+    /// How long ago the turn began, ms, at the speed of the animations.
+    fn turn_ms(turn: &Turn, cx: &App) -> f32 {
+        let speed = f32::from(super::plan::animation_speed(cx.try_global::<crate::settings::Settings>())) / 100.0;
+        turn.at.elapsed().as_secs_f32() * 1000.0 * speed
+    }
+
+    /// Another day is chosen; when it is in another month the days slide.
+    fn choose(&mut self, change: impl FnOnce(&mut CalModel), cx: &mut Context<Self>) {
+        let from = self.model;
+        change(&mut self.model);
+        let month = |m: &CalModel| m.chosen.year * 12 + i32::from(m.chosen.month);
+        let by = month(&self.model) - month(&from);
+        if by != 0 && crate::settings::animations() {
+            let going = self.turn.take().map(|t| (t.now(Self::turn_ms(&t, cx)), t.from)).filter(|(now, _)| turn_frame(now.0).is_some());
+            let ((behind, speed), far) = going.unwrap_or(((0.0, 0.0), None));
+            self.turn = Some(if by.abs() == 1 && far.is_none() {
+                Turn { behind: behind - by as f32, speed, at: Instant::now(), from: None }
+            } else {
+                Turn { behind: -by.signum() as f32, speed: 0.0, at: Instant::now(), from: Some(from) }
+            });
+        }
+        cx.notify();
+    }
+
     /// The wheel over the days turns the months, as it does in Windows' own calendar: down is later, a notch is a month.
     fn wheel(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
         let lines = match ev.delta {
             ScrollDelta::Lines(p) => p.y,
             ScrollDelta::Pixels(p) => f32::from(p.y) / 16.0,
         };
-        let notches = rf_win::appvolume::take_notches(&mut self.wheel_rest, rf_win::appvolume::notches_of_lines(lines, rf_win::appvolume::wheel_lines()));
+        let months = -self.wheel.take(rf_win::appvolume::notches_of_lines(lines, rf_win::appvolume::wheel_lines()), Instant::now());
         cx.stop_propagation();
-        if notches != 0 && self.model.can_step(-notches) {
-            self.model.step_month(-notches);
-            cx.notify();
+        // (one by one: the days pass every month on the way)
+        for _ in 0..months.abs().min(20) {
+            if self.model.can_step(months.signum()) {
+                self.choose(|m| m.step_month(months.signum()), cx);
+            }
         }
     }
 
@@ -433,10 +533,7 @@ impl CalView {
             .active(move |s| s.bg(pressed))
             .tooltip(move |_, cx| rf_ui::tooltip::label(t!("Bugüne dön"), cx))
             .child(labels.month_title().to_owned())
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.model.go_today();
-                cx.notify();
-            }));
+            .on_click(cx.listener(|this, _, _, cx| this.choose(CalModel::go_today, cx)));
         h_flex()
             .h(px(NAV_H))
             .flex_shrink_0()
@@ -444,38 +541,50 @@ impl CalView {
             .gap(px(4.))
             .child(title)
             .child(
-                panel_parts::round_button("cal-prev", L::ChevronLeft, 32.0, look, Some(&prev_focus), Some(t!("Önceki ay")), prev_ok).on_click(cx.listener(|this, _, _, cx| {
-                    this.model.step_month(-1);
-                    cx.notify();
-                })),
+                panel_parts::round_button("cal-prev", L::ChevronLeft, 32.0, look, Some(&prev_focus), Some(t!("Önceki ay")), prev_ok).on_click(cx.listener(|this, _, _, cx| this.choose(|m| m.step_month(-1), cx))),
             )
             .child(
-                panel_parts::round_button("cal-next", L::ChevronRight, 32.0, look, Some(&next_focus), Some(t!("Sonraki ay")), next_ok).on_click(cx.listener(|this, _, _, cx| {
-                    this.model.step_month(1);
-                    cx.notify();
-                })),
+                panel_parts::round_button("cal-next", L::ChevronRight, 32.0, look, Some(&next_focus), Some(t!("Sonraki ay")), next_ok).on_click(cx.listener(|this, _, _, cx| this.choose(|m| m.step_month(1), cx))),
             )
             .into_any_element()
     }
 
-    fn render_grid(&self, look: &Look, labels: &calendar::LocalizedLabels, cx: &mut Context<Self>) -> AnyElement {
+    fn render_grid(&self, look: &Look, labels: &calendar::LocalizedLabels, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let secondary = look.pal.text_secondary().hsla();
-        let hover = look.pal.hover_fill().hsla();
         let mut heads = h_flex().w_full().h(px(HEAD_H)).flex_shrink_0();
         let show_weeks = cx.global::<crate::settings::Settings>().dock_calendar_weeks;
-        // A fixed gutter leaves the seven day columns aligned and their keyboard and hover indices unchanged.
-        let week_label = |text: String| {
-            div().w(px(WEEK_W)).flex_shrink_0().flex().items_center().justify_center()
-                .text_size(px(11.)).text_color(secondary).font_weight(FontWeight::SEMIBOLD).child(text)
-        };
         if show_weeks {
-            heads = heads.child(week_label("ISO".to_owned()));
+            heads = heads.child(week_label("ISO".to_owned(), secondary));
         }
         for wd in calendar::column_weekdays(self.first_dow) {
             heads = heads.child(div().flex_1().min_w_0().flex().items_center().justify_center().text_xs().text_color(secondary).child(labels.day_short(wd).to_owned()));
         }
-        let mut rows = v_flex().w_full().flex_shrink_0().child(heads);
-        let grid = self.model.grid(self.first_dow);
+        let rows = v_flex().w_full().flex_shrink_0().child(heads);
+        let turn = self.turn.as_ref().and_then(|t| Some((t, turn_frame(t.now(Self::turn_ms(t, cx)).0)?)));
+        let Some((t, months)) = turn else { return rows.child(self.render_days(look, &self.model, true, cx)).into_any_element() };
+        window.request_animation_frame();
+        let mut days = div().relative().w_full().h(px(6.0 * CELL_H)).overflow_hidden();
+        for (by, y, opacity) in months.into_iter().filter(|(by, _, opacity)| *by == 0 || *opacity > 0.0) {
+            let mut month = self.model;
+            match t.from {
+                Some(from) if by != 0 => month = from,
+                _ => month.step_month(by),
+            }
+            let sheet = div().absolute().top(px(y)).left_0().w_full().opacity(opacity).child(self.render_days(look, &month, by == 0, cx));
+            // (an id of its own for the month that leaves: the two have the same days' ids. The chosen one keeps its own, so that a click
+            // that begins during the slide and ends after it counts)
+            days = if by == 0 { days.child(sheet) } else { days.child(div().id("cal-old").absolute().top_0().left_0().size_full().child(sheet)) };
+        }
+        rows.child(days).into_any_element()
+    }
+
+    /// The six weeks of a month. `live`: they take the pointer (the month that leaves does not).
+    fn render_days(&self, look: &Look, month: &CalModel, live: bool, cx: &mut Context<Self>) -> Div {
+        let secondary = look.pal.text_secondary().hsla();
+        let hover = look.pal.hover_fill().hsla();
+        let show_weeks = cx.global::<crate::settings::Settings>().dock_calendar_weeks;
+        let mut rows = v_flex().w_full().flex_shrink_0();
+        let grid = month.grid(self.first_dow);
         // the days of the grid that have an event: a dot under the number for each calendar
         let marked = match (grid.first().and_then(|r| r.first()), grid.last().and_then(|r| r.last())) {
             (Some(a), Some(b)) if super::cal_feed::has_feed() => marks(&super::cal_feed::events(a.date, b.date)),
@@ -486,11 +595,11 @@ impl CalView {
         for (r, row) in grid.iter().enumerate() {
             let mut line = h_flex().w_full().h(px(CELL_H)).flex_shrink_0();
             if show_weeks {
-                line = line.child(week_label(format!("{:02}", calendar::row_iso_week(row))));
+                line = line.child(week_label(format!("{:02}", calendar::row_iso_week(row)), secondary));
             }
             for (c, cell) in row.iter().enumerate() {
                 let date = cell.date;
-                let chosen = date == self.model.chosen && !cell.today;
+                let chosen = date == month.chosen && !cell.today;
                 let (text, fill) = if cell.today {
                     (look.on_accent, Some(look.accent))
                 } else if cell.in_month {
@@ -500,7 +609,7 @@ impl CalView {
                 };
                 let ring = look.accent;
                 let idx = r * 7 + c;
-                let is_hot = self.hot_day == Some(idx);
+                let is_hot = live && self.hot_day == Some(idx);
                 line = line.child(
                     rf_ui::a11y::option(div().id(("cal-day", r * 7 + c)), date.day.to_string(), date == self.model.chosen)
                         .flex_1()
@@ -536,22 +645,21 @@ impl CalView {
                                     d.child(h_flex().absolute().bottom(px(if plate { 2. } else { 3. })).left_0().right_0().justify_center().child(dots))
                                 }),
                         )
-                        .on_hover(cx.listener(move |this, on: &bool, _, cx| {
-                            let next = if *on { Some(idx) } else if this.hot_day == Some(idx) { None } else { this.hot_day };
-                            if this.hot_day != next {
-                                this.hot_day = next;
-                                cx.notify();
-                            }
-                        }))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.model.pick(date);
-                            cx.notify();
-                        })),
+                        .when(live, |d| {
+                            d.on_hover(cx.listener(move |this, on: &bool, _, cx| {
+                                let next = if *on { Some(idx) } else if this.hot_day == Some(idx) { None } else { this.hot_day };
+                                if this.hot_day != next {
+                                    this.hot_day = next;
+                                    cx.notify();
+                                }
+                            }))
+                            .on_click(cx.listener(move |this, _, _, cx| this.choose(|m| m.pick(date), cx)))
+                        }),
                 );
             }
             rows = rows.child(line);
         }
-        rows.into_any_element()
+        rows
     }
 
     /// The chosen day's events (only with a calendar's address): its calendar's dot (with several addresses), "Tüm gün" or the time,
@@ -665,7 +773,7 @@ impl Render for CalView {
             .opacity(frame.opacity)
             .mt(px(frame.drop_px))
             .child(div().h(px(DATE_H)).flex_shrink_0().flex().items_center().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(labels.long_date().to_owned()))
-            .child(v_flex().id("cal-month").flex_shrink_0().gap(px(GAP)).on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| this.wheel(ev, cx))).child(self.render_nav(&look, labels, cx)).child(self.render_grid(&look, labels, cx)))
+            .child(v_flex().id("cal-month").flex_shrink_0().gap(px(GAP)).on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| this.wheel(ev, cx))).child(self.render_nav(&look, labels, cx)).child(self.render_grid(&look, labels, window, cx)))
             .children(self.render_agenda(&look, window))
             .child(
                 div()
@@ -707,8 +815,7 @@ impl Render for CalView {
                     }
                 } else if let Some(k) = Key::from_name(key) {
                     cx.stop_propagation();
-                    this.model.key(k);
-                    cx.notify();
+                    this.choose(|m| m.key(k), cx);
                 }
             }))
             .child(match grown {
@@ -722,7 +829,7 @@ impl Render for CalView {
 #[cfg(test)]
 mod tests {
     // (not `use super::*`: that would bring GPUI's own `test` attribute in and take the place of the built-in one)
-    use super::{CalModel, FeedDay, calendar_lang, feed_colours, height, marks, ms_to_next_second, share_lines};
+    use super::{CalModel, FeedDay, calendar_lang, feed_colours, height, marks, ms_to_next_second, share_lines, turn_frame, Turn, WheelTurn, TURN_MS, TURN_PX};
     use rf_win::dock::calendar::{CalendarLocale, Date, Key};
 
     fn d(y: i32, m: u8, day: u8) -> Date {
@@ -819,6 +926,46 @@ mod tests {
         assert_eq!(m.chosen.year, 2100);
         let m = CalModel::new(d(2026, 6, 15));
         assert!(m.can_step(-1) && m.can_step(1));
+    }
+
+    #[test]
+    fn a_later_month_comes_from_below_and_an_earlier_one_from_above() {
+        assert_eq!(turn_frame(-1.0).unwrap(), [(-1, 0.0, 1.0), (0, TURN_PX, 0.0)], "it begins with the month that was there");
+        let [old, new] = turn_frame(-0.6).unwrap();
+        assert!((old.0, new.0) == (-1, 0) && old.1 < 0.0 && new.1 > 0.0, "a later month: both go up");
+        let [new, old] = turn_frame(0.6).unwrap();
+        assert!((new.0, old.0) == (0, 1) && old.1 > 0.0 && new.1 < 0.0, "an earlier one: both go down");
+        assert!(turn_frame(0.0).is_none() && turn_frame(0.003).is_none() && turn_frame(f32::NAN).is_none(), "and it ends");
+    }
+
+    /// The next notch comes while the days are still on their way: they go on from where they are, as fast as they are.
+    #[test]
+    fn a_turn_takes_over_the_motion_of_the_one_before() {
+        let start = |behind, speed| Turn { behind, speed, at: std::time::Instant::now(), from: None };
+        let (left, speed) = start(-1.0, 0.0).now(60.0);
+        assert!((-1.0..0.0).contains(&left) && speed > 0.0);
+        let next = start(left - 1.0, speed);
+        let (a, _) = next.now(1.0);
+        assert!((a - (left - 1.0) - speed).abs() < 0.002, "no jump and no stop: {a}");
+        assert!(next.now(TURN_MS * 2.0).0.abs() < 0.004, "and it arrives");
+    }
+
+    #[test]
+    fn the_month_turns_with_the_first_slice_of_a_notch() {
+        use std::time::{Duration, Instant};
+        let (mut w, t) = (WheelTurn::default(), Instant::now());
+        let at = |ms| t + Duration::from_millis(ms);
+        // a notch as smooth scrolling hands it over
+        assert_eq!(w.take(0.2, at(0)), 1);
+        assert_eq!((w.take(0.5, at(16)), w.take(0.29, at(32)), w.take(0.01, at(48))), (0, 0, 0), "one notch is one month");
+        assert_eq!(w.take(0.2, at(60)), 1, "the next one at once as well");
+        assert_eq!(w.take(-0.2, at(70)), -1, "the other way: at once, whatever was left");
+        assert_eq!(w.take(1.0, at(80)), 1);
+        assert_eq!(w.take(3.0, at(90)), 3, "without smooth scrolling whole notches come");
+        assert_eq!((w.take(0.02, at(2000)), w.take(0.02, at(2010)), w.take(0.02, at(2020))), (0, 0, 1), "a touchpad's small parts add up");
+        assert_eq!((w.take(f32::NAN, at(2030)), w.take(0.0, at(2030))), (0, 0));
+        // frames 300 ms apart: the slices of a notch are still one notch, and the next one counts
+        assert_eq!((w.take(0.78, at(4000)), w.take(0.2, at(4300)), w.take(0.02, at(4600)), w.take(0.78, at(4900))), (1, 0, 0, 1));
     }
 
     #[test]
