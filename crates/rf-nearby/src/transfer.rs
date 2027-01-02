@@ -440,7 +440,7 @@ async fn receive(
             // the file is written, and hashed as it is written, on a thread of its own (the network hands over small pieces: one
             // trip to the runtime's file threads each cost a fifth of the speed, and hashing it all again at the end took minutes)
             let offset = header.offset;
-            let (tx, mut rx) = tokio::sync::mpsc::channel(1024);
+            let (tx, mut rx) = tokio::sync::mpsc::channel::<bytes::Bytes>(1024);
             let path = stage.clone();
             let writer = tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
                 use std::io::{Read as _, Seek as _, Write as _};
