@@ -3437,6 +3437,10 @@ pub mod git {
             }
         }
         for (p, s) in status.files.iter().chain(status.dirs.iter()) {
+            // seven states exist; once all are found the rest of the scan says nothing
+            if out.len() == 7 {
+                break;
+            }
             if p.parent() == Some(rel.as_path()) {
                 add(*s);
             }
