@@ -6170,7 +6170,7 @@ impl FolderView {
                         }),
                         None => {
                             #[cfg(target_os = "linux")]
-                            let list_path = if path.starts_with("/dev/") && !path.is_dir() {
+                            let list_path = if rf_win::drives::needs_mount(&path) {
                                 match rf_win::drives::mount(&path) {
                                     Ok(Some(at)) => {
                                         let _ = tx2.unbounded_send(Msg::Mounted(at.clone()));

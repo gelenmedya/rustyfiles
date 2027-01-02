@@ -168,8 +168,8 @@ pub enum TreeEvent {
     Paste(PathBuf),
     /// Escape, Tab: give the focus back to the file list.
     Leave,
-    /// The eject button of a USB stick's or a disc's root row: remove that drive safely.
-    Eject(char),
+    /// The button of a drive's root row: remove a USB stick or a disc safely, or on Linux unmount or mount the drive.
+    DriveButton(crate::places::DriveButton),
 }
 
 /// The folder a tree Delete may take: the row's own folder, never a drive's root (the folder menu disables its
@@ -1475,9 +1475,10 @@ impl SidebarTree {
         let drop_dir = info.path.to_path_buf();
         let (drop_bg, drop_border) = (p.selection, p.accent);
         let full_name = deep.then(|| SharedString::from(crate::rtl::display_text(&info.label)));
-        // a USB stick's or a disc's root: "Güvenle çıkar" at the row's end, as in Explorer's navigation pane
-        let eject_letter = (cx.global::<crate::settings::Settings>().sidebar_eject_button && matches!(root, Some(RootKind::Fixed | RootKind::Removable | RootKind::Optical | RootKind::External)))
-            .then(|| crate::places::eject_letter(&self.places.read(cx).drives, &info.path))
+        // a USB stick's or a disc's root: "Güvenle çıkar" at the row's end, as in Explorer's navigation pane; on Linux a drive that is
+        // not mounted has a mount button there instead, as in the sidebar
+        let drive_button = (cx.global::<crate::settings::Settings>().sidebar_eject_button && matches!(root, Some(RootKind::Fixed | RootKind::Removable | RootKind::Optical | RootKind::External)))
+            .then(|| crate::places::drive_button(&self.places.read(cx).drives, &info.path))
             .flatten();
         let eject_hover = p.pressed;
         let row_h = row_height(ix, self.row_h, &self.taller);
@@ -1561,7 +1562,12 @@ impl SidebarTree {
                     .map(|d| crate::rtl::cut_name(d, crate::rtl::display_text(&info.label)))
                     .children(space),
             )
-            .when_some(eject_letter, |d, letter| {
+            .when_some(drive_button, |d, button| {
+                let (glyph, tip) = match &button {
+                    crate::places::DriveButton::Mount(_) => (L::Plug, crate::i18n::t("Sürücüyü bağla")),
+                    crate::places::DriveButton::Eject(_) if cfg!(target_os = "linux") => (L::Eject, crate::i18n::t("Sürücüyü ayır")),
+                    crate::places::DriveButton::Eject(_) => (L::Eject, crate::i18n::t("Güvenle çıkar")),
+                };
                 d.child(
                     rf_ui::a11y::button(div().id(("tree-eject", id as usize)), crate::i18n::t("Güvenle çıkar"))
                         .flex_shrink_0()
@@ -1571,12 +1577,12 @@ impl SidebarTree {
                         .justify_center()
                         .rounded(theme::RADIUS_SM)
                         .hover(move |s| s.bg(eject_hover))
-                        .tooltip(|_, cx| rf_ui::tooltip::label(crate::i18n::t("Güvenle çıkar"), cx))
+                        .tooltip(move |_, cx| rf_ui::tooltip::label(tip, cx))
                         .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                             cx.stop_propagation();
-                            cx.emit(TreeEvent::Eject(letter));
+                            cx.emit(TreeEvent::DriveButton(button.clone()));
                         }))
-                        .child(Icon::new(L::Eject).size(icon::SM).text_color(p.text_tertiary)),
+                        .child(Icon::new(glyph).size(icon::SM).text_color(p.text_tertiary)),
                 )
             })
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
@@ -2069,7 +2075,7 @@ impl Workspace {
             TreeEvent::Paste(path) => {
                 self.active_tab().clone().update(cx, |v, cx| v.paste_to(path.clone(), window, cx));
             }
-            TreeEvent::Eject(letter) => self.eject_drive(*letter, window, cx),
+            TreeEvent::DriveButton(button) => self.drive_button_clicked(button.clone(), window, cx),
         }
     }
 

@@ -1206,6 +1206,8 @@ pub mod drives {
     pub fn list_drives() -> Vec<Drive> { crate::devices::drives().into_iter().map(|(d, _)| d).collect() }
     /// Mounts an unmounted block device volume (`/dev/<dev>`) through udisks2 and returns its real mount point.
     pub fn mount(path: &Path) -> anyhow::Result<Option<PathBuf>> { crate::devices::mount_for(path) }
+    /// Whether opening `path` mounts it first (an unmounted drive in the list).
+    pub fn needs_mount(path: &Path) -> bool { crate::devices::needs_mount(path) }
 
     pub fn share_label(_share: &str) -> Option<String> { None }
     pub fn mapped_label(_share: &str) -> Option<String> { None }

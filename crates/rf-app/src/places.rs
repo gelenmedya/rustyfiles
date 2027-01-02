@@ -175,15 +175,15 @@ pub fn drive_name(d: &Drive) -> String {
 }
 
 /// Whether a drive's row gets the sidebar's eject/unmount button. Windows shows it on removable, optical and USB drives.
-/// Linux also shows it on mounted internal partitions, since udisks2 mounts those when they are opened; never on the root
-/// file system or on network mounts.
+/// Linux also shows it on mounted internal partitions, since udisks2 mounts those when they are opened, and on mounted network
+/// drives (sshfs, NFS, SMB), which the same button mounts again; never on the root file system.
 fn can_eject(d: &Drive, mounted: bool) -> bool {
     ejectable(d, mounted, cfg!(target_os = "linux"))
 }
 
 fn ejectable(d: &Drive, mounted: bool, linux: bool) -> bool {
     if linux {
-        d.kind != DriveKind::Network && d.root != std::path::Path::new("/") && (mounted || matches!(d.kind, DriveKind::Removable | DriveKind::Optical) || d.external)
+        d.root != std::path::Path::new("/") && (mounted || (d.kind != DriveKind::Network && (matches!(d.kind, DriveKind::Removable | DriveKind::Optical) || d.external)))
     } else {
         matches!(d.kind, DriveKind::Removable | DriveKind::Optical) || d.external
     }
@@ -194,6 +194,30 @@ pub fn eject_letter(drives: &[Drive], path: &std::path::Path) -> Option<char> {
     let d = drives.iter().find(|d| d.root == path)?;
     // (from the list itself, not from the disk: the sidebar asks this on every frame)
     can_eject(d, !d.no_media).then_some(d.letter)
+}
+
+/// What the button at the end of a drive's row does. On Linux it changes with the drive: a mounted drive has the unmount (eject)
+/// button, and a drive that is listed but not mounted has a mount button, so it can be mounted without opening it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DriveButton {
+    Eject(char),
+    /// the drive's block device (`/dev/sdb1`), which udisks2 mounts
+    Mount(PathBuf),
+}
+
+/// The button of the drive row whose root is `path`, if it has one (from the list itself: the sidebar asks this on every frame).
+pub fn drive_button(drives: &[Drive], path: &std::path::Path) -> Option<DriveButton> {
+    let d = drives.iter().find(|d| d.root == path)?;
+    button_of(d, cfg!(target_os = "linux"))
+}
+
+fn button_of(d: &Drive, linux: bool) -> Option<DriveButton> {
+    // (an unmounted Linux drive is listed at its block device, which is what mounting needs, and a network drive unmounted from the
+    // sidebar at its folder, where it goes back)
+    if linux && d.no_media && (d.kind == DriveKind::Network || d.root.starts_with("/dev/")) {
+        return Some(DriveButton::Mount(d.root.clone()));
+    }
+    ejectable(d, !d.no_media, linux).then_some(DriveButton::Eject(d.letter))
 }
 
 /// A drive as one line with its letter first, "C:  System" (or by its kind when it has no label: "E:  USB Sürücü"): the drive list of
@@ -2594,11 +2618,42 @@ mod drive_name_tests {
         let usb = drive("/run/media/user/STICK", DriveKind::Removable, false);
         assert!(super::ejectable(&usb, false, true), "an unmounted USB stick can still be powered off");
         let net = drive("/mnt/share", DriveKind::Network, false);
-        assert!(!super::ejectable(&net, true, true));
+        assert!(super::ejectable(&net, true, true), "a mounted network drive can be unmounted");
+        assert!(!super::ejectable(&net, false, true));
         let fixed = drive(r"D:\", DriveKind::Fixed, false);
         assert!(!super::ejectable(&fixed, true, false));
         let external = drive(r"F:\", DriveKind::Fixed, true);
         assert!(super::ejectable(&external, true, false));
+    }
+
+    #[test]
+    fn a_linux_drive_row_mounts_when_unmounted_and_unmounts_when_mounted() {
+        use super::DriveButton;
+        let drive = |root: &str, kind: DriveKind, no_media: bool| Drive {
+            root: root.into(),
+            letter: 'D',
+            label: String::new(),
+            kind,
+            total: 1,
+            free: 1,
+            fs: "ext4".into(),
+            external: false,
+            no_media,
+        };
+        let unmounted = drive("/dev/sdb1", DriveKind::Fixed, true);
+        assert_eq!(super::button_of(&unmounted, true), Some(DriveButton::Mount("/dev/sdb1".into())));
+        let usb = drive("/dev/sdc1", DriveKind::Removable, true);
+        assert_eq!(super::button_of(&usb, true), Some(DriveButton::Mount("/dev/sdc1".into())), "an unmounted USB stick is mounted, not powered off");
+        let mounted = drive("/run/media/user/DATA", DriveKind::Fixed, false);
+        assert_eq!(super::button_of(&mounted, true), Some(DriveButton::Eject('D')));
+        assert_eq!(super::button_of(&drive("/", DriveKind::Fixed, false), true), None, "the system drive has no button");
+        let sshfs = drive("/home/user/mnt/server", DriveKind::Network, false);
+        assert_eq!(super::button_of(&sshfs, true), Some(DriveButton::Eject('D')), "a mounted network drive is unmounted");
+        let offline = drive("/home/user/mnt/server", DriveKind::Network, true);
+        assert_eq!(super::button_of(&offline, true), Some(DriveButton::Mount("/home/user/mnt/server".into())), "and mounted again");
+        // Windows: an empty card reader is not mounted, it keeps its eject button
+        let reader = Drive { root: r"E:\".into(), letter: 'E', ..drive("", DriveKind::Removable, true) };
+        assert_eq!(super::button_of(&reader, false), Some(DriveButton::Eject('E')));
     }
 
     #[test]

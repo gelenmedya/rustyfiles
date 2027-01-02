@@ -1572,10 +1572,17 @@ pub fn show_whats_new(cx: &mut App) -> bool {
 
 /// Whether `path` lives on drive `letter` (`E:\…`, `\\?\E:\…`).
 pub fn on_drive(path: &std::path::Path, letter: char) -> bool {
-    let s = path.to_string_lossy();
-    let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
-    let mut c = s.chars();
-    matches!((c.next(), c.next()), (Some(l), Some(':')) if l.eq_ignore_ascii_case(&letter))
+    // Linux has no letters in its paths: a path is on the drive when it is under the drive's folder. Without this the panes on a drive
+    // were never let go of before it was unmounted, and a tab on it kept it busy.
+    #[cfg(target_os = "linux")]
+    return rf_win::list_drives().iter().find(|d| d.letter.eq_ignore_ascii_case(&letter)).is_some_and(|d| d.root != std::path::Path::new("/") && path.starts_with(&d.root));
+    #[cfg(not(target_os = "linux"))]
+    {
+        let s = path.to_string_lossy();
+        let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
+        let mut c = s.chars();
+        matches!((c.next(), c.next()), (Some(l), Some(':')) if l.eq_ignore_ascii_case(&letter))
+    }
 }
 
 /// Windows asks to eject `letter` ("Safely remove", eject from our sidebar or Explorer): every
@@ -11766,6 +11773,14 @@ impl Workspace {
                     Some(Err(e)) => format!("\n{e}"),
                     _ => String::new(),
                 };
+                // Linux: nothing was unmounted (never lazily: files open there stay safe), and there is no device to force-stop, which is
+                // Windows' USB stop. The panes that went Home go back to their folders, and the reason is told ("Device or resource busy":
+                // a terminal or a program still has files open there).
+                if cfg!(target_os = "linux") {
+                    restore_drive(letter, cx);
+                    crate::prompt::notice(crate::i18n::t("Sürücüyü ayır"), format!("{}{why}", crate::i18n::t("Kullanımda: açık dosyaları kapatıp yeniden deneyin")), window, cx);
+                    return None;
+                }
                 let message = format!(
                     "{}{why}\n\n{}",
                     crate::i18n::t("Kullanımda: açık dosyaları kapatıp yeniden deneyin"),
@@ -11806,6 +11821,50 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// The button at the end of a drive's row, in the sidebar and in the folder tree: eject (unmount) it, or mount it.
+    pub(crate) fn drive_button_clicked(&mut self, button: crate::places::DriveButton, window: &mut Window, cx: &mut Context<Self>) {
+        match button {
+            crate::places::DriveButton::Eject(letter) => self.eject_drive(letter, window, cx),
+            crate::places::DriveButton::Mount(dev) => self.mount_drive(dev, window, cx),
+        }
+    }
+
+    /// The mount button of a Linux drive that is listed but not mounted: udisks2 mounts it where it always does (the polkit agent may
+    /// ask for a password for an internal disk), off the interface thread, without opening it; the drives are read again so its row
+    /// gets its space and the unmount button.
+    fn mount_drive(&mut self, dev: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        {
+            // (a second click while udisks2 is still at it, or the password prompt is still up, would ask again)
+            static MOUNTING: parking_lot::Mutex<Vec<PathBuf>> = parking_lot::Mutex::new(Vec::new());
+            if MOUNTING.lock().contains(&dev) {
+                return;
+            }
+            MOUNTING.lock().push(dev.clone());
+            let places = self.places.clone();
+            cx.spawn_in(window, async move |_, cx| {
+                let asked = dev.clone();
+                let done = cx.background_executor().spawn(async move { rf_win::drives::mount(&asked) }).await;
+                MOUNTING.lock().retain(|d| *d != dev);
+                let _ = cx.update(|window, cx| {
+                    places.update(cx, |pl, cx| pl.refresh(cx));
+                    match done {
+                        Ok(Some(at)) => log::info!("sidebar: mounted {} at {}", dev.display(), at.display()),
+                        Ok(None) => log::warn!("sidebar: {} is no drive that can be mounted", dev.display()),
+                        Err(e) => {
+                            log::warn!("sidebar: mount {}: {e:#}", dev.display());
+                            crate::prompt::notice(crate::i18n::t("Sürücü bağlanamadı"), format!("{e:#}"), window, cx);
+                        }
+                    }
+                });
+            })
+            .detach();
+        }
+        // (only Linux lists a drive that is not mounted: Windows mounts every volume itself)
+        #[cfg(not(target_os = "linux"))]
+        let _ = (dev, window, cx);
     }
 
     /// The Reconnect button of a disconnected USB drive's row (#3065): enables the stopped USB device again through the
@@ -12019,11 +12078,12 @@ impl Workspace {
         let pin_label = label.clone();
         let rail_name = self.rail_stays(cx).then(|| SharedString::from(label.clone()));
         let pin_id = id.clone();
-        // a USB stick's or a disc's row: "Güvenle çıkar" at its end, as in Explorer's navigation pane
-        let eject_letter = if rail || !cx.global::<crate::settings::Settings>().sidebar_eject_button {
+        // a USB stick's or a disc's row: "Güvenle çıkar" at its end, as in Explorer's navigation pane; on Linux a drive that is not
+        // mounted has a mount button there instead, and the same place unmounts it again
+        let drive_button = if rail || !cx.global::<crate::settings::Settings>().sidebar_eject_button {
             None
         } else {
-            target.path().and_then(|path| self.ejectable_drive(path, cx))
+            target.path().and_then(|path| crate::places::drive_button(&self.places.read(cx).drives, path))
         };
         let eject_id = id.clone();
         let eject_hover = p.pressed;
@@ -12155,7 +12215,7 @@ impl Workspace {
                 let text = v_flex()
                     .overflow_hidden()
                     // (room for the eject button, which stands over the name's line so the drive's bar keeps its full width)
-                    .child(crate::rtl::at_start(div().whitespace_nowrap().overflow_hidden().text_ellipsis().when(eject_letter.is_some(), |d| d.pr(px(22.))), shown))
+                    .child(crate::rtl::at_start(div().whitespace_nowrap().overflow_hidden().text_ellipsis().when(drive_button.is_some(), |d| d.pr(px(22.))), shown))
                     .children(extra);
                 // On the rail the text is laid out all the same, unseen and taking no width: a row is then as high there as in the
                 // sidebar that comes out of it, whatever the text size and a drive's lines, and nothing under it moves (issue 5330).
@@ -12187,7 +12247,13 @@ impl Workspace {
                         ),
                 )
             })
-            .when_some(eject_letter, |d, letter| {
+            .when_some(drive_button, |d, button| {
+                let (glyph, tip) = match &button {
+                    crate::places::DriveButton::Mount(_) => (L::Plug, crate::i18n::t("Sürücüyü bağla")),
+                    // (Linux: an internal partition stays in the computer, it is only unmounted)
+                    crate::places::DriveButton::Eject(_) if cfg!(target_os = "linux") => (L::Eject, crate::i18n::t("Sürücüyü ayır")),
+                    crate::places::DriveButton::Eject(_) => (L::Eject, crate::i18n::t("Güvenle çıkar")),
+                };
                 d.child(
                     rf_ui::a11y::button(div().id((eject_id.clone(), "eject")), crate::i18n::t("Güvenle çıkar"))
                         .absolute()
@@ -12199,12 +12265,12 @@ impl Workspace {
                         .justify_center()
                         .rounded(theme::RADIUS_SM)
                         .hover(move |s| s.bg(eject_hover))
-                        .tooltip(|_, cx| rf_ui::tooltip::label(crate::i18n::t("Güvenle çıkar"), cx))
+                        .tooltip(move |_, cx| rf_ui::tooltip::label(tip, cx))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
-                            this.eject_drive(letter, window, cx);
+                            this.drive_button_clicked(button.clone(), window, cx);
                         }))
-                        .child(Icon::new(L::Eject).size(icon::SM).text_color(p.text_tertiary)),
+                        .child(Icon::new(glyph).size(icon::SM).text_color(p.text_tertiary)),
                 )
             })
             // Ctrl: in a new tab, as in Explorer, the folder tree and the bookmarks bar (issue 5400), or in the other pane with the

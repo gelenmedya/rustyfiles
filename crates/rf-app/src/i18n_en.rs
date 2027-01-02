@@ -842,6 +842,8 @@ pub const EN: &[(&str, &str)] = &[
     ("hyperdrive sürücüsü", "hyperdrive drive"),
     ("Sürücü olarak bağla", "Mount as a drive"),
     ("Sürücüyü ayır", "Unmount drive"),
+    ("Sürücüyü bağla", "Mount drive"),
+    ("Sürücü bağlanamadı", "Could not mount the drive"),
     ("Yine de ayır", "Unmount anyway"),
     ("Bekle", "Wait"),
     ("Okuma ve yazma", "Read and write"),

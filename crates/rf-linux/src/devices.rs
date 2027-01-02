@@ -35,6 +35,9 @@ pub struct Volume {
     pub model: String,
     pub network: bool,
     pub source: String,
+    /// A network drive unmounted from the sidebar: the folder it was mounted on, where its mount button puts it back. It stays in
+    /// the list (not mounted) so it can be mounted again with one click; an sshfs mount has no fstab line that would bring it back.
+    pub offline_at: Option<PathBuf>,
 }
 
 impl Volume {
@@ -44,6 +47,9 @@ impl Volume {
     pub fn root(&self) -> PathBuf {
         if let Some(m) = &self.mount {
             return m.clone();
+        }
+        if let Some(at) = &self.offline_at {
+            return at.clone();
         }
         if !self.source.is_empty() {
             return PathBuf::from(&self.source);
@@ -404,6 +410,7 @@ pub fn scan() -> Vec<Volume> {
             model: dprops.get("ID_MODEL").map(|m| m.replace('_', " ")).unwrap_or_default(),
             network: false,
             source: format!("/dev/{dev}"),
+            offline_at: None,
         });
     }
     // the system's own disk is always there, even where the block devices say nothing of it (a container, an overlay root, no
@@ -422,6 +429,12 @@ pub fn scan() -> Vec<Volume> {
             out.push(Volume { mount: Some(m.point.clone()), fs: m.fstype.clone(), network: true, source: m.source.clone(), ..Default::default() });
         }
     }
+    // the network drives unmounted from the sidebar, while nothing is mounted on their folder again
+    for o in OFFLINE.lock().iter() {
+        if !mounts.iter().any(|m| m.point == o.point) {
+            out.push(Volume { fs: o.fstype.clone(), network: true, source: o.source.clone(), offline_at: Some(o.point.clone()), ..Default::default() });
+        }
+    }
     let fuse_devs = removable_fuse_volumes(&mounts, &out);
     out.extend(fuse_devs);
     // (`mask` keeps them up to date; this is for a caller that comes before its first look)
@@ -434,7 +447,8 @@ pub fn scan() -> Vec<Volume> {
         }
     }
     // the root first, then fixed, removable, network; stable within each
-    out.sort_by_key(|v| (v.mount.as_deref() != Some(Path::new("/")), v.network, v.removable, v.dev.clone(), v.mount.clone(), v.source.clone()));
+    // (an unmounted network drive by its folder, as when it was mounted: its letter, and so its hide switch, stays the same)
+    out.sort_by_key(|v| (v.mount.as_deref() != Some(Path::new("/")), v.network, v.removable, v.dev.clone(), v.mount.clone().or_else(|| v.offline_at.clone()), v.source.clone()));
     out
 }
 
@@ -462,7 +476,7 @@ fn human(bytes: u64) -> String {
 }
 
 fn network_mount_name(v: &Volume) -> Option<String> {
-    let name = v.mount.as_ref()?.file_name()?.to_string_lossy().into_owned();
+    let name = v.mount.as_ref().or(v.offline_at.as_ref())?.file_name()?.to_string_lossy().into_owned();
     (!name.is_empty()).then_some(name)
 }
 
@@ -573,6 +587,12 @@ fn udisksctl(args: &[&str]) -> anyhow::Result<String> {
 /// Mounts the unmounted volume identified by its block device path (`/dev/<dev>`).
 /// Returns its real mount point once mounted, or `Ok(None)` if `path` is not a known block volume.
 pub fn mount_for(path: &Path) -> anyhow::Result<Option<PathBuf>> {
+    let offline = OFFLINE.lock().iter().find(|o| o.point == path).cloned();
+    if let Some(o) = offline {
+        mount_network(&o)?;
+        OFFLINE.lock().retain(|k| k.point != o.point);
+        return Ok(Some(o.point));
+    }
     if !path.starts_with("/dev/") {
         return Ok(None);
     }
@@ -592,6 +612,74 @@ pub fn mount_for(path: &Path) -> anyhow::Result<Option<PathBuf>> {
     Ok(at)
 }
 
+/// A network drive unmounted from the sidebar, as it was mounted (what, where, which file system), to mount it again.
+#[derive(Clone, Debug, PartialEq)]
+struct OfflineMount {
+    source: String,
+    point: PathBuf,
+    fstype: String,
+}
+
+/// For as long as the program runs (a restart forgets them, as it forgets the mount itself).
+static OFFLINE: parking_lot::Mutex<Vec<OfflineMount>> = parking_lot::Mutex::new(Vec::new());
+
+/// Whether opening `path` needs a mount first: a drive listed at its block device, or a network drive unmounted from the sidebar
+/// (its folder is there, empty, and listing it would show nothing).
+pub fn needs_mount(path: &Path) -> bool {
+    (path.starts_with("/dev/") && !path.is_dir()) || OFFLINE.lock().iter().any(|o| o.point == path)
+}
+
+/// What mounts a network drive again: sshfs from its source (`host:/dir`), anything else from its fstab line (`mount <folder>`,
+/// which works for a user-mountable one).
+fn remount_command(o: &OfflineMount) -> Command {
+    if o.fstype == "fuse.sshfs" {
+        let mut c = Command::new("sshfs");
+        // (a server that does not answer fails in seconds, not after the system's two-minute TCP wait)
+        c.arg(&o.source).arg(&o.point).args(["-o", "ConnectTimeout=15"]);
+        // a server that asks for a password has no terminal to ask in here: ssh asks in the desktop's password window instead
+        // (ksshaskpass on KDE), when one is installed and nothing else was chosen
+        if std::env::var_os("SSH_ASKPASS").is_none()
+            && let Some(ask) = ["/usr/bin/ksshaskpass", "/usr/lib/ssh/ssh-askpass", "/usr/libexec/openssh/gnome-ssh-askpass", "/usr/bin/ssh-askpass"].iter().find(|a| Path::new(a).exists())
+        {
+            c.env("SSH_ASKPASS", ask).env("SSH_ASKPASS_REQUIRE", "prefer");
+        }
+        c
+    } else {
+        let mut c = Command::new("mount");
+        c.arg(&o.point);
+        c
+    }
+}
+
+fn mount_network(o: &OfflineMount) -> anyhow::Result<()> {
+    let out = remount_command(o).stdin(Stdio::null()).output().map_err(|e| anyhow::anyhow!("{}: {e}", remount_command(o).get_program().to_string_lossy()))?;
+    anyhow::ensure!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr).trim());
+    Ok(())
+}
+
+/// Unmounts a network or FUSE mount the safe way: never lazily (`-z`, `umount -l`), so a mount that still has files open on it
+/// stays as it is and the reason is told, instead of being cut off under a program that is writing to it.
+fn unmount_fuse(point: &Path) -> anyhow::Result<()> {
+    let mut why = String::new();
+    for (prog, args) in [("fusermount3", &["-u"][..]), ("fusermount", &["-u"][..]), ("umount", &[][..])] {
+        match Command::new(prog).args(args).arg(point).stdin(Stdio::null()).output() {
+            Ok(out) if out.status.success() => return Ok(()),
+            Ok(out) => {
+                let said = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                // (the first program's answer is the one that says why: "Device or resource busy")
+                if why.is_empty() && !said.is_empty() {
+                    why = said;
+                }
+            }
+            Err(_) => {}
+        }
+    }
+    if why.is_empty() {
+        anyhow::bail!("could not unmount {}", point.display());
+    }
+    anyhow::bail!("{why}")
+}
+
 pub fn eject(letter: char) -> anyhow::Result<()> {
     let Some(v) = volume_of_letter(letter) else { anyhow::bail!("no such drive") };
     if v.mount.as_deref() == Some(Path::new("/")) {
@@ -600,14 +688,22 @@ pub fn eject(letter: char) -> anyhow::Result<()> {
     if v.network || v.dev.is_empty() {
         let point = v.mount.clone().unwrap_or_default();
         let is_gvfs = v.source.starts_with("mtp:") || v.source.starts_with("gphoto2:");
-        let ok = if is_gvfs {
-            Command::new("gio").args(["mount", "-u"]).arg(&point).status().is_ok_and(|s| s.success())
+        if v.network && v.mount.is_none() {
+            // (already unmounted from the sidebar: nothing is left to do)
+            return Ok(());
+        }
+        if is_gvfs {
+            let ok = Command::new("gio").args(["mount", "-u"]).arg(&point).status().is_ok_and(|s| s.success());
+            anyhow::ensure!(ok, "could not unmount {}", point.display());
         } else {
-            Command::new("fusermount3").arg("-u").arg(&point).status().is_ok_and(|s| s.success())
-                || Command::new("fusermount").arg("-u").arg(&point).status().is_ok_and(|s| s.success())
-                || Command::new("umount").arg(&point).status().is_ok_and(|s| s.success())
-        };
-        anyhow::ensure!(ok, "could not unmount {}", point.display());
+            unmount_fuse(&point)?;
+        }
+        if v.network {
+            let o = OfflineMount { source: v.source.clone(), point: point.clone(), fstype: v.fs.clone() };
+            let mut offline = OFFLINE.lock();
+            offline.retain(|k| k.point != o.point);
+            offline.push(o);
+        }
         if !v.network && !is_gvfs && point.starts_with("/media") {
             let _ = std::fs::remove_dir(&point);
         }
@@ -731,6 +827,20 @@ mod tests {
             no_media: true,
         };
         assert_eq!(d.used_fraction(), 0.0);
+    }
+
+    #[test]
+    fn a_network_drive_unmounted_from_the_sidebar_stays_at_its_folder_under_its_name() {
+        let v = Volume { fs: "fuse.sshfs".into(), network: true, source: "server:/var/www".into(), offline_at: Some("/home/u/mnt/server".into()), ..Default::default() };
+        assert_eq!(v.root(), PathBuf::from("/home/u/mnt/server"), "its mount button puts it back where it was");
+        assert_eq!(network_label(&v, std::slice::from_ref(&v)), "server");
+        let o = OfflineMount { source: v.source.clone(), point: "/home/u/mnt/server".into(), fstype: v.fs.clone() };
+        let c = remount_command(&o);
+        assert_eq!(c.get_program(), "sshfs");
+        let args: Vec<_> = c.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(args[..2], ["server:/var/www", "/home/u/mnt/server"]);
+        let nfs = OfflineMount { fstype: "nfs4".into(), ..o };
+        assert_eq!(remount_command(&nfs).get_program(), "mount", "an fstab drive is mounted from its fstab line");
     }
 
     #[test]
