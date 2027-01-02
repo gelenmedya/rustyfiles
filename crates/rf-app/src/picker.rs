@@ -107,10 +107,12 @@ impl Drop for PickSession {
 /// credentials, and any local path could be opened).
 fn is_pick_pipe(pipe: &str) -> bool {
     const PREFIX: &str = r"\\.\pipe\rustyfiles-pick-";
-    pipe.len() > PREFIX.len()
+    // A multi-byte character across byte 25 is rejected instead of panicking on the slice (issue 9028).
+    let Some((prefix, rest)) = pipe.split_at_checked(PREFIX.len()) else { return false };
+    !rest.is_empty()
         && pipe.len() < 200
-        && pipe[..PREFIX.len()].eq_ignore_ascii_case(PREFIX)
-        && pipe[PREFIX.len()..].chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        && prefix.eq_ignore_ascii_case(PREFIX)
+        && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
 /// `--pick <pipe>` (or the same message from a second launch): read the request, open the window.
@@ -466,6 +468,32 @@ mod size_tests {
         assert!(!super::is_pick_pipe(r"C:\Users\me\secret.txt"));
         assert!(!super::is_pick_pipe(r"\\.\pipe\rustyfiles-pick-..\x"));
         assert!(!super::is_pick_pipe(r"\\.\pipe\other"));
+    }
+
+    /// Issue 9028: a multi-byte UTF-8 character across byte 25 is rejected instead of panicking.
+    #[test]
+    fn a_multibyte_character_at_the_pipe_prefix_boundary_is_rejected() {
+        assert!(!super::is_pick_pipe(concat!(r"\\.\pipe\rustyfiles-pick", "é")));
+        assert!(!super::is_pick_pipe(&"é".repeat(15)));
+        assert!(!super::is_pick_pipe(&format!("{}€", "a".repeat(23))));
+        assert!(!super::is_pick_pipe(&format!("{}€", "a".repeat(24))));
+        assert!(!super::is_pick_pipe(&format!("{}😀", "a".repeat(22))));
+        assert!(!super::is_pick_pipe(&format!("{}😀", "a".repeat(24))));
+        assert!(!super::is_pick_pipe(r"\\.\pipe\rustyfiles-pick-é"));
+    }
+
+    #[test]
+    fn the_pipe_check_handles_case_lengths_and_other_prefixes() {
+        assert!(super::is_pick_pipe(r"\\.\PIPE\RUSTYFILES-PICK-1234-0-abcd"));
+        assert!(super::is_pick_pipe(r"\\.\Pipe\RustyFiles-Pick-A-9"));
+        assert!(super::is_pick_pipe(r"\\.\pipe\rustyfiles-pick-a"));
+        assert!(super::is_pick_pipe(&format!(r"\\.\pipe\rustyfiles-pick-{}", "a".repeat(174))));
+        assert!(!super::is_pick_pipe(&format!(r"\\.\pipe\rustyfiles-pick-{}", "a".repeat(175))));
+        assert!(!super::is_pick_pipe(""));
+        assert!(!super::is_pick_pipe("é"));
+        assert!(!super::is_pick_pipe(r"\\.\pipe\rustyfiles-pick"));
+        assert!(!super::is_pick_pipe(r"\\.\pipe\rustyfiles-pick-"));
+        assert!(!super::is_pick_pipe(r"\\.\pipe\other-long-pipe-name-1234"));
     }
 
     // (not `super::*`: GPUI's own `test` attribute would come with it)
@@ -1284,6 +1312,17 @@ fn valid_save_target(target: &Path) -> bool {
     })
 }
 
+/// Whether the folder a file is to be saved in is surely not there. One that cannot be asked about (no permission, a server that does
+/// not answer) is left to the app. A name that ends in a slash is a folder's itself ("Invoices\").
+fn save_folder_missing(target: &Path) -> bool {
+    let names_folder = target.to_string_lossy().ends_with(std::path::is_separator);
+    let dir = if names_folder { Some(target) } else { target.parent() };
+    dir.is_some_and(|dir| match std::fs::metadata(dir) {
+        Ok(found) => !found.is_dir(),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    })
+}
+
 pub(crate) fn accept(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let Some(s) = ws.picker() else { return };
     s.suggest.take();
@@ -1405,6 +1444,11 @@ fn accept_as_typed(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Wor
             // browser, which saved nothing and said nothing; a colon even names an NTFS stream)
             if !valid_save_target(&target) {
                 return tell(t!("Dosya adı şu karakterleri içeremez: \\ / : * ? \" < > | ve nokta ile bitemez."), window, cx);
+            }
+            // The dialog stays open, as Windows' own does (with FOS_PATHMUSTEXIST off too): the app was given a file in a folder that is
+            // not there, and had to cope with that after the dialog was gone.
+            if save_folder_missing(&target) {
+                return tell(t!("Klasör bulunamadı. Yolu denetleyin."), window, cx);
             }
             let typed_ext = target.extension().map(|e| e.to_string_lossy().into_owned());
             if adds_type_ext(typed_ext.as_deref(), &s.patterns(), rf_win::shell::is_known_ext)
@@ -1655,7 +1699,7 @@ pub(crate) fn footer(ws: &mut Workspace, s: &Rc<PickSession>, p: &Palette, strip
 #[cfg(test)]
 mod tests {
     // not `super::*`: gpui's `test` macro would shadow the built-in one
-    use super::{SUGGESTED, adds_type_ext, folder_choice, name_after_folder, names_text, parse_names, renamed_for_type, resolve, save_ext, suggested, typed_shortcut, valid_save_target};
+    use super::{SUGGESTED, adds_type_ext, folder_choice, name_after_folder, names_text, parse_names, renamed_for_type, resolve, save_ext, save_folder_missing, suggested, typed_shortcut, valid_save_target};
 
     /// A name typed into the file name box may be a shortcut's (a folder of shortcuts to get around with, as in Windows' own
     /// dialog): "Projects" names "Projects.lnk" when there is one, and "Projects.lnk" itself; a path too.
@@ -1670,6 +1714,18 @@ mod tests {
         assert_eq!(of("voice"), Vec::<String>::new(), "only from the beginning");
         assert_eq!(of(" "), Vec::<String>::new());
         assert_eq!(suggested((0..20).map(|_| ("a", false)), "A").len(), SUGGESTED);
+    }
+
+    #[test]
+    fn a_file_cannot_be_saved_in_a_folder_that_is_not_there() {
+        let dir = std::env::temp_dir().join(format!("rf-save-folder-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("plan.txt"), "a file").unwrap();
+        assert!(!save_folder_missing(&dir.join("new.txt")), "the folder is there, the file need not be");
+        assert!(save_folder_missing(&dir.join("Invoices").join("new.txt")));
+        assert!(save_folder_missing(&dir.join("Invoices/")), "the folder itself, not a file named so");
+        assert!(save_folder_missing(&dir.join("plan.txt").join("new.txt")), "a file is no folder to save in");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

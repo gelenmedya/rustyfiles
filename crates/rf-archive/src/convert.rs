@@ -170,7 +170,7 @@ fn through_folder(
         progress(Progress { done_bytes: if second { total + p.done_bytes } else { p.done_bytes }, total_bytes: total * 2, current: p.current });
     };
     let links_left_out = extract(archive, &work.0, &mut |p| half(p, false), cancelled)?.skipped;
-    let sources: Vec<PathBuf> = fs::read_dir(&work.0)?.flatten().map(|e| e.path()).collect();
+    let sources: Vec<PathBuf> = fs::read_dir(&work.0)?.map(|e| e.map(|e| e.path())).collect::<std::io::Result<_>>()?;
     let name = archive.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let (stem, _) = split_name(&name);
     let stem = if stem.is_empty() { "Arşiv" } else { stem };
@@ -742,10 +742,11 @@ fn write_7z(list: &[Member], s: &mut Stream, part: &mut Part, level: u32) -> Res
             e.last_modified_date = t;
             e.has_last_modified_date = true;
         }
+        // (as `compress` writes it)
+        e.has_windows_attributes = true;
+        e.windows_attributes = if m.is_dir { 0x10 } else { 0x20 };
         if m.mode.is_some() || m.link {
-            // (as `compress` writes it)
-            e.has_windows_attributes = true;
-            e.windows_attributes = (m.unix_mode() << 16) | 0x8000 | if m.is_dir { 0x10 } else { 0x20 };
+            e.windows_attributes |= (m.unix_mode() << 16) | 0x8000;
         }
         e
     };

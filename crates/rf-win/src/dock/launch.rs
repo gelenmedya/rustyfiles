@@ -77,29 +77,30 @@ fn wait_for_program_window(front: isize, mut foreground: impl FnMut() -> isize, 
 /// applications in the Dock"). A program gets them as arguments after its own; a shortcut's program the same way, the shortcut's
 /// arguments first; a packaged app, and a shortcut that leads to one, through the activation manager's "open" for files. A
 /// shortcut whose program cannot be read (an installer's advertised shortcut) is opened by the shell with the files as its
-/// parameters.
-pub fn open_files(launch: &Launch, files: &[std::path::PathBuf]) -> anyhow::Result<()> {
+/// parameters. `false` when the app takes no files: nothing was done.
+pub fn open_files(launch: &Launch, files: &[std::path::PathBuf]) -> anyhow::Result<bool> {
     anyhow::ensure!(!files.is_empty(), "no files");
     let_it_come_forward();
     let quoted = quote_all(files);
     match launch {
         Launch::Exe { path, args } => {
             only_names(path, args, files)?;
-            open_with_shell(path.as_os_str(), &after(args, &quoted), path.parent())
+            open_with_shell(path.as_os_str(), &after(args, &quoted), path.parent())?;
         }
-        Launch::Packaged(id) => open_packaged(id, files),
+        Launch::Packaged(id) => return open_packaged(id, files),
         Launch::Link(lnk) => {
             crate::shell::ensure_com();
             match super::pins::read_link(lnk) {
                 Some(f) if f.target.is_file() => {
                     only_names(&f.target, &f.args, files)?;
-                    open_with_shell(f.target.as_os_str(), &after(&f.args, &quoted), f.target.parent())
+                    open_with_shell(f.target.as_os_str(), &after(&f.args, &quoted), f.target.parent())?;
                 }
-                Some(f) if f.aumid.as_deref().is_some_and(|a| !a.is_empty()) => open_packaged(f.aumid.as_deref().unwrap_or_default(), files),
-                _ => open_with_shell(lnk.as_os_str(), &quoted, None),
+                Some(f) if f.aumid.as_deref().is_some_and(|a| !a.is_empty()) => return open_packaged(f.aumid.as_deref().unwrap_or_default(), files),
+                _ => open_with_shell(lnk.as_os_str(), &quoted, None)?,
             }
         }
     }
+    Ok(true)
 }
 
 /// An error for a file whose name the program would read as more than a name (`rf_core::launchguard`): a shell's icon.
@@ -159,14 +160,20 @@ fn quote_all(files: &[std::path::PathBuf]) -> String {
 
 /// A packaged app's "open" for files. On a thread of its own and not waited for: the activation manager can start the app and not
 /// return (see `crate::activate`); what it answers is logged.
-fn open_packaged(aumid: &str, files: &[std::path::PathBuf]) -> anyhow::Result<()> {
+///
+/// An app that declares no file types is not asked (`false`): Windows answers that it does not support the contract, but first repairs
+/// the package's registration, which closes the running app and everything it started (issue 8893).
+fn open_packaged(aumid: &str, files: &[std::path::PathBuf]) -> anyhow::Result<bool> {
+    if !super::iconload::opens_files(aumid) {
+        return Ok(false);
+    }
     let (aumid, files) = (aumid.to_string(), files.to_vec());
     std::thread::Builder::new().name("dock-open-files".into()).spawn(move || {
         if let Err(e) = activate_for_files(&aumid, &files) {
             log::warn!("dock: {aumid} did not take the dropped files: {e:#}");
         }
     })?;
-    Ok(())
+    Ok(true)
 }
 
 fn activate_for_files(aumid: &str, files: &[std::path::PathBuf]) -> anyhow::Result<()> {
@@ -565,7 +572,15 @@ pub(crate) fn should_fallback_minimize(form_shown: bool, form_minimized: bool, o
     form_shown && !form_minimized && owner_minimized
 }
 
-/// Minimises a task window, without waiting for it.
+/// Whether a window with this style can be minimized: one with a title bar and no minimize button cannot, as Windows' own taskbar has
+/// it too. Such a window is often owned by a hidden one, and then Windows shrinks it to its title bar and leaves that on the
+/// desktop (the Bluetooth file transfer wizard). A window without a title bar draws its own buttons, so its style says nothing.
+fn can_minimize(style: u32) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{WS_CAPTION, WS_MINIMIZEBOX};
+    style & WS_CAPTION.0 != WS_CAPTION.0 || style & WS_MINIMIZEBOX.0 != 0
+}
+
+/// Minimises a task window, without waiting for it. One that has no minimize button stays as it is ([`can_minimize`]).
 pub fn minimize(hwnd: isize) {
     let h = HWND(hwnd as *mut _);
     if !unsafe { IsWindow(Some(h)).as_bool() } {
@@ -611,6 +626,10 @@ pub fn minimize(hwnd: isize) {
                 }
             });
         }
+        return;
+    }
+    // SAFETY: a plain read of the window's style.
+    if !can_minimize(unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(h, windows::Win32::UI::WindowsAndMessaging::GWL_STYLE) } as u32) {
         return;
     }
     // A window of a program that runs as administrator refuses this from us (error 5) and stayed in front without a word (issue 8507).
@@ -900,6 +919,16 @@ mod tests {
         assert_eq!(way(true, true), Way::Front, "the restore was taken: the usual calls follow");
         assert_eq!(way(false, false), Way::Front, "not minimised: nothing was asked, nothing was refused");
         assert_eq!(way(false, true), Way::Front);
+    }
+
+    #[test]
+    fn a_window_without_a_minimize_button_is_not_minimized() {
+        const CAPTION: u32 = 0x00C0_0000;
+        const BOX: u32 = 0x0002_0000;
+        const POPUP: u32 = 0x8000_0000;
+        assert!(can_minimize(CAPTION | BOX) && can_minimize(POPUP) && can_minimize(0));
+        assert!(can_minimize(0x0080_0000), "a border alone is no title bar");
+        assert!(!can_minimize(CAPTION) && !can_minimize(CAPTION | POPUP | 0x0008_0000), "the Bluetooth file transfer wizard");
     }
 
     #[test]
