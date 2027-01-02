@@ -88,6 +88,8 @@ struct Band {
 }
 
 pub struct RecycleView {
+    /// The page is in the pane that is not in front (`FolderView::behind`).
+    pub(crate) behind: bool,
     /// Shared with the background task that puts the rows in order (the search box asks for it at every key, and a bin of 130,000
     /// items takes a moment to filter and sort: that must not hold the interface thread).
     items: Rows,
@@ -307,6 +309,7 @@ impl RecycleView {
         // (an icon arrives later than the row: the page draws again when the cache has news)
         let _images_sub = cx.observe(&images, |_, _, cx| cx.notify());
         let mut this = Self {
+            behind: false,
             items: Rows::default(),
             order: Vec::new(),
             group: crate::layouts::get(std::path::Path::new(BIN_LAYOUT), cx).map(|l| GroupBy::from_index(l.group)).filter(|g| recycle_groups::KEYS.contains(g)).unwrap_or(GroupBy::None),
@@ -1516,7 +1519,7 @@ impl Render for RecycleView {
                 "recycle-rows",
                 n,
                 cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
-                    let p = Palette::for_window(window);
+                    let p = Palette::for_pane(window, this.behind);
                     range
                         .filter_map(|line| {
                             let row = match this.groups.lines().get(line) {

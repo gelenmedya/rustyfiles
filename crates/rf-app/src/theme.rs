@@ -51,6 +51,9 @@ pub struct Palette {
     /// The controls of this window are drawn the liquid way (the window shows glass, or it is a popup opened from one): see `liquid`.
     /// Set by `for_window`; `light()` and `dark()` are the classic look.
     pub liquid: bool,
+    /// The list drawn with this palette is in the pane that is not in front (Settings → `dim_inactive_pane`): the selected items'
+    /// fill, pill, ring and border are muted. Everything else, a drop target's light too, keeps its colour.
+    pub behind: bool,
 }
 
 fn hex(c: u32) -> Hsla {
@@ -206,6 +209,7 @@ impl Palette {
             tab_active: hexa(0xFFFFFF, 0.70),
             danger: hex(0xC42B1C),
             liquid: false,
+            behind: false,
         }
     }
 
@@ -278,6 +282,7 @@ impl Palette {
             tab_active: hexa(0xFFFFFF, 0.06),
             danger: hex(0xFF99A4),
             liquid: false,
+            behind: false,
         }
     }
 
@@ -623,6 +628,43 @@ impl Palette {
     }
 }
 
+impl Palette {
+    /// The window's palette for a list in one of its panes.
+    pub fn for_pane(window: &Window, behind: bool) -> Self {
+        Self { behind, ..Self::for_window(window) }
+    }
+
+    /// A colour of the selection, less strong and closer to grey in the pane that is not in front. The built-in themes' fill is grey
+    /// already, so it only gets weaker, and by less: any more and it would be fainter than a row under the pointer (in the black
+    /// theme the lighter ground makes up for it, see `behind_ground`). The row's pill, muted too, still tells the two apart.
+    fn of_selection(&self, c: Hsla) -> Hsla {
+        if self.behind { Hsla { s: c.s * 0.4, a: c.a * if c.s > 0.05 || self.black { 0.6 } else { 0.75 }, ..c } } else { c }
+    }
+
+    /// The accent for the marks of the selection: its pill, the cursor's ring, a picture's frame.
+    pub fn selection_accent(&self) -> Hsla {
+        self.of_selection(self.accent)
+    }
+
+    /// The quiet fill of the selection (`selected_item` is the one with the strength of the settings).
+    pub fn selected_fill(&self) -> Hsla {
+        self.of_selection(self.selection)
+    }
+
+    pub fn selected_border(&self) -> Hsla {
+        self.of_selection(self.selection_border)
+    }
+
+    /// What is laid over the ground of the pane that is not in front: a step darker, or lighter over the black theme's black.
+    pub fn behind_ground(&self) -> Hsla {
+        if self.black {
+            gpui::hsla(0., 0., 1., 0.05)
+        } else {
+            gpui::hsla(0., 0., 0., if self.dark { 0.25 } else { 0.04 })
+        }
+    }
+}
+
 /// [`window_material`] for a MAIN window: on a Windows without materials it may still have Acrylic, the old blur behind it, when that
 /// is the chosen material (`settings::main_window_only`, issue 78). Popups never ask this.
 pub fn main_window_material(wanted: WindowBackgroundAppearance) -> WindowBackgroundAppearance {
@@ -725,7 +767,7 @@ pub fn selected_item(p: &Palette, cx: &App) -> Hsla {
 
 /// `percent` comes from a file anyone can edit: held at 60, above which the names lose their contrast on some accents.
 fn selected_item_at(p: &Palette, percent: u8) -> Hsla {
-    if percent == 0 { p.selection } else { Hsla { a: f32::from(percent.min(60)) / 100., ..p.accent } }
+    p.of_selection(if percent == 0 { p.selection } else { Hsla { a: f32::from(percent.min(60)) / 100., ..p.accent } })
 }
 
 /// The fill of the box drawn with the mouse to select. A theme may give the selection a solid colour, which is right behind a row's
@@ -756,7 +798,7 @@ pub fn selection_pill_joined(p: &Palette, above: bool, below: bool) -> Div {
         .w(px(3.))
         .when(!above, |d| d.rounded_tl(r).rounded_tr(r))
         .when(!below, |d| d.rounded_bl(r).rounded_br(r))
-        .bg(p.accent)
+        .bg(p.selection_accent())
 }
 
 /// How far the pill stays from the row's top and bottom: 8 px on a side with no selected neighbour, 1 px towards one (a 2 px cut).
@@ -876,6 +918,21 @@ mod tests {
             assert_eq!((palette.dark, palette.black), (dark, black));
         }
         assert_ne!(Palette::black().card_bg, Palette::dark().card_bg);
+    }
+
+    /// The pane that is not in front: a coloured selection is muted, a grey one gets weaker, and the accent that other things are
+    /// drawn with is untouched.
+    #[test]
+    fn a_pane_behind_mutes_only_the_selection() {
+        for front in [Palette::light(), Palette::dark()] {
+            let behind = Palette { behind: true, ..front };
+            let quiet = selected_item_at(&behind, 0);
+            assert!(quiet.a > 0. && quiet.a < front.selection.a * 0.8);
+            assert_eq!((behind.accent, behind.selection), (front.accent, front.selection));
+            let (a, b) = (selected_item_at(&front, 45), selected_item_at(&behind, 45));
+            assert!(b.a < a.a && b.s < a.s);
+            assert!(behind.selection_accent().s < front.selection_accent().s);
+        }
     }
 
     /// Issue 5235: 0 is the quiet fill as before; a strength is the accent colour, never so strong that it hides the names.

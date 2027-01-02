@@ -17018,6 +17018,17 @@ impl Render for Workspace {
             });
         }
         let tab_state = self.tabs[self.active].clone();
+        // (also for a pane left alone: it was behind when the other one closed)
+        let dim = cx.global::<crate::settings::Settings>().dim_inactive_pane && tab_state.right.is_some();
+        for (view, is_right) in [(Some(&tab_state.left), false), (tab_state.right.as_ref(), true)] {
+            let behind = dim && tab_state.right_active != is_right;
+            if let Some(view) = view.filter(|v| v.read(cx).behind != behind) {
+                view.update(cx, |v, cx| {
+                    v.behind = behind;
+                    cx.notify();
+                });
+            }
+        }
         let content: AnyElement = match &tab_state.right {
             None => div().size_full().child(tab_state.left.clone()).into_any_element(),
             Some(right) => {
@@ -17197,6 +17208,7 @@ impl Render for Workspace {
                         })
                         .min_w_0()
                         .min_h_0()
+                        .when(!active && cx.global::<crate::settings::Settings>().dim_inactive_pane, |d| d.bg(p.behind_ground()))
                         .when(side_by_side, |d| d.h_full())
                         .when(!side_by_side, |d| d.w_full())
                         .relative()

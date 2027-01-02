@@ -3637,6 +3637,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Çift bölmede her bölmenin Geri ve Yukarı düğmeleri", "Back and Up buttons on each pane (dual pane)"),
     ("Çift bölmede her bölmenin durum bilgisi", "Each pane's status in dual pane"),
     ("Her bölmenin altında kendi klasör ve dosya sayısı ile seçimi yazar; durum çubuğu yalnızca etkin bölmeninkini göstermez", "Each pane has its number of folders and files and its selection under it, instead of only the active pane's in the status bar"),
+    ("Çift bölmede kullanılmayan bölme sönük", "Dim the inactive pane in dual pane"),
+    ("Klavyenin olmadığı bölmenin zemini biraz farklıdır, seçimi daha soluktur; hangi bölmede olduğunuz bir bakışta belli olur", "The pane without the keyboard has a slightly different ground and a weaker selection, so you see at a glance which one you are in"),
     ("Çift bölmede adres çubuğu", "Address bar in dual pane"),
     ("Çift bölmede araç çubuğu", "Toolbar in dual pane"),
     ("Yeni, Kes, Kopyala, Yapıştır ve öbür düğmeler: iki bölme için tek bir ortak çubuk ya da her bölmenin üstünde yalnızca o bölmede çalışan kendi çubuğu.", "New, Cut, Copy, Paste and the other buttons: one bar shared by the two panes, or one over each pane that works on that pane only."),

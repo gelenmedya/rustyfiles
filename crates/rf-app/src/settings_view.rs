@@ -3766,6 +3766,13 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     ));
     v.push(card(
         p,
+        L::Columns2,
+        t!("Çift bölmede kullanılmayan bölme sönük"),
+        Some(t!("Klavyenin olmadığı bölmenin zemini biraz farklıdır, seçimi daha soluktur; hangi bölmede olduğunuz bir bakışta belli olur")),
+        sw("dim-inactive-pane", p, s.dim_inactive_pane, |s, v| s.dim_inactive_pane = v),
+    ));
+    v.push(card(
+        p,
         L::SquareSplitHorizontal,
         t!("Bölmeler"),
         None,

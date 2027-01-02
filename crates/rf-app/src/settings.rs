@@ -1986,6 +1986,14 @@ dock_own_notifications = 3
         assert!(Settings::parse_lenient(&toml::to_string_pretty(&custom).unwrap()).unwrap().dual_pane_status);
     }
 
+    /// Both panes look alike until the user asks for a difference.
+    #[test]
+    fn dim_inactive_pane_defaults_off_and_round_trips() {
+        assert!(!Settings::default().dim_inactive_pane);
+        let custom = Settings { dim_inactive_pane: true, ..Default::default() };
+        assert!(Settings::parse_lenient(&toml::to_string_pretty(&custom).unwrap()).unwrap().dim_inactive_pane);
+    }
+
     /// The shared address bar is there until the user takes it away.
     #[test]
     fn dual_pane_own_address_defaults_off_and_round_trips() {
