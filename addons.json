@@ -1749,6 +1749,36 @@
         "https://raw.githubusercontent.com/MrRealORG/rustyicons/v0.7.1/Explore.png",
         "https://raw.githubusercontent.com/MrRealORG/rustyicons/v0.7.1/Guide.png"
       ]
+    },
+    {
+      "id": "rondell-light",
+      "name": "Rondell Light",
+      "version": "1.0.0",
+      "license": "GPL-3.0-only",
+      "source": "https://github.com/toobi-jpg/rondell-light",
+      "by": "community",
+      "author": "toobi-jpg",
+      "experimental": true,
+      "files": {
+        "x64": {
+          "url": "https://github.com/toobi-jpg/rondell-light/releases/download/v1.0.0/rondell-light-1.0.0-x64.zip",
+          "sha256": "2fa702d7dbcfe15994618570a0c2e1520631756b8516708689d9f0579a18e4e5",
+          "size": 27133642
+        }
+      },
+      "uninstall": "--uninstall",
+      "icon": "https://raw.githubusercontent.com/toobi-jpg/rondell-light/v1.0.0/assets/light/rondell-light.png",
+      "summary": "A ring of actions at your cursor for selected text and files.",
+      "description": "Select text or files, hold a key, and a ring of actions opens at your cursor: rewrite, translate, rename, convert, take notes or reuse what you copied. You can change every action, and it follows rustyfiles' look. No account and no telemetry. AI actions send your text to the provider you chose. Source icons and the action builder use Google, and models for your PC come from Hugging Face and GitHub. It uses a keyboard and mouse hook, registers rondell-light:// links and can start with Windows.",
+      "usage": "Press Open and follow the welcome. Press Open again, or double-click the tray icon, for Settings. Your settings and notes stay in %APPDATA%\\Rondell Light and %LOCALAPPDATA%\\Rondell Light when you remove it. If you also run Rondell, give one of them another hotkey.",
+      "screenshots": [
+        "https://raw.githubusercontent.com/toobi-jpg/rondell-light/v1.0.0/docs/images/store-1-sub-ring.webp",
+        "https://raw.githubusercontent.com/toobi-jpg/rondell-light/v1.0.0/docs/images/store-2-ring.webp",
+        "https://raw.githubusercontent.com/toobi-jpg/rondell-light/v1.0.0/docs/images/store-3-chat.webp",
+        "https://raw.githubusercontent.com/toobi-jpg/rondell-light/v1.0.0/docs/images/store-4-edit-ring.webp",
+        "https://raw.githubusercontent.com/toobi-jpg/rondell-light/v1.0.0/docs/images/store-5-add-pill.webp",
+        "https://raw.githubusercontent.com/toobi-jpg/rondell-light/v1.0.0/docs/images/store-6-pill.webp"
+      ]
     }
   ]
 }
