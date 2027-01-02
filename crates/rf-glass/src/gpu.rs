@@ -16,7 +16,7 @@ use windows::Win32::Graphics::Direct3D::{
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::IDXGIAdapter;
-use windows::core::{Interface, PCSTR};
+use windows::core::{BOOL, Interface, PCSTR};
 
 type R<T> = windows::core::Result<T>;
 
@@ -239,7 +239,11 @@ pub(super) struct Cb {
     /// z: blur-bar underlay blend in 0..1 (default 0.0), w: blur-bar underlay tone (1.0 = dark, 0.0 = light).
     pub effect: [f32; 4],
     /// Notch ears in CSS px, shape-centred: x = ear size, y = y of the visible top edge the ears hang from.
+    /// z: how much of the layer under the glass shows through (`set_see_through`), w: also in the rim and the lenses (`set_plain`);
+    /// nothing to do with the ears.
     pub ear: [f32; 4],
+    /// xy: where the window begins in the region, region px.
+    pub at: [f32; 4],
 }
 
 /// One lens as the shader draws it. Device px relative to the glass.
@@ -360,14 +364,15 @@ fn make_cb(g: &Geometry, look: &Look, src: (u32, u32), region: &Region, check: b
         d: [look.light, sh[0], sh[1], sh[2]],
         tint: look.tint,
         pass: [0.0; 4],
-        // x: non-finite check, y: debug 0, z: region pad, w: smooth sampling (never the point mode)
-        ext: [check as u8 as f32, 0.0, pad as f32, 0.0],
+        // x: non-finite check, y: debug 0, w: smooth sampling (never the point mode)
+        ext: [check as u8 as f32, 0.0, 0.0, 0.0],
         sub: [sub[0], sub[1], 0.0, 0.0],
         opt: [(!(g.cut_corners || g.shape.is_some())) as u8 as f32, look.rim_frost, 0.0, 0.0],
         rim_edge: [1.0; 4],
         clip: [-1.0; 4],
         effect: [1.0, 0.0, 0.0, 0.0],
         ear,
+        at: [pad as f32, pad as f32, 0.0, 0.0],
         // the lenses go in with `Prepared::set_lenses`; none until then
         ..Cb::default()
     }
@@ -896,12 +901,31 @@ impl Prepared {
         self.cb.clip = effects.clip_rect.unwrap_or([-1.0; 4]);
         self.cb.effect = [effects.opacity, effects.acrylic, effects.blur_under, effects.blur_under_dark];
     }
+
+    /// How much of the layer under the glass shows through inside the rim, 0 to 1 (`slide.rs`).
+    pub(super) fn set_see_through(&mut self, share: f32) {
+        self.cb.ear[2] = share;
+    }
+
+    /// The rim and the lenses let the layer through as well, unbent: only light and tint are left, which are right at any place.
+    pub(super) fn set_plain(&mut self, plain: bool) {
+        self.cb.ear[3] = plain as u8 as f32;
+    }
 }
 
 /// A draw for a backdrop that is still the one `prep` last put into the region (only the lenses moved): the constant buffer, without
 /// the copy and the pyramid passes.
 pub(super) fn reuse(region: &Region, src: &Source, geo: &Geometry, look: &Look) -> Prepared {
     Prepared { cb: make_cb(geo, look, src.desktop_size(), region, false) }
+}
+
+/// A draw from a region that was made for the glass at `of` and has the backdrop of the one at `geo` too (the layer's, of a whole
+/// monitor): no copy and no pyramid either.
+pub(super) fn borrow(region: &Region, of: &Geometry, src: &Source, geo: &Geometry, look: &Look) -> Prepared {
+    let mut p = reuse(region, src, geo, look);
+    p.cb.at[0] += (geo.origin.0 - of.origin.0) as f32;
+    p.cb.at[1] += (geo.origin.1 - of.origin.1) as f32;
+    p
 }
 
 /// Passes 1 and 2: copy the glass rectangle plus padding out of the source, then build the blur pyramid.
@@ -953,6 +977,25 @@ pub(super) unsafe fn prep_with(r: &Renderer, region: &Region, src: &Source, extr
     Prepared { cb }
 }
 
+/// Waits until the graphics card has drawn all it was given: the compositor leaves a picture that is not done for its next frame.
+pub(super) unsafe fn finish(g: &Gpu, most: std::time::Duration) {
+    let mut query = None;
+    if g.dev.CreateQuery(&D3D11_QUERY_DESC { Query: D3D11_QUERY_EVENT, MiscFlags: 0 }, Some(&mut query)).is_err() {
+        return;
+    }
+    let Some(query) = query else { return };
+    g.ctx.End(&query);
+    g.ctx.Flush();
+    let (mut done, since) = (BOOL(0), std::time::Instant::now());
+    while !done.as_bool() && since.elapsed() < most {
+        // (an error is a lost device, which the present after this reports)
+        if g.ctx.GetData(&query, Some(&mut done as *mut BOOL as *mut c_void), size_of::<BOOL>() as u32, 0).is_err() {
+            return;
+        }
+        std::thread::yield_now();
+    }
+}
+
 /// Pass 3: the glass into `rtv`, which is `geo.w` x `geo.h`.
 pub(super) unsafe fn glass_pass(r: &Renderer, region: &Region, p: &Prepared, geo: &Geometry, rtv: &ID3D11RenderTargetView) {
     r.pass(&r.ps_glass, rtv, geo.w, geo.h, &region.full_srv, &p.cb);
@@ -962,6 +1005,16 @@ pub(super) unsafe fn glass_pass(r: &Renderer, region: &Region, p: &Prepared, geo
 // ---------------------------------------------------------------------------------------------------------------------------------
 // Offscreen
 // ---------------------------------------------------------------------------------------------------------------------------------
+
+/// What `paint` draws, as [`render`] returns it.
+#[cfg(test)]
+pub(super) unsafe fn picture_of(r: &Renderer, g: &Geometry, paint: impl FnOnce(&ID3D11RenderTargetView)) -> R<Vec<u8>> {
+    let off = tex2d(&r.g, g.w, g.h, 1, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET.0 as u32)?;
+    let rtv = rtv_mip(&r.g, &off, DXGI_FORMAT_B8G8R8A8_UNORM, 0)?;
+    r.g.ctx.ClearRenderTargetView(&rtv, &[0.0; 4]);
+    paint(&rtv);
+    readback(&r.g, &off, g.w, g.h, 4)
+}
 
 /// Copy a whole texture into a staging texture and return the bytes, `bpp` bytes per pixel, tightly packed.
 pub(super) unsafe fn readback(g: &Gpu, tex: &ID3D11Texture2D, w: u32, h: u32, bpp: u32) -> R<Vec<u8>> {

@@ -38,17 +38,17 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError};
 use windows::Win32::Foundation::{HANDLE, HWND, LUID, POINT, RECT};
-use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
-use windows::Win32::Graphics::DirectComposition::{DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual};
+use windows::Win32::Graphics::Direct3D11::{D3D11_BIND_RENDER_TARGET, ID3D11RenderTargetView, ID3D11Texture2D};
+use windows::Win32::Graphics::DirectComposition::{DCompositionCreateDevice, IDCompositionDevice, IDCompositionSurface, IDCompositionTarget, IDCompositionVisual};
 use windows::Win32::Graphics::Dwm::{
     DWM_WINDOW_CORNER_PREFERENCE, DWMWA_CLOAKED, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DWMWCP_ROUNDSMALL, DwmFlush, DwmGetWindowAttribute,
 };
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE, DXGI_ALPHA_MODE_IGNORE, DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
     DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter1, IDXGIDevice, IDXGIDevice3, IDXGIFactory2, IDXGISwapChain1,
 };
-use windows::Win32::Graphics::Gdi::{ClientToScreen, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromWindow};
+use windows::Win32::Graphics::Gdi::{ClientToScreen, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromRect, MonitorFromWindow};
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, GetUserObjectInformationW, OpenInputDesktop, UOI_NAME,
 };
@@ -68,6 +68,7 @@ use super::lens::LensSet;
 use super::rest::{self, Care};
 use super::retry::SessionRetry;
 use super::reveal::AffinityReveal;
+use super::slide::{self, Under};
 use super::watch;
 use super::wgc::{self, Access, Exclusion, Power};
 use super::{CaptureMode, Cmd, GlassOptions, GlassState, Shadow, set_mode};
@@ -80,8 +81,9 @@ const IDLE_WAIT: Duration = Duration::from_millis(250);
 /// AcquireNextFrame's wait on the first monitor with a duplication, and the sleep of a turn that waited nowhere.
 const FRAME_WAIT_MS: u32 = 8;
 /// The same wait once nothing has happened for `QUIET_AFTER` (no frame, no window that moved, no command): a frame still ends the wait at
-/// once, so only the notice of a window that starts to move is slower, by this much and only for the first turn. On an idle desktop this
-/// is what keeps the thread from waking 125 times a second.
+/// once, so only the notice of a window that starts to move is slower, where no event ends the wait for it (Desktop Duplication, or
+/// `watch.rs` without its hook), by this much and only for the first turn. On an idle desktop this is what keeps the thread from waking
+/// 125 times a second.
 const QUIET_WAIT_MS: u32 = 50;
 const QUIET_AFTER: Duration = Duration::from_secs(1);
 /// While a window has a lens (even at rest) and the capture is Desktop Duplication, the quiet wait is cut to this: AcquireNextFrame
@@ -112,7 +114,7 @@ const WARM_FOR: Duration = Duration::from_secs(3);
 const COVER_EVERY: Duration = Duration::from_millis(500);
 const COVER_POLL: Duration = Duration::from_millis(100);
 /// The longest the loop sleeps while all its glass is frozen and the foreground window is watched by an event: the net for a frozen
-/// window that another program moves or resizes (no event reaches the engine for that).
+/// window that another program moves or resizes, should the event for that (`watch.rs`) not be there.
 const FROZEN_NET: Duration = Duration::from_millis(1000);
 /// How often the power state (and with it the capture rate) is looked at.
 /// The pauses before a capture session that could not be opened again (after it had worked in this run) is tried once more. A failure
@@ -304,43 +306,173 @@ fn root_at_pointer() -> isize {
     }
 }
 
-/// The glass of one window on the screen: the composition target on the window, its visual, and the swap chain in it.
+/// The glass of one window on the screen: the composition target on the window, its visuals, and the swap chain in the glass's.
 struct Target {
     sc: IDXGISwapChain1,
-    visual: IDCompositionVisual,
-    /// The visual is on the window: not while the glass is held back (`super::hold`), nor after another window's took its place.
+    /// Holds the glass and, during a move and shortly after, the layer under it.
+    root: IDCompositionVisual,
+    /// `root` is on the window: not while the glass is held back (`super::hold`), nor after another window's took its place.
     rooted: bool,
+    visual: IDCompositionVisual,
+    under: Option<Layer>,
+    /// What `visual` has in it instead of the swap chain from the first open draw until the layer goes.
+    moving: Option<Moving>,
+    /// `visual` still has the surface from before a change of size in it: the swap chain goes back in with its next picture.
+    chain_owed: bool,
     target: IDCompositionTarget,
     adapter: AdapterId,
     w: u32,
     h: u32,
 }
 
+/// The glass of a window that moves, in surfaces: those reach the screen with a commit, and so together with the step (`slide.rs`).
+struct Moving {
+    /// Drawn into, then copied: a surface lends another texture, and another place in it, for every draw.
+    tex: ID3D11Texture2D,
+    rtv: ID3D11RenderTargetView,
+    bent: IDCompositionSurface,
+    /// Light and tint only, for a graphics card that cannot keep up. Drawn beforehand, with this look and these lenses.
+    plain: IDCompositionSurface,
+    plain_of: Option<(Look, LensList)>,
+}
+
+impl Moving {
+    unsafe fn new(gfx: &Gfx, w: u32, h: u32) -> windows::core::Result<Moving> {
+        let tex = gpu::tex2d(&gfx.r.g, w, h, 1, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET.0 as u32)?;
+        let rtv = gpu::rtv_mip(&gfx.r.g, &tex, DXGI_FORMAT_B8G8R8A8_UNORM, 0)?;
+        let surface = || gfx.dcomp.CreateSurface(w, h, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED);
+        Ok(Moving { tex, rtv, bent: surface()?, plain: surface()?, plain_of: None })
+    }
+
+    /// What was drawn last goes into `surface`, and is seen with the next commit.
+    unsafe fn copy_to(&self, gfx: &Gfx, surface: &IDCompositionSurface) -> Result<(), Fail> {
+        let mut at = POINT::default();
+        let to: ID3D11Texture2D = surface.BeginDraw(None, &mut at).map_err(|e| ctx("opening the moving glass", e))?;
+        gfx.r.g.ctx.CopySubresourceRegion(&to, 0, at.x as u32, at.y as u32, 0, &self.tex, 0, None);
+        surface.EndDraw().map_err(|e| ctx("closing the moving glass", e))
+    }
+}
+
+/// A swap chain of this size in a visual of its own.
+unsafe fn picture(gfx: &Gfx, w: u32, h: u32, alpha: DXGI_ALPHA_MODE) -> Result<(IDXGISwapChain1, IDCompositionVisual), Fail> {
+    let desc = DXGI_SWAP_CHAIN_DESC1 {
+        Width: w,
+        Height: h,
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        Stereo: BOOL(0),
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+        BufferCount: 2,
+        Scaling: DXGI_SCALING_STRETCH,
+        SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+        AlphaMode: alpha,
+        Flags: 0,
+    };
+    let sc = gfx.factory.CreateSwapChainForComposition(&gfx.r.g.dev, &desc, None).map_err(|e| ctx("creating the swap chain", e))?;
+    let visual = gfx.dcomp.CreateVisual().map_err(|e| ctx("creating the visual", e))?;
+    visual.SetContent(&sc).map_err(|e| ctx("putting the swap chain into the visual", e))?;
+    Ok((sc, visual))
+}
+
+/// The picture of a whole monitor that lies under the glass of a window that moves (`slide.rs`).
+struct Layer {
+    under: Under,
+    sc: IDXGISwapChain1,
+    region: Region,
+    geo: Geometry,
+    look: Look,
+    /// Something on the monitor changed since it was drawn.
+    stale: bool,
+    drawn: Instant,
+    made: Instant,
+}
+
+impl Layer {
+    unsafe fn new(gfx: &Gfx, mon: &Monitor, extra: &[(&gpu::Source, (i32, i32))], target: &Target, win: &WinGeo, hwnd: isize, look: Look) -> Result<Layer, Fail> {
+        let (rect, m) = (slide::picture_rect(mon.rect()), slide::MARGIN);
+        let (w, h) = ((rect.right - rect.left) as u32, (rect.bottom - rect.top) as u32);
+        let geo = Geometry { w, h, origin: (-m, -m), scale: win.scale(), radius_px: 0.0, cut_corners: false, shape: None, shadow: None, notch_ear: None };
+        let (sc, visual) = picture(gfx, geo.w, geo.h, DXGI_ALPHA_MODE_IGNORE)?;
+        let region = Region::new(&gfx.r.g, geo.w, geo.h, region_pad(geo.scale)).map_err(|e| ctx("creating the layer's backdrop texture", e))?;
+        // (presented before its visual is in the tree, so it is never seen empty)
+        paint_layer(gfx, mon, extra, &sc, &region, &geo, &look)?;
+        let under = Under::insert(hwnd, win.hmon, &gfx.dcomp, &target.root, &target.visual, visual, rect).map_err(|e| ctx("adding the layer", e))?;
+        let made = Instant::now();
+        Ok(Layer { under, sc, region, geo, look, stale: false, drawn: made, made })
+    }
+
+    /// How much of the layer the glass may let through in this draw, of the `share` it wants. `here`: the window's monitor.
+    unsafe fn open(&mut self, gfx: &Gfx, here: RECT, win: &WinGeo, look: &Look, share: f32, now: Instant) -> f32 {
+        if !self.under.is_of(win.hmon, here) || self.geo.scale != win.scale() {
+            self.under.give_up();
+            return 0.0;
+        }
+        // one that was kept from the last drag shows the desktop of then: it is drawn again first (`tend_layer`)
+        let old = self.under.is_hidden() && (self.look != *look || self.stale && now.saturating_duration_since(self.drawn) >= slide::REDRAW * 3);
+        if share > 0.0 && win.is_within(here) && !old && self.under.is_ready(&gfx.dcomp, now) { share } else { 0.0 }
+    }
+}
+
+/// The pane without rim and lenses, for every place on the monitor and its margin.
+unsafe fn paint_layer(gfx: &Gfx, mon: &Monitor, extra: &[(&gpu::Source, (i32, i32))], sc: &IDXGISwapChain1, region: &Region, geo: &Geometry, look: &Look) -> Result<(), Fail> {
+    let mirror = mon.mirror().ok_or_else(|| Fail::Window("no mirror of the monitor".into()))?;
+    let mut prepared = gpu::prep_with(&gfx.r, region, mirror, extra, geo, look, false);
+    prepared.set_effects(super::GlassEffects { rim_edges: [0.0; 4], ..Default::default() }, geo.scale);
+    let back: ID3D11Texture2D = sc.GetBuffer(0).map_err(|e| ctx("the layer's buffer", e))?;
+    let mut rtv = None;
+    gfx.r.g.dev.CreateRenderTargetView(&back, None, Some(&mut rtv)).map_err(|e| ctx("the layer's render target view", e))?;
+    let Some(rtv) = rtv else { return Err(Fail::Window("no render target view".into())) };
+    glass_pass(&gfx.r, region, &prepared, geo, &rtv);
+    sc.Present(0, DXGI_PRESENT(0)).ok().map_err(|e| ctx("presenting the layer", e))
+}
+
+/// Makes the layer of a window that began to move, and draws it again when the screen changed. After the glass itself, which has the first
+/// claim on the graphics card. Returns whether it drew.
+unsafe fn tend_layer(gfx: &Gfx, mon: &Monitor, others: &[&Monitor], w: &mut Win, now: Instant) -> Result<bool, Fail> {
+    let here = mon.rect();
+    let wanted = w.wants_layer(now);
+    let (Some(geo), Some(p), Some(target)) = (w.geo, w.presented, w.target.as_mut()) else { return Ok(false) };
+    // (not while the window lies across two monitors: the glass stays whole there, and the work would be for nothing)
+    if !wanted || !slides_under(&p) || !geo.is_within(here) {
+        return Ok(false);
+    }
+    let extra: Vec<(&gpu::Source, (i32, i32))> =
+        others.iter().filter_map(|m| m.mirror().map(|s| (s, (m.rect().left - here.left, m.rect().top - here.top)))).collect();
+    match &mut target.under {
+        None => target.under = Some(Layer::new(gfx, mon, &extra, target, &geo, w.hwnd, p.look)?),
+        Some(l) if l.under.is_of(geo.hmon, here) && (l.stale || l.look != p.look) && now.saturating_duration_since(l.drawn) >= slide::REDRAW => {
+            paint_layer(gfx, mon, &extra, &l.sc, &l.region, &l.geo, &p.look)?;
+            (l.look, l.stale, l.drawn) = (p.look, false, now);
+        }
+        Some(_) => return Ok(false),
+    }
+    Ok(true)
+}
+
+/// Whether what the glass shows inside its rim depends on the place on the screen only: an ordinary window's.
+fn slides_under(p: &Presented) -> bool {
+    p.geo.shape.is_none() && p.geo.shadow.is_none() && !p.geo.cut_corners && p.effects == super::GlassEffects::default() && p.look.zoom == 1.0
+}
+
+impl WinGeo {
+    /// Whether the layer's picture of the monitor at `here` has whatever is seen of the window.
+    fn is_within(&self, here: RECT) -> bool {
+        slide::within(here, self.x, self.y, self.w, self.h, self.also == [0, 0])
+    }
+}
+
 impl Target {
     unsafe fn new(gfx: &Gfx, hwnd: isize, w: u32, h: u32, rooted: bool) -> Result<Target, Fail> {
-        let desc = DXGI_SWAP_CHAIN_DESC1 {
-            Width: w,
-            Height: h,
-            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            Stereo: BOOL(0),
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-            BufferCount: 2,
-            Scaling: DXGI_SCALING_STRETCH,
-            SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-            AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
-            Flags: 0,
-        };
-        let sc = gfx.factory.CreateSwapChainForComposition(&gfx.r.g.dev, &desc, None).map_err(|e| ctx("creating the swap chain", e))?;
-        let visual = gfx.dcomp.CreateVisual().map_err(|e| ctx("creating the visual", e))?;
-        visual.SetContent(&sc).map_err(|e| ctx("putting the swap chain into the visual", e))?;
+        let (sc, visual) = picture(gfx, w, h, DXGI_ALPHA_MODE_PREMULTIPLIED)?;
+        let root = gfx.dcomp.CreateVisual().map_err(|e| ctx("creating the root visual", e))?;
+        root.AddVisual(&visual, true, None::<&IDCompositionVisual>).map_err(|e| ctx("adding the visual", e))?;
         // topmost = false: composed behind the target GPUI made on the same window with topmost = true
         let target = gfx.dcomp.CreateTargetForHwnd(hwnd_of(hwnd), false).map_err(|e| ctx("creating the composition target", e))?;
         if rooted {
-            target.SetRoot(&visual).map_err(|e| ctx("setting the root visual", e))?;
+            target.SetRoot(&root).map_err(|e| ctx("setting the root visual", e))?;
         }
-        gfx.dcomp.Commit().map_err(|e| ctx("committing the composition", e))?;
-        let t = Target { sc, visual, rooted, target, adapter: AdapterId::from_luid(gfx.luid), w, h };
+        slide::commit(&gfx.dcomp).map_err(|e| ctx("committing the composition", e))?;
+        let t = Target { sc, root, rooted, visual, under: None, moving: None, chain_owed: false, target, adapter: AdapterId::from_luid(gfx.luid), w, h };
         // both flip buffers must hold a cleared frame before the first draw, or DirectComposition may show uninitialised memory
         for _ in 0..2 {
             t.clear_and_present(gfx)?;
@@ -351,7 +483,7 @@ impl Target {
     /// Puts the glass on the window or takes it off; seen with the next `Commit` of the device.
     unsafe fn set_rooted(&mut self, on: bool) {
         if self.rooted != on {
-            let done = if on { self.target.SetRoot(&self.visual) } else { self.target.SetRoot(None::<&IDCompositionVisual>) };
+            let done = if on { self.target.SetRoot(&self.root) } else { self.target.SetRoot(None::<&IDCompositionVisual>) };
             match done {
                 Ok(()) => self.rooted = on,
                 Err(e) => log::warn!("glass: the window's visual could not be changed: {e}"),
@@ -369,7 +501,12 @@ impl Target {
         self.sc.Present(0, DXGI_PRESENT(0)).ok().map_err(|e| ctx("Present", e))
     }
 
-    unsafe fn resize(&mut self, gfx: &Gfx, w: u32, h: u32) -> Result<(), Fail> {
+    unsafe fn resize(&mut self, gfx: &Gfx, hwnd: isize, w: u32, h: u32) -> Result<(), Fail> {
+        if self.moving.take().is_some() {
+            // (not the swap chain at once: it has the picture from before the drag)
+            slide::forget_surfaces(hwnd);
+            self.chain_owed = true;
+        }
         // ResizeBuffers fails while anything still holds a buffer: nothing outside a draw does, and ClearState lets go of the context's
         gfx.r.g.ctx.ClearState();
         gfx.r.g.ctx.Flush();
@@ -383,9 +520,9 @@ impl Target {
     /// Errors do not matter: the window may be gone already.
     unsafe fn remove(self, gfx: &Gfx) {
         let _ = self.target.SetRoot(None::<&IDCompositionVisual>);
-        let _ = gfx.dcomp.Commit();
+        let _ = slide::commit(&gfx.dcomp);
         drop(self);
-        let _ = gfx.dcomp.Commit();
+        let _ = slide::commit(&gfx.dcomp);
     }
 }
 
@@ -538,6 +675,12 @@ unsafe fn measure(hwnd: isize, dwm: &mut BTreeMap<isize, DwmFacts>, now: Instant
         d => d,
     };
     let hmon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+    // (not onto another monitor: what is read here of this one, and its picture, would be the wrong ones for that place)
+    if let Some((x, y)) = slide::ahead(hwnd, now)
+        && MonitorFromRect(&RECT { left: x, top: y, right: x + w as i32, bottom: y + ht as i32 }, MONITOR_DEFAULTTONEAREST) == hmon
+    {
+        origin = POINT { x, y };
+    }
     let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
     let known = GetMonitorInfoW(hmon, &mut mi).as_bool();
     let covers = known
@@ -565,7 +708,7 @@ unsafe fn measure(hwnd: isize, dwm: &mut BTreeMap<isize, DwmFacts>, now: Instant
 const EDGE_ROOM: i32 = 32;
 
 /// The monitors other than `main` that `r` (screen px) lies on, two at most.
-unsafe fn monitors_also(r: RECT, main: isize) -> [isize; 2] {
+pub(super) unsafe fn monitors_also(r: RECT, main: isize) -> [isize; 2] {
     unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, data: windows::Win32::Foundation::LPARAM) -> BOOL {
         let v = &mut *(data.0 as *mut Vec<isize>);
         v.push(m.0 as isize);
@@ -583,13 +726,20 @@ unsafe fn monitors_also(r: RECT, main: isize) -> [isize; 2] {
 /// What was last put on the screen for a window. A draw that would produce the same is not made.
 #[derive(Clone, Copy, PartialEq)]
 struct Presented {
-    hash: u64,
+    /// The fingerprint of the backdrop. `None`: it was drawn for a move and not read back (`only_moved`), so it equals no fingerprint.
+    hash: Option<u64>,
     geo: Geometry,
     look: Look,
     /// Where the lenses were drawn and how opaque: a moving lens makes a draw different, a resting one does not.
     lenses: LensList,
     /// Per-corner radii, per-edge rim intensity, and clip rect.
     effects: super::GlassEffects,
+    /// How much of the layer below shows through (`slide.rs`). Without it the draw that closes the glass again could be skipped.
+    see_through: f32,
+    /// The rim was read from the layer's picture of the monitor, this one: the window's own copy of the backdrop is older than that.
+    layer: Option<Instant>,
+    /// It has no rim that bends (`slide::is_late`).
+    plain: bool,
 }
 
 struct Stats {
@@ -600,13 +750,15 @@ struct Stats {
     skipped: u32,
     /// Draws that kept the backdrop of the last one (only a lens or the glass shape moved) and so made no copy, no pyramid and no read-back.
     reused: u32,
+    /// Pictures of the monitor made for the layer under the glass of a window that moves (`slide.rs`).
+    layers: u32,
     prep: Duration,
     glass: Duration,
 }
 
 impl Stats {
     fn new(now: Instant) -> Stats {
-        Stats { since: now, frames: 0, with_image: 0, presented: 0, skipped: 0, reused: 0, prep: Duration::ZERO, glass: Duration::ZERO }
+        Stats { since: now, frames: 0, with_image: 0, presented: 0, skipped: 0, reused: 0, layers: 0, prep: Duration::ZERO, glass: Duration::ZERO }
     }
 }
 
@@ -713,6 +865,12 @@ struct Win {
     effects: super::GlassEffects,
     /// When the shape last changed: while that is recent the engine does not wait long for a frame (`Engine::frame_wait_ms`).
     shape_changed: Option<Instant>,
+    /// The window's thread can move a layer under the glass (`slide.rs`). Off once making one failed.
+    slides: bool,
+    /// When the window last took another place at the same size, and whether that step came soon after the one before (it stays so at
+    /// rest, `wants_layer` looks at both).
+    moved_at: Option<Instant>,
+    sliding: bool,
     visible: bool,
     /// Other windows hide this one completely (see `cover.rs`). Such a window is not worked for: see `Win::active`.
     covered: bool,
@@ -762,6 +920,9 @@ impl Win {
             notch_ear: opts.notch_ear,
             effects: super::GlassEffects::default(),
             shape_changed: None,
+            slides: false,
+            moved_at: None,
+            sliding: false,
             visible: false,
             covered: false,
             geo: None,
@@ -788,8 +949,11 @@ impl Win {
 
     /// Whether anybody can see this glass: it is shown, not hidden under other windows and not frozen. Only an active window is
     /// prepared, drawn, read back and counted when the engine decides what to capture and how long to wait.
+    ///
+    /// Or its glass is still open over the layer of a move (`slide.rs`): it is worked for the moment it takes to close it, or it would come
+    /// back open, and keep the layer until then.
     fn active(&self) -> bool {
-        self.visible && !self.covered && !self.frozen
+        self.visible && !self.covered && !self.frozen || self.presented.is_some_and(|p| p.see_through > 0.0)
     }
 
     /// Freezes the glass (`true`) or lets it follow the screen again. Thawing means drawing at once from a fresh backdrop, whatever
@@ -827,6 +991,21 @@ impl Win {
     /// another program) would otherwise get a frost drawn 20 times a second while its edge moves 60 times. It is treated as in front for
     /// `rest::HOLD` from now on, and a frozen window thaws.
     fn geometry_changed(&mut self, g: WinGeo, now: Instant) {
+        // (one step alone is a program that puts the window somewhere, or a window that comes back: not worth a layer)
+        match self.geo.filter(|_| self.presented.is_some()) {
+            // (a new size as well: the layer has the whole monitor, so it is there already where an edge is pulled to)
+            Some(o) if (o.x, o.y, o.w, o.h) != (g.x, g.y, g.w, g.h) => {
+                self.sliding = self.moved_at.is_some_and(|t| now.saturating_duration_since(t) < slide::REST);
+                self.moved_at = Some(now);
+            }
+            Some(_) => {}
+            None => (self.moved_at, self.sliding) = (None, false),
+        }
+        if self.geo.is_some_and(|o| o.also != g.also)
+            && let Some(l) = self.target.as_mut().and_then(|t| t.under.as_mut())
+        {
+            l.stale = true; // its margin has to show the monitor the window came onto
+        }
         self.geo = Some(g);
         self.restale();
         // A window that moves is in view (its owner is dragging it), and it reads a new part of the screen at every step.
@@ -878,9 +1057,10 @@ impl Win {
     }
 
     /// How long a new backdrop still has to wait because the card is slow (`rest::cost_gap`); `None` when it does not. A window that
-    /// changed its size never waits: its picture would be stretched or cut meanwhile.
+    /// changed its size never waits: its picture would be stretched or cut meanwhile. Nor does one that is dragged with the layer under
+    /// it (`slide.rs`): only its rim is drawn, from a picture that is there already, and the window's own thread is waiting for it.
     fn cost_wait(&self, now: Instant) -> Option<Duration> {
-        if !self.stale || self.geo.zip(self.presented).is_none_or(|(g, p)| (g.w, g.h) != (p.geo.w, p.geo.h)) {
+        if !self.stale || self.presented.is_some_and(|p| p.layer.is_some()) || self.geo.zip(self.presented).is_none_or(|(g, p)| (g.w, g.h) != (p.geo.w, p.geo.h)) {
             return None;
         }
         rest::cost_gap(self.care, self.load).checked_sub(now.saturating_duration_since(self.last_draw?)).filter(|d| !d.is_zero())
@@ -916,6 +1096,41 @@ impl Win {
     fn restale(&mut self) {
         self.dirty = true;
         self.stale = true;
+    }
+
+    /// The fingerprint of the backdrop the last draw left, when that backdrop can be drawn from again (only a lens or the shape moved).
+    fn kept_hash(&self) -> Option<Option<u64>> {
+        self.presented.filter(|p| !self.stale && p.layer.is_none()).map(|p| p.hash)
+    }
+
+    /// Whether drawing at `g` only follows a move: same size as the last picture, another place. The loop guard cannot skip such a draw,
+    /// so reading the backdrop back (which waits for the graphics card) would only make the glass trail further behind the window.
+    fn only_moved(&self, g: &Geometry) -> bool {
+        self.presented.is_some_and(|p| (p.geo.w, p.geo.h) == (g.w, g.h) && p.geo.origin != g.origin)
+    }
+
+    /// A window at rest after a move is drawn once more, with the backdrop read back: for its brightness and for the loop guard.
+    fn settle(&mut self, now: Instant) {
+        let unread = self.presented.is_some_and(|p| p.hash.is_none());
+        if unread && self.last_draw.is_some_and(|t| now.saturating_duration_since(t) >= SHAPE_ACTIVE) {
+            self.restale();
+        }
+        // the glass closes over the layer again
+        if self.presented.is_some_and(|p| self.share(now) < p.see_through) {
+            self.dirty = true;
+        }
+    }
+
+    /// Whether a layer is to be made for this window, or drawn again. (One step alone makes none, but one that is seen follows the screen:
+    /// a video behind the window would stand still until the glass closes.)
+    fn wants_layer(&self, now: Instant) -> bool {
+        let seen = self.presented.is_some_and(|p| p.see_through > 0.0);
+        self.slides && (self.sliding || seen) && self.share(now) == 1.0
+    }
+
+    /// How much of the layer below should show through the glass now.
+    fn share(&self, now: Instant) -> f32 {
+        slide::share(self.moved_at.map(|t| now.saturating_duration_since(t)))
     }
 
     /// Whether this window still holds a swap chain or backdrop pyramid on `adapter`.
@@ -1013,7 +1228,7 @@ unsafe fn draw(gfx: &Gfx, mon: &Monitor, others: &[&Monitor], w: &mut Win) -> Re
             w.target = Some(Target::new(gfx, w.hwnd, geo.w, geo.h, !super::is_held(w.hwnd))?);
         }
         Some(t) if (t.w, t.h) != (geo.w, geo.h) => {
-            t.resize(gfx, geo.w, geo.h)?;
+            t.resize(gfx, w.hwnd, geo.w, geo.h)?;
             w.presented = None; // the new buffers are empty
         }
         Some(_) => {}
@@ -1025,7 +1240,7 @@ unsafe fn draw(gfx: &Gfx, mon: &Monitor, others: &[&Monitor], w: &mut Win) -> Re
         w.region_adapter = Some(AdapterId::from_luid(gfx.luid));
         w.stale = true; // the new texture is empty
     }
-    let (Some(region), Some(target)) = (w.region.as_ref(), w.target.as_ref()) else { return Err(Fail::Window("lost its resources".into())) };
+    let Some(region) = w.region.as_ref() else { return Err(Fail::Window("lost its resources".into())) };
 
     let mrect = mon.rect();
     let mut g = Geometry {
@@ -1052,9 +1267,29 @@ unsafe fn draw(gfx: &Gfx, mon: &Monitor, others: &[&Monitor], w: &mut Win) -> Re
     }
     let lenses = w.lenses.draw_list();
     let t0 = Instant::now();
-    let (mut prepared, hash) = match w.presented.map(|p| p.hash) {
+    let share = w.share(t0);
+    let mut now = Presented { hash: None, geo: g, look, lenses, effects: w.effects, see_through: 0.0, layer: None, plain: slide::is_late(w.hwnd) };
+    // (without a session, or after a failure, nothing would draw the layer again)
+    let kept_up = w.slides && super::capture_mode() == CaptureMode::Session && slides_under(&now);
+    let mut moving = None;
+    if let Some(l) = w.target.as_mut().and_then(|t| t.under.as_mut()).filter(|_| kept_up) {
+        now.see_through = l.open(gfx, mrect, &geo, &look, share, t0);
+        // A window that moves is drawn at every step, and its rim reaches the screen as late as that takes. The layer has the frost of the
+        // whole monitor, so the rim is read from there, and nothing is copied and blurred for a new place.
+        if now.see_through == 1.0 {
+            now.layer = Some(l.drawn);
+            if now.plain {
+                // nothing in it depends on the place or on the picture behind it: it is drawn once and good for the whole drag
+                (now.geo.origin, now.layer) = ((0, 0), Some(l.made));
+            }
+            moving = Some(gpu::borrow(&l.region, &l.geo, mirror, &g, &look));
+        }
+    }
+    let (mut prepared, hash) = match (moving, w.kept_hash()) {
+        // (the window's own copy stays as stale as it is: the draw that closes the glass makes a new one)
+        (Some(p), _) => (p, None),
         // only a lens moved: the region still holds the backdrop of the last draw, and its fingerprint is that draw's
-        Some(hash) if !w.stale => {
+        (None, Some(hash)) => {
             w.stats.reused += 1;
             (reuse(region, mirror, &g, &look), hash)
         }
@@ -1064,41 +1299,102 @@ unsafe fn draw(gfx: &Gfx, mon: &Monitor, others: &[&Monitor], w: &mut Win) -> Re
                 .filter_map(|m| m.mirror().map(|s| (s, (m.rect().left - mrect.left, m.rect().top - mrect.top))))
                 .collect();
             let prepared = gpu::prep_with(&gfx.r, region, mirror, &extra, &g, &look, false);
-            // THE LOOP GUARD. Our own Present can make the compositor produce a new duplication frame whose picture (without our excluded
-            // window) is unchanged; drawing for it would keep the engine busy at the refresh rate for ever. So a coarse level of the backdrop
-            // is read back, and when it, the geometry, the look and the lenses all equal the last presented state, nothing is drawn.
-            let read = region.read_back(&gfx.r.g, g.glass_rect()).map_err(|e| ctx("reading the backdrop back", e))?;
-            // the same bytes tell how bright the backdrop under the glass (the SHAPE, when there is one) is (`backdrop_luma`); no extra
-            // pass, copy or wait
-            if let Some(luma) = read.luma {
-                super::set_luma(w.hwnd, luma);
-            }
+            let hash = if w.only_moved(&g) {
+                None
+            } else {
+                // THE LOOP GUARD. Our own Present can make the compositor produce a new duplication frame whose picture (without our
+                // excluded window) is unchanged; drawing for it would keep the engine busy at the refresh rate for ever. So a coarse level
+                // of the backdrop is read back, and when it, the geometry, the look and the lenses all equal the last presented state,
+                // nothing is drawn.
+                let read = region.read_back(&gfx.r.g, g.glass_rect()).map_err(|e| ctx("reading the backdrop back", e))?;
+                // the same bytes tell how bright the backdrop under the glass (the SHAPE, when there is one) is (`backdrop_luma`); no
+                // extra pass, copy or wait
+                if let Some(luma) = read.luma {
+                    super::set_luma(w.hwnd, luma);
+                }
+                Some(read.hash)
+            };
             w.stale = false;
-            if !first_draw {
+            // (without the read back nothing waited for the card, and the time says nothing about it)
+            if !first_draw && hash.is_some() {
                 w.cost.note(t0.elapsed());
             }
-            (prepared, read.hash)
+            (prepared, hash)
         }
     };
     prepared.set_lenses(&look, &lenses);
     prepared.set_effects(w.effects, geo.scale());
+    prepared.set_see_through(now.see_through);
+    prepared.set_plain(now.plain);
+    now.hash = hash;
+    let Some(target) = w.target.as_mut() else { return Err(Fail::Window("lost its resources".into())) };
     let t1 = Instant::now();
     w.stats.prep += t1 - t0;
-    let now = Presented { hash, geo: g, look, lenses, effects: w.effects };
     if w.presented == Some(now) {
         gfx.r.unbind();
         w.stats.skipped += 1;
         return Ok(Drawn::Skipped);
     }
-    let back: ID3D11Texture2D = target.sc.GetBuffer(0).map_err(|e| ctx("swap chain buffer", e))?;
-    let mut rtv = None;
-    gfx.r.g.dev.CreateRenderTargetView(&back, None, Some(&mut rtv)).map_err(|e| ctx("render target view", e))?;
-    let Some(rtv) = rtv else { return Err(Fail::Window("no render target view".into())) };
-    glass_pass(&gfx.r, region, &prepared, &g, &rtv);
-    target.sc.Present(0, DXGI_PRESENT(0)).ok().map_err(|e| ctx("Present", e))?;
+    let region = target.under.as_ref().filter(|_| now.layer.is_some()).map_or(region, |l| &l.region);
+    if now.layer.is_some() && target.moving.is_none() {
+        let m = match Moving::new(gfx, target.w, target.h).map_err(|e| ctx("creating the moving glass", e)) {
+            Err(Fail::Window(why)) => {
+                // the glass itself is fine: it only trails, as it does without the layer
+                log::info!("glass: window {:#x} moves without the layer under its glass: {why}", w.hwnd);
+                w.slides = false;
+                w.restale();
+                return Ok(Drawn::Skipped);
+            }
+            made => made?,
+        };
+        slide::lend_plain(w.hwnd, &target.visual, &m.plain);
+        (target.moving, target.chain_owed) = (Some(m), false);
+    }
+    if let Some(m) = &mut target.moving {
+        if now.layer.is_some() && m.plain_of != Some((look, lenses)) {
+            prepared.set_plain(true);
+            glass_pass(&gfx.r, region, &prepared, &g, &m.rtv);
+            prepared.set_plain(now.plain);
+            m.copy_to(gfx, &m.plain)?;
+            m.plain_of = Some((look, lenses));
+        }
+        // (an open glass without a rim that bends is the plain picture, which is up to date now)
+        if !(now.plain && now.layer.is_some()) {
+            glass_pass(&gfx.r, region, &prepared, &g, &m.rtv);
+            m.copy_to(gfx, &m.bent)?;
+        }
+    }
+    if now.layer.is_none() {
+        // (beside the surface too: the swap chain takes over again when the layer goes, and has to have this picture by then)
+        let back: ID3D11Texture2D = target.sc.GetBuffer(0).map_err(|e| ctx("swap chain buffer", e))?;
+        if let Some(m) = &target.moving {
+            gfx.r.g.ctx.CopyResource(&back, &m.tex);
+        } else {
+            let mut rtv = None;
+            gfx.r.g.dev.CreateRenderTargetView(&back, None, Some(&mut rtv)).map_err(|e| ctx("render target view", e))?;
+            let Some(rtv) = rtv else { return Err(Fail::Window("no render target view".into())) };
+            glass_pass(&gfx.r, region, &prepared, &g, &rtv);
+        }
+        target.sc.Present(0, DXGI_PRESENT(0)).ok().map_err(|e| ctx("Present", e))?;
+        if target.moving.is_none() && std::mem::take(&mut target.chain_owed) {
+            gpu::finish(&gfx.r.g, slide::RIM_WAIT);
+            slide::show_chain(&gfx.dcomp, &target.visual, &target.sc).map_err(|e| ctx("putting the swap chain back", e))?;
+        }
+    }
+    if let Some(m) = &target.moving {
+        gpu::finish(&gfx.r.g, slide::RIM_WAIT);
+        slide::show(w.hwnd, &m.bent, now.layer.is_some());
+        // (open: the window's thread may be waiting for it, and commits it with its step)
+        if !slide::rim_drawn(w.hwnd, (now.see_through > 0.0).then_some((geo.x, geo.y))) {
+            slide::commit(&gfx.dcomp).map_err(|e| ctx("committing the moving glass", e))?;
+        }
+    }
     super::bump_present_seq(w.hwnd);
     w.stats.glass += t1.elapsed();
     w.stats.presented += 1;
+    if let Some(l) = &mut target.under {
+        l.under.shown(now.see_through, t1);
+    }
     w.presented = Some(now);
     w.had_picture = true;
     if first_draw {
@@ -1255,6 +1551,8 @@ struct Engine {
     last_scan: Instant,
     /// A menu opened: the next turn scans whatever the clock says (`Cmd::ScanNow`).
     scan_now: bool,
+    /// One of our windows moved (`Cmd::Moved`): the next turn reads its place without waiting for a frame first.
+    move_woke: bool,
     /// The popup menus among the windows `foreign` holds (a menu is told from a glass window by its class at the scan; the set
     /// remembers it for the time the window is held after it left the scan).
     menus: BTreeSet<isize>,
@@ -1373,6 +1671,7 @@ impl Engine {
             foreign: Foreign::default(),
             last_scan: Instant::now(),
             scan_now: false,
+            move_woke: false,
             menus: BTreeSet::new(),
             turns: Turns::default(),
             last_access_check: Instant::now(),
@@ -1415,7 +1714,7 @@ impl Engine {
         }
         match c {
             Cmd::Warm => self.warm(),
-            Cmd::Attach { hwnd, opts } => {
+            Cmd::Attach { hwnd, opts, slides } => {
                 self.warm_until = None;
                 // the foreground window is watched by an event from the first glass on (see `watch.rs`)
                 watch::start();
@@ -1438,6 +1737,7 @@ impl Engine {
                 }
                 let w = self.wins.entry(hwnd).or_insert_with(|| Win::new(hwnd, opts));
                 w.set_options(opts);
+                w.slides = slides;
                 if !super::is_held(hwnd) {
                     self.take_over(0, hwnd);
                 }
@@ -1514,6 +1814,7 @@ impl Engine {
             Cmd::CareChanged => self.scan_now = true,
             // (the scan's own clock is set back: the next turn, which comes at once, looks)
             Cmd::ScanNow => self.scan_now = true,
+            Cmd::Moved => self.move_woke = true,
             Cmd::RevealStart => self.begin_reveal(),
             Cmd::RevealEnd => self.end_reveal(),
         }
@@ -1541,8 +1842,8 @@ impl Engine {
     }
 
     fn frame_wait_unheld_ms(&self) -> u32 {
-        if self.paced() {
-            0 // the display paces the turn (`pace`); a frame that is not there yet is taken next turn
+        if self.paced() || self.move_woke {
+            0 // the display paces the turn (`pace`), or a window moved; a frame that is not there yet is taken next turn
         } else if self.shape_moving() {
             SHAPE_WAIT_MS
         } else if self.last_activity.elapsed() > QUIET_AFTER {
@@ -1551,8 +1852,8 @@ impl Engine {
             // whose wait also ends for a command; Desktop Duplication's cannot be interrupted, so a longer wait would delay a lens.
             rest::quiet_wait_ms(ms, self.mode == CaptureMode::Session, self.none_in_front())
         } else if self.mode == CaptureMode::Session && self.none_in_front() {
-            // NOT QUIET, BUT NOTHING IN FRONT. The short wait exists to notice a glass window that MOVES (nothing says so: its place is
-            // read every turn), and a window that is neither in front nor under the pointer is not being dragged. Everything else it
+            // NOT QUIET, BUT NOTHING IN FRONT. The short wait exists to notice a glass window that MOVES when no event says so (`watch.rs`:
+            // its place is read every turn), and a window that is neither in front nor under the pointer is not being dragged. Everything else it
             // could be owed ends a session's wait by itself: a frame does, a command does (a shape that changes, a lens, a window that
             // comes to the front or under the pointer), and a draw that is held back has its own deadline (`draw_wait`). Match
             // `BEHIND_QUIET_WAIT_MS` (100 ms, same as `crossproc::SCAN_EVERY`) so a window updating behind the dock does not double
@@ -1734,6 +2035,23 @@ impl Engine {
         true
     }
 
+    /// Takes the frames of this turn, without waiting for one when a window moved. Returns whether the turn has had its wait: one that a
+    /// move woke has none owed at its end either, where a new frame would not end it. Holds for one turn, so a drag cannot make a busy loop.
+    fn pump_unless_moved(&mut self) -> bool {
+        let woken = self.move_woke;
+        let waited = self.pump();
+        self.move_woke = false;
+        waited || woken
+    }
+
+    /// Reads where the windows are once the wait of a turn is over. Returns whether one came into view.
+    fn measure_after_wait(&mut self) -> bool {
+        let seen_before = self.active_set();
+        super::clear_move_pending();
+        self.measure_all();
+        !self.active_set().is_subset(&seen_before)
+    }
+
     /// One turn of the loop. False ends the thread.
     fn step(&mut self) -> bool {
         self.turns.turns += 1;
@@ -1795,7 +2113,7 @@ impl Engine {
         self.sync_monitors();
         self.sync_pace();
         lap.mark(&mut self.turns, 1);
-        let waited = self.pump();
+        let waited = self.pump_unless_moved();
         lap.mark(&mut self.turns, 2);
         // (only the Windows 10 capture can be asked mid-turn to show itself for a snip: the other modes take commands at the turn's
         // start as before)
@@ -1810,9 +2128,7 @@ impl Engine {
         // The window may have moved while we waited for the frame. A covered window that moved is in view (its owner moved it) and so
         // active now, while its monitor's capture may still be parked: it is resumed before anything is drawn from it, and the turn does
         // not wait (the new frame is asked for by the resume).
-        let seen_before = self.active_set();
-        self.measure_all();
-        let appeared = !self.active_set().is_subset(&seen_before);
+        let appeared = self.measure_after_wait();
         lap.mark(&mut self.turns, 0);
         if appeared {
             self.sync_monitors();
@@ -2464,6 +2780,14 @@ impl Engine {
     fn note_fresh(&mut self, hmon: isize, r: RECT, dirty: &Dirty) -> bool {
         let mut touched = false;
         let adapters = &self.mon_adapters;
+        for w in self.wins.values_mut() {
+            // (the layer shows the whole monitor, wherever on it the change was)
+            if w.geo.is_some_and(|g| g.on(hmon, adapters))
+                && let Some(l) = w.target.as_mut().and_then(|t| t.under.as_mut())
+            {
+                l.stale = true;
+            }
+        }
         for w in self.wins.values_mut().filter(|w| w.active()) {
             let Some(g) = w.geo.filter(|g| g.on(hmon, adapters)) else { continue };
             if dirty.touches(g.x - r.left, g.y - r.top, g.w, g.h, region_pad(g.scale())) {
@@ -2479,6 +2803,7 @@ impl Engine {
 
     fn draw_dirty(&mut self) {
         let now = Instant::now();
+        self.wins.values_mut().for_each(|w| w.settle(now));
         let gap = rest::gap_for(rest::behind_fps());
         let todo: Vec<isize> =
             self.wins.values().filter(|w| w.active() && w.dirty && (w.draw_due(now, gap) || w.lens_on_old_backdrop(true))).map(|w| w.hwnd).collect();
@@ -2503,16 +2828,17 @@ impl Engine {
             // Pure reuse draws (shape/effects/lens changes on an already-prepared backdrop) do not read a fresh screen capture,
             // so allow them while a WGC exclusion-list update briefly clears `has_image` (e.g. detaching a backdrop while unclipping an island).
             // (the last backdrop has to be there and of this size, or the draw would make a new one from a picture that is missing)
+            // (nor is it the last one where the rim was read from the layer)
             let kept = w.region.is_some()
                 && w.region_adapter == Some(adapter)
                 && w.target.as_ref().is_some_and(|t| t.adapter == adapter)
-                && w.geo.zip(w.presented).is_some_and(|(g, p)| (g.w, g.h) == (p.geo.w, p.geo.h));
+                && w.geo.zip(w.presented).is_some_and(|(g, p)| (g.w, g.h) == (p.geo.w, p.geo.h) && p.layer.is_none());
             let owed = w.stale && kept && w.lens_on_old_backdrop(!w.draw_due(now, gap) || !mon.has_image());
             if !owed && !w.draw_due(now, gap) {
                 continue; // it waits for its turn after all
             }
             let reuse_ok = (!w.stale || owed)
-                && w.presented.is_some()
+                && w.presented.is_some_and(|p| p.layer.is_none())
                 && mon.mirror().is_some()
                 && w.target.as_ref().is_some_and(|t| t.adapter == adapter);
             if !mon.has_image() && !reuse_ok {
@@ -2535,13 +2861,30 @@ impl Engine {
             if owed {
                 w.stale = false;
             }
-            let drawn = unsafe { draw(gfx, mon, &others, w) };
+            let mut drawn = unsafe { draw(gfx, mon, &others, w) };
+            let mut newer = false;
+            if drawn.is_ok() && self.mode == CaptureMode::Session {
+                match unsafe { tend_layer(gfx, mon, &others, w, now) } {
+                    Ok(painted) => {
+                        w.stats.layers += painted as u32;
+                        // (what the rim was read from is not what the layer shows now)
+                        newer = painted && w.presented.is_some_and(|p| p.layer.is_some());
+                    }
+                    Err(Fail::Window(why)) => {
+                        // the glass itself is fine: it only trails, as it does without the layer
+                        log::info!("glass: window {k:#x} moves without the layer under its glass: {why}");
+                        w.slides = false;
+                    }
+                    Err(e) => drawn = Err(e),
+                }
+            }
             if owed {
                 w.stale = true;
             }
             match drawn {
                 Ok(_) => {
-                    w.dirty = owed;
+                    // (nothing presented: the surfaces for a new size could not be made, and the next draw does without them)
+                    w.dirty = owed || newer || w.presented.is_none();
                     if looked && !owed {
                         w.last_draw = Some(Instant::now());
                     }
@@ -2574,6 +2917,17 @@ impl Engine {
     fn housekeeping(&mut self) {
         let now = Instant::now();
         self.trim_idle(now);
+        for w in self.wins.values_mut() {
+            let hmon = w.geo.map(|g| g.hmon);
+            if let Some(t) = &mut w.target
+                && t.under.as_ref().is_some_and(|l| l.under.is_done(hmon, now))
+                && let Some(gfx) = self.gfxs.get(&t.adapter)
+                && let Some(l) = t.under.take()
+            {
+                unsafe { l.under.remove(&gfx.dcomp, &t.root, &t.visual, &t.sc) };
+                (t.moving, t.chain_owed) = (None, false);
+            }
+        }
         if self.stats_on {
             if let Some(line) = self.turns.report(now) {
                 log::info!("{line}");
@@ -2583,13 +2937,14 @@ impl Engine {
                 if now.duration_since(s.since) >= STATS_EVERY {
                     let draws = (s.presented + s.skipped).max(1) as f64;
                     log::info!(
-                        "glass {:#x}: {} frames acquired, {} with an image, {} draws presented, {} skipped by the loop guard ({} draws only moved a lens or the shape), prep {:.2} ms, glass pass {:.2} ms (CPU time per draw)",
+                        "glass {:#x}: {} frames acquired, {} with an image, {} draws presented, {} skipped by the loop guard ({} draws only moved a lens or the shape), {} of the layer, prep {:.2} ms, glass pass {:.2} ms (CPU time per draw)",
                         w.hwnd,
                         s.frames,
                         s.with_image,
                         s.presented,
                         s.skipped,
                         s.reused,
+                        s.layers,
                         s.prep.as_secs_f64() * 1000.0 / draws,
                         s.glass.as_secs_f64() * 1000.0 / s.presented.max(1) as f64,
                     );
@@ -2696,7 +3051,7 @@ impl Engine {
         }
         for a in touched {
             if let Some(gfx) = self.gfxs.get(&a)
-                && let Err(e) = unsafe { gfx.dcomp.Commit() }
+                && let Err(e) = unsafe { slide::commit(&gfx.dcomp) }
             {
                 log::warn!("glass: committing a hand-over: {e}");
             }
@@ -2979,12 +3334,111 @@ mod tests {
         }
     }
 
+    /// A window that moved is measured and drawn at once, and only once: the turn after it waits as always.
+    #[test]
+    fn a_move_takes_the_wait_out_of_one_turn_only() {
+        let mut e = idle_engine(CaptureMode::Session);
+        let mut w = Win::new(1, GlassOptions::window(true));
+        w.visible = true;
+        e.wins.insert(1, w);
+        assert_eq!(e.frame_wait_ms(), QUIET_WAIT_MS);
+        e.command(Cmd::Moved);
+        assert_eq!(e.frame_wait_ms(), 0);
+        assert!(e.pump_unless_moved(), "no wait is owed at the end of the turn");
+        assert!(e.frame_wait_ms() >= FRAME_WAIT_MS, "the next turn waits for a frame again");
+        assert!(!e.pump_unless_moved(), "and one that had no frame to wait for still waits at its end");
+    }
+
+    /// The layer under the glass is for a window that is being moved or resized: not for one step, not for a window that comes back.
+    #[test]
+    fn only_a_window_that_keeps_moving_slides() {
+        let t = Instant::now();
+        let ms = |n| t + Duration::from_millis(n);
+        let mut w = settled_window(1, geo_at(0, 0, 400, 300, 1));
+        w.slides = true;
+        assert!(!w.wants_layer(t) && w.share(t) == 0.0, "at rest");
+        w.geometry_changed(geo_at(10, 0, 400, 300, 1), ms(0));
+        assert!(!w.wants_layer(ms(1)), "one step");
+        w.geometry_changed(geo_at(20, 0, 400, 300, 1), ms(8));
+        assert!(w.wants_layer(ms(20)), "the second");
+        assert!(!w.wants_layer(ms(8) + slide::REST * 2), "at rest again: nothing is drawn for it, whatever plays behind the window");
+        w.slides = false;
+        assert!(!w.wants_layer(ms(20)), "nobody can move the layer");
+        w.slides = true;
+        w.geometry_changed(geo_at(20, 0, 500, 300, 1), ms(16));
+        assert!(w.wants_layer(ms(16)) && w.share(ms(16)) == 1.0, "an edge is pulled");
+        w.geometry_changed(geo_at(20, 0, 900, 600, 1), ms(4000));
+        assert!(!w.wants_layer(ms(4000)), "one new size alone, as when it is maximized");
+        w.geometry_changed(geo_at(40, 0, 900, 600, 1), ms(9000));
+        assert!(!w.wants_layer(ms(9000)), "steps far apart");
+        let closed = w.presented;
+        w.presented = closed.map(|p| Presented { see_through: 1.0, ..p });
+        assert!(w.wants_layer(ms(9000)), "a layer from the last drag that shows through again");
+        w.presented = closed;
+        w.presented = None;
+        w.geometry_changed(geo_at(50, 0, 900, 600, 1), ms(9010));
+        assert!(!w.wants_layer(ms(9010)) && w.moved_at.is_none(), "a window that comes back");
+    }
+
+    /// The layer has the plain pane of a window: any other glass keeps drawing itself.
+    #[test]
+    fn only_an_ordinary_pane_opens_over_the_layer() {
+        let p = settled_window(1, geo_at(0, 0, 400, 300, 1)).presented.unwrap();
+        assert!(slides_under(&p));
+        let shape = Geometry { shape: Some([0.0, 0.0, 100.0, 40.0]), ..p.geo };
+        assert!(!slides_under(&Presented { geo: shape, ..p }));
+        assert!(!slides_under(&Presented { effects: super::super::GlassEffects { opacity: 0.5, ..p.effects }, ..p }));
+        assert!(!slides_under(&Presented { look: Look { zoom: 1.04, ..p.look }, ..p }), "a zoom is measured from the window's middle");
+    }
+
+    /// A window that is covered, frozen or minimised right after a move is worked for until its glass is closed, and no longer.
+    #[test]
+    fn an_open_glass_is_closed_even_when_nobody_sees_the_window() {
+        let mut w = settled_window(1, geo_at(0, 0, 400, 300, 1));
+        let whole = w.presented.unwrap();
+        for (visible, covered, frozen) in [(false, false, false), (true, true, false), (true, false, true)] {
+            (w.visible, w.covered, w.frozen) = (visible, covered, frozen);
+            w.presented = Some(Presented { see_through: 0.4, ..whole });
+            assert!(w.active());
+            w.presented = Some(whole);
+            assert!(!w.active());
+        }
+    }
+
+    /// A glass that was opened for a move is drawn whole again by the clock of the move, whatever else was drawn meanwhile (a video behind
+    /// the window), and the loop guard does not take the two for the same picture.
+    #[test]
+    fn an_open_glass_closes_when_the_window_rests() {
+        let t = Instant::now();
+        let mut w = settled_window(1, geo_at(0, 0, 400, 300, 1));
+        let whole = w.presented.unwrap();
+        let open = Presented { see_through: 1.0, ..whole };
+        assert!(whole != open);
+        (w.presented, w.moved_at, w.last_draw) = (Some(open), Some(t), Some(t + slide::REST * 2));
+        w.settle(t + slide::REST);
+        assert!(!w.dirty, "a moment after the last step");
+        w.settle(t + slide::REST * 2);
+        assert!(w.dirty, "at rest");
+        (w.dirty, w.presented) = (false, Some(whole));
+        w.settle(t + slide::REST * 3);
+        assert!(!w.dirty, "once");
+    }
+
+    /// Every look at the windows lets the next move be reported. Without this one move would be the last the engine is told of.
+    #[test]
+    fn a_look_at_the_windows_lets_the_next_move_be_reported() {
+        let mut e = idle_engine(CaptureMode::Session);
+        super::super::MOVE_PENDING.store(true, std::sync::atomic::Ordering::Release);
+        e.measure_after_wait();
+        assert!(!super::super::MOVE_PENDING.load(std::sync::atomic::Ordering::Acquire));
+    }
+
     /// The look is part of what the loop guard compares: the same picture with another look is not skipped.
     #[test]
     fn the_loop_guard_sees_a_new_look() {
         let geo = Geometry { w: 400, h: 300, origin: (0, 0), scale: 1.0, radius_px: 8.0, cut_corners: false, shape: None, shadow: None, notch_ear: None };
         let lenses = LensList::default();
-        let a = Presented { hash: 7, geo, look: Look::regular(false, &LookParams::DEFAULT), lenses, effects: super::super::GlassEffects::default() };
+        let a = Presented { hash: Some(7), geo, look: Look::regular(false, &LookParams::DEFAULT), lenses, effects: super::super::GlassEffects::default(), see_through: 0.0, layer: None, plain: false };
         let b = Presented { look: Look::regular(false, &LookParams { frost: 80.0, ..LookParams::DEFAULT }), ..a };
         let same = a;
         assert!(same == a && a != b);
@@ -3132,6 +3586,56 @@ mod tests {
         assert_eq!(geo.window_look(p, true), LookParams { refraction: 0.0, ..p });
     }
 
+    /// Following a window that moves does not wait for the graphics card; everything else is still checked by the loop guard.
+    #[test]
+    fn only_a_move_is_drawn_without_reading_the_backdrop_back() {
+        let mut w = settled_window(1, geo_at(0, 0, 400, 300, 1));
+        let last = w.presented.unwrap();
+        assert!(w.only_moved(&Geometry { origin: (10, 0), ..last.geo }));
+        assert!(!w.only_moved(&last.geo), "a new picture behind a window that stands still");
+        assert!(!w.only_moved(&Geometry { origin: (10, 0), w: 500, ..last.geo }), "a new size");
+        assert!(w.presented != Some(Presented { hash: None, ..last }), "a backdrop that was not read equals none that was");
+        w.presented = Some(Presented { hash: None, ..last });
+        assert_eq!(w.kept_hash(), Some(None), "a lens still slides on a backdrop that was not read");
+        w.stale = true;
+        assert_eq!(w.kept_hash(), None);
+        w.presented = None;
+        assert!(!w.only_moved(&last.geo) && w.kept_hash().is_none(), "nothing was drawn yet");
+    }
+
+    /// On a slow card a window rests between two backdrops, but the rim of one that is dragged over its layer needs none.
+    #[test]
+    fn a_slow_card_does_not_hold_up_the_rim_of_a_dragged_window() {
+        let mut w = settled_window(1, geo_at(0, 0, 400, 300, 1));
+        let now = Instant::now();
+        (w.care, w.stale, w.load, w.last_draw) = (Care::Front, true, Duration::from_millis(20), Some(now));
+        assert!(w.cost_wait(now).is_some() && !w.draw_due(now, Duration::ZERO), "a new backdrop waits");
+        w.presented = w.presented.map(|p| Presented { layer: Some(now), ..p });
+        assert!(w.cost_wait(now).is_none() && w.draw_due(now, Duration::ZERO), "the rim does not");
+    }
+
+    /// After a move the backdrop is read back once, when the window is at rest: the dock takes its text colour from it.
+    #[test]
+    fn a_window_at_rest_after_a_move_is_checked_once() {
+        let mut e = idle_engine(CaptureMode::Session);
+        let mut w = settled_window(1, geo_at(0, 0, 400, 300, 1));
+        w.covered = true; // (there is no real window behind the handle: `draw_dirty` marks this one and does not draw it)
+        let read = w.presented.unwrap();
+        w.presented = Some(Presented { hash: None, ..read });
+        w.last_draw = Some(Instant::now() + SHAPE_ACTIVE); // (ahead, so that a busy PC cannot make it old)
+        e.wins.insert(1, w);
+        e.draw_dirty();
+        assert!(!e.wins[&1].dirty, "still moving");
+        e.wins.get_mut(&1).unwrap().last_draw = Some(Instant::now() - SHAPE_ACTIVE);
+        e.draw_dirty();
+        let w = e.wins.get_mut(&1).unwrap();
+        assert!(w.dirty && w.stale, "drawn from a new backdrop");
+        assert!(!w.only_moved(&read.geo), "at the same place, so it is read back");
+        (w.dirty, w.stale, w.presented) = (false, false, Some(read));
+        e.draw_dirty();
+        assert!(!e.wins[&1].dirty, "once");
+    }
+
     /// A window that is shown, measured, drawn and at rest.
     fn settled_window(hwnd: isize, geo: WinGeo) -> Win {
         let mut w = Win::new(hwnd, GlassOptions::window(true));
@@ -3140,7 +3644,7 @@ mod tests {
         w.dirty = false;
         w.stale = false;
         let g = Geometry { w: geo.w, h: geo.h, origin: (geo.x, geo.y), scale: 1.0, radius_px: 8.0, cut_corners: false, shape: None, shadow: None, notch_ear: None };
-        w.presented = Some(Presented { hash: 7, geo: g, look: Look::regular(true, &LookParams::DEFAULT), lenses: LensList::default(), effects: super::super::GlassEffects::default() });
+        w.presented = Some(Presented { hash: Some(7), geo: g, look: Look::regular(true, &LookParams::DEFAULT), lenses: LensList::default(), effects: super::super::GlassEffects::default(), see_through: 0.0, layer: None, plain: false });
         w
     }
 
@@ -3537,7 +4041,7 @@ mod tests {
     #[test]
     fn only_a_marked_window_with_a_picture_is_to_freeze() {
         let mut e = idle_engine(CaptureMode::Session);
-        e.command(Cmd::Attach { hwnd: 1, opts: GlassOptions::window(true) });
+        e.command(Cmd::Attach { hwnd: 1, opts: GlassOptions::window(true), slides: false });
         assert!(!e.wins[&1].freezable, "no window freezes unless the app says so (a dock island, a menu)");
         e.command(Cmd::Freezable { hwnd: 1, on: true });
         assert!(e.wins[&1].freezable);
@@ -3985,19 +4489,19 @@ mod tests {
         assert!(e.mons[&hmon].has_image());
 
         // New window attaches while Affinity is active and not revealing: monitor must be resumed (has_image cleared).
-        e.command(Cmd::Attach { hwnd: 0x7e57_3394, opts: GlassOptions::window(true) });
+        e.command(Cmd::Attach { hwnd: 0x7e57_3394, opts: GlassOptions::window(true), slides: false });
         assert!(!e.mons[&hmon].has_image(), "new attach must invalidate pre-exclusion dup mirror");
 
         // Re-attaching an already-known window (is_new == false) must not churn the monitor.
         if let Some(Monitor::Dup(d)) = e.mons.get_mut(&hmon) {
             d.has_image = true;
         }
-        e.command(Cmd::Attach { hwnd: 0x7e57_3394, opts: GlassOptions::window(false) });
+        e.command(Cmd::Attach { hwnd: 0x7e57_3394, opts: GlassOptions::window(false), slides: false });
         assert!(e.mons[&hmon].has_image(), "updating an existing window must not reset dup mirror");
 
         // While revealing for snip capture, attaching must not flush or resume.
         e.reveal_until = Some(Instant::now() + Duration::from_secs(1));
-        e.command(Cmd::Attach { hwnd: 0x7e57_3395, opts: GlassOptions::window(true) });
+        e.command(Cmd::Attach { hwnd: 0x7e57_3395, opts: GlassOptions::window(true), slides: false });
         assert!(e.mons[&hmon].has_image(), "attach during reveal must leave dup mirror alone");
     }
 

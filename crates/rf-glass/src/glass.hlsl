@@ -32,7 +32,7 @@ cbuffer CB : register(b0)
     float4 uD;      // x: light angle deg  y: outer shadow opacity at the outline (0 = none)  z: shadow offset down CSS px  w: how far the shadow reaches, CSS px
     float4 uTint;   // rgb, a
     float4 uPass;   // xy: source texel size (down pass)  zw: output size px (down pass)
-    float4 uExt;    // x: non-finite check 0/1  y: debug 0 = normal, 1 = write raw offsets, 2 = no rim shift (zoom term only)  z: region pad px
+    float4 uExt;    // x: non-finite check 0/1  y: debug 0 = normal, 1 = write raw offsets, 2 = no rim shift (zoom term only)
                     // w: 1 = point sampling of the sharp backdrop (what the screenshot shows), 0 = bilinear
     float4 uSub;    // xy: shift of the glass centre from the window centre, device px (sub pixel placement; also where a SHAPE sits inside a larger window)
                     // zw: extra shift of the outline only (test placement)
@@ -48,6 +48,9 @@ cbuffer CB : register(b0)
     float4 uEffect;  // x: overall opacity multiplier in 0..1 (default 1.0)  y: acrylic frosted-blur intensity in 0..1 (default 0.0)
                      // z: blur-bar underlay blend in 0..1 (default 0.0)  w: blur-bar underlay tone (1.0 = dark, 0.0 = light)
     float4 uEar;     // notch ears, CSS px, shape-centred: x = ear size (0 = none), y = y of the visible top edge the ears hang from
+                     // z: how much of the layer under the glass shows through inside the rim, 0..1 (0 = the glass is whole, see slide.rs)
+                     // w: 1 = the rim and the lenses let it through too, so the picture is right wherever the window is
+    float4 uAt;      // xy: where the window begins in the region, region px (its padding, or a place in the picture of a whole monitor)
 };
 
 static const float IOR = 1.5;                                  // refraction index, constant in all three modes
@@ -310,7 +313,7 @@ float4 ApplyLens(uint i, float4 base, float2 pos)
         float dRim = (RimShift(t2, B, T) - RimShift(t1, B, T)) / (max(t2 - t1, 1e-4) * B);
         float squeeze = max(1.0, abs(1.0 + dRim));
         float lod = min(SigmaToLod(uLensA.y * s) + 0.5 * log2(squeeze), MAX_LOD);
-        float2 uv = (pos + uExt.z + v * s) / uWin.zw;
+        float2 uv = (pos + uAt.xy + v * s) / uWin.zw;
         float3 c = tA.SampleLevel(sLin, uv, lod).rgb;
 
         // the window's grade, then brighter, then the lens's own tint
@@ -318,7 +321,10 @@ float4 ApplyLens(uint i, float4 base, float2 pos)
         c = saturate(lerp(float3(luma, luma, luma), c, uB.z));
         c = saturate(c * (uB.w * uC.x) + 0.5 * (1.0 - uC.x));
         c = saturate(c * uLensB.z);
-        c = lerp(c, uLensT.rgb, uLensT.a);
+        // (as in PSGlass: what the lens shows of the backdrop goes, its tint and its light stay; pane = its share that is not see-through)
+        float pane = 1.0 - uEar.z * uEar.w;
+        c = lerp(c * pane, uLensT.rgb, uLensT.a);
+        pane = lerp(pane, 1.0, uLensT.a);
 
         // light: a highlight line just inside the edge, strongest on the side the light comes from, a soft glow behind it, and a faint
         // dark line further in on the opposite side
@@ -331,12 +337,15 @@ float4 ApplyLens(uint i, float4 base, float2 pos)
         float aa = saturate(Dd + 1.0);
         float edgeLine = exp(-((Dd - 0.8 * rw) / rw) * ((Dd - 0.8 * rw) / rw)) * (0.25 + 0.75 * lit);
         float glow = exp(-Dd / (0.5 * B * s)) * 0.2 * lit;
-        c = lerp(c, float3(1, 1, 1), min(1.0, (edgeLine + glow) * aa * uLensB.w));
+        float light = min(1.0, (edgeLine + glow) * aa * uLensB.w);
+        c = lerp(c, float3(1, 1, 1), light);
         float dz = (Dd - 2.4 * rw) / (1.2 * rw);
-        c = lerp(c, float3(0, 0, 0), exp(-dz * dz) * back * aa * uLensC.x);
+        float dark = exp(-dz * dz) * back * aa * uLensC.x;
+        c = lerp(c, float3(0, 0, 0), dark);
+        pane = lerp(lerp(pane, 1.0, light), 1.0, dark);
 
-        o.rgb = c * covL + o.rgb * (1.0 - covL);
-        o.a = covL + o.a * (1.0 - covL);
+        o.rgb = c * covL + o.rgb * (1.0 - covL * pane);
+        o.a = pane * covL + o.a * (1.0 - covL * pane);
     }
     return o;
 }
@@ -453,7 +462,7 @@ float4 PSGlass(float4 pos : SV_Position) : SV_Target
     // for all pixels: screen derivatives are not allowed inside varying flow control. Outside the shape t = 0, so v stays continuous.
     float2 v0 = -n * ((uExt.y == 2.0) ? 0.0 : RimShift(saturate(Dc / B), B, B * uA.x) * edgeRim);
     if (uA.w != 1.0) v0 += -p * (1.0 - 1.0 / uA.w);
-    float2 q0 = pos.xy + uExt.z + v0 * s;
+    float2 q0 = pos.xy + uAt.xy + v0 * s;
     // ddx_fine / ddy_fine (the pixel's own row pair / column pair), not ddx / ddy: those are allowed to take one value for the whole 2 x 2
     // quad, in practice the top row's and the left column's, so the footprint in the bent corners differed between the left and the right
     // side of a symmetric window (up to 20 of 255).
@@ -482,6 +491,7 @@ float4 PSGlass(float4 pos : SV_Position) : SV_Target
     }
 
     float3 col = 0;
+    float pane = 1.0;                               // share of the glass that is not see-through
     if (cov > 0.0)
     {
         // STEP 1: rim width B and thickness T
@@ -494,7 +504,7 @@ float4 PSGlass(float4 pos : SV_Position) : SV_Target
         if (uA.w != 1.0) v += -p * (1.0 - 1.0 / uA.w);
         if (uExt.y == 1.0) return float4(v.x, v.y, rim, B);
 
-        float2 rp = pos.xy + uExt.z;                // this pixel in region px
+        float2 rp = pos.xy + uAt.xy;                // this pixel in region px
         // STEP 4: frost, the blur is in the region pyramid, taken before the displacement.
         // Deviation from the sheet: the outermost ring samples a sharper mip (factor uOpt.y at the edge, 1 where the band ends) so the rim bending stays visible;
         // dissolved/borderless edges (`edgeRim == 0`) keep uniform full frost all the way to the edge.
@@ -502,7 +512,10 @@ float4 PSGlass(float4 pos : SV_Position) : SV_Target
         float ac = saturate(uEffect.y);
         float bu = saturate(uEffect.z);
         float3 c = 0;
-        [branch] if (bu < 1.0 || ac > 0.0)
+        // The window is moving: inside the rim the picture comes from the layer below, and of this one only the light stays. They meet
+        // where the rim no longer bends enough to show. What nobody sees is not read: a window that moves is drawn at every step.
+        float own = 1.0 - uEar.z * lerp(smoothstep(0.85, 1.0, t), 1.0, uEar.w);
+        [branch] if (own > 0.0 && (bu < 1.0 || ac > 0.0))
         {
             float sigmaCss = (ac > 0.0) ? lerp(uB.y, 20.0, ac) : uB.y;
             float lod = SigmaToLod(sigmaCss * s) * edgeFrost;
@@ -604,13 +617,19 @@ float4 PSGlass(float4 pos : SV_Position) : SV_Target
         float shadeGain = (lightUnder > 0.0) ? (uC.w * lerp(1.0, 2.5, lightUnder)) : uC.w;
         float shadeDir = (lightUnder > 0.0) ? lerp(1.0 - lit, 0.25 + 0.75 * (1.0 - lit), lightUnder) : (1.0 - lit);
         float shade = exp(-dz * dz) * shadeGain * aa * shadeDir * edgeRim;
+        [branch] if (uEar.z > 0.0)
+        {
+            // (the two lerps below, written as a premultiplied layer)
+            c *= own;
+            pane = own + (1.0 - own) * (1.0 - (1.0 - alpha) * (1.0 - shade));
+        }
         c = lerp(c, float3(1, 1, 1), alpha);
         c = lerp(c, float3(0, 0, 0), shade);
         col = c;
     }
 
     float op = saturate(uEffect.x);
-    float a = (cov + sh) * op;                      // the shadow is black: premultiplied colour = glass * coverage
+    float a = (cov * pane + sh) * op;                      // the shadow is black: premultiplied colour = glass * coverage
     if (uExt.x > 0.5 && (any(isnan(col)) || any(isinf(col)) || isnan(a))) return float4(1, 0, 1, 1);
     float4 o = float4(col * (cov * op), a);
     // the lenses, in slot order; with none (count 0) the picture is exactly the window's own

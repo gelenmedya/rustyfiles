@@ -7,16 +7,21 @@
 //! below), it costs one tiny message per change of the foreground window and nothing in between, and the callback only puts a command
 //! in the engine's channel. The pointer coming over a window is the other event; it comes from the app's own window (`glass::pointer_over`).
 //!
+//! A second hook, for this process only, tells that one of our own windows moved: the engine would otherwise read its place only after
+//! the wait for a frame, and the glass trailed behind a dragged window by that much. Without it the place is still read every turn.
+//!
 //! One thread per process, started by the engine with the first glass window and never stopped (it blocks in `GetMessageW`, no timer).
 //! If the hook cannot be set the engine keeps looking on its own short clock, as before (`running` is false).
 
 use std::sync::OnceLock;
 
 use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MENUPOPUPEND, EVENT_SYSTEM_MENUPOPUPSTART, EVENT_SYSTEM_MINIMIZEEND,
-    EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART, GetMessageW, MSG, TranslateMessage, WINEVENT_OUTOFCONTEXT,
+    DispatchMessageW, EVENT_OBJECT_LOCATIONCHANGE, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MENUPOPUPEND, EVENT_SYSTEM_MENUPOPUPSTART,
+    EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART, GetMessageW, MSG, OBJID_WINDOW,
+    TranslateMessage, WINEVENT_OUTOFCONTEXT,
 };
 
 use super::Cmd;
@@ -32,6 +37,13 @@ unsafe extern "system" fn on_foreground(_hook: HWINEVENTHOOK, _event: u32, _hwnd
 unsafe extern "system" fn on_menu(_hook: HWINEVENTHOOK, _event: u32, _hwnd: HWND, _id_object: i32, _id_child: i32, _thread: u32, _time: u32) {
     // a popup menu of some program opened: it may stand over a glass window (a tray menu over the dock), see `crossproc.rs`
     super::send_if_running(Cmd::ScanNow);
+}
+
+unsafe extern "system" fn on_location(_hook: HWINEVENTHOOK, _event: u32, hwnd: HWND, id_object: i32, id_child: i32, _thread: u32, _time: u32) {
+    // (the text cursor, the pointer and the controls inside a window report their moves here too)
+    if id_object == OBJID_WINDOW.0 && id_child == 0 && super::is_active(hwnd.0 as isize) {
+        super::notify_moved();
+    }
 }
 
 /// Starts the watch thread once and says whether the hook is set. Not in the unit tests: they have no engine to wake.
@@ -51,6 +63,8 @@ pub(super) fn start() -> bool {
             let menu_hook = unsafe { SetWinEventHook(EVENT_SYSTEM_MENUPOPUPSTART, EVENT_SYSTEM_MENUPOPUPEND, None, Some(on_menu), 0, 0, WINEVENT_OUTOFCONTEXT) };
             let move_hook = unsafe { SetWinEventHook(EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND, None, Some(on_menu), 0, 0, WINEVENT_OUTOFCONTEXT) };
             let min_hook = unsafe { SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, None, Some(on_menu), 0, 0, WINEVENT_OUTOFCONTEXT) };
+            // (without this one a move is still noticed, one wait for a frame later)
+            let place_hook = unsafe { SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, None, Some(on_location), GetCurrentProcessId(), 0, WINEVENT_OUTOFCONTEXT) };
             let mut msg = MSG::default();
             unsafe {
                 while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -58,7 +72,7 @@ pub(super) fn start() -> bool {
                     DispatchMessageW(&msg);
                 }
                 let _ = UnhookWinEvent(hook);
-                for h in [menu_hook, move_hook, min_hook] {
+                for h in [menu_hook, move_hook, min_hook, place_hook] {
                     if !h.is_invalid() {
                         let _ = UnhookWinEvent(h);
                     }

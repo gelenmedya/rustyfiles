@@ -45,7 +45,8 @@
 //! in `engine.rs`, `wgc.rs`, `cover.rs`, `rest.rs` and `docs/design/dock.md`.
 //!
 //! THREADING. One thread ("rf-glass") for the whole process, started by the first [`attach`] and idle (blocked on its channel, no
-//! duplication held) when no window is attached. All D3D / DXGI / DirectComposition objects are made and used on that thread only. The
+//! duplication held) when no window is attached. All D3D / DXGI / DirectComposition objects are made and used on that thread only, but for
+//! one: the layer under the glass of a window that is being dragged is moved by the window's own thread (`slide.rs` says why and how). The
 //! functions here are cheap and can be called from any thread, the UI thread included: they flip an entry in a table and send a command.
 //!
 //! FAILURE NEVER BREAKS THE WINDOW. On any error for a window the engine takes its glass off, lifts the capture exclusion, logs it and
@@ -76,6 +77,7 @@ mod luma;
 mod rest;
 mod retry;
 mod reveal;
+mod slide;
 mod spring;
 #[cfg(test)]
 mod lens_tests;
@@ -99,7 +101,7 @@ use std::sync::{LazyLock, Mutex};
 
 use crossbeam_channel::Sender;
 use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowDisplayAffinity, GetWindowThreadProcessId, IsWindow, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
 };
@@ -361,7 +363,8 @@ pub struct LensSpec {
 }
 
 pub(crate) enum Cmd {
-    Attach { hwnd: isize, opts: GlassOptions },
+    /// `slides`: the window's thread can move the layer under the glass (`slide::hook`).
+    Attach { hwnd: isize, opts: GlassOptions, slides: bool },
     SetOptions { hwnd: isize, opts: GlassOptions },
     SetEffects { hwnd: isize, effects: GlassEffects },
     SetDark { hwnd: isize, dark: bool },
@@ -384,6 +387,9 @@ pub(crate) enum Cmd {
     /// A popup menu opened somewhere (the watch thread's event): the windows of other processes are looked at now and not at the
     /// scan's next turn, so that the menu is out of the capture before it has stood in the glass for long.
     ScanNow,
+    /// One of our windows with glass moved or changed its size (the watch thread's event): its place is read now and not after the wait
+    /// for a frame. At most one is sent per look at the windows, see [`notify_moved`].
+    Moved,
     /// Cross-process snip reveal started: pause drawing on the command channel and lift `WDA_EXCLUDEFROMCAPTURE` during `BitBlt`.
     RevealStart,
     /// Cross-process snip reveal ended: restore `WDA_EXCLUDEFROMCAPTURE`, flush DWM, and resume capture.
@@ -408,6 +414,7 @@ impl Cmd {
             Cmd::Freezable { .. } => "freezable",
             Cmd::CareChanged => "care",
             Cmd::ScanNow => "scan",
+            Cmd::Moved => "moved",
             Cmd::RevealStart => "reveal_start",
             Cmd::RevealEnd => "reveal_end",
         }
@@ -467,8 +474,9 @@ pub fn is_hidden_by_cloak(hwnd: isize, value: u32) -> bool {
 pub(crate) fn is_opening(hwnd: isize) -> bool {
     OPENING.lock().unwrap_or_else(|e| e.into_inner()).contains(&hwnd)
 }
-/// The mean brightness (0 to 1) of the backdrop under each window's glass, as of its last draw that looked at the backdrop. Written by
-/// the engine thread from the bytes the loop guard reads back anyway; read by the app through [`backdrop_luma`].
+/// The mean brightness (0 to 1) of the backdrop under each window's glass, as of its last draw that read the backdrop back (one that only
+/// follows a move does not). Written by the engine thread from the bytes the loop guard reads back anyway; read by the app through
+/// [`backdrop_luma`].
 static LUMAS: LazyLock<Mutex<HashMap<isize, f32>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 /// Per-window count of presented swap-chain frames, incremented after each Present so callers can synchronize handoffs with a real frame.
 static PRESENT_SEQS: Mutex<BTreeMap<isize, u64>> = Mutex::new(BTreeMap::new());
@@ -486,6 +494,8 @@ static LENSES_SENT: Mutex<BTreeMap<(isize, u8), LensSpec>> = Mutex::new(BTreeMap
 static LOOK: Mutex<LookParams> = Mutex::new(LookParams::DEFAULT);
 /// True while `CaptureMode::Affinity` has temporarily lifted `WDA_EXCLUDEFROMCAPTURE` for Rustyfiles's own snip capture.
 static REVEALING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// A `Cmd::Moved` is queued that the engine has not acted on. A drag reports every step, far more often than the engine draws.
+static MOVE_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub(crate) fn is_revealing() -> bool {
     REVEALING.load(Ordering::Acquire)
@@ -661,6 +671,10 @@ fn send(mut cmd: Cmd) -> bool {
     }
     let (tx, rx) = crossbeam_channel::unbounded();
     let spawned = std::thread::Builder::new().name("rf-glass".into()).spawn(move || {
+        // A window that is dragged waits for its glass. At ordinary priority this thread had to queue behind every busy program: with all
+        // cores at work the rim came 30 ms after the window. It sleeps between its turns, so it takes nothing from them.
+        // SAFETY: plain calls on this thread's own pseudo handle; when it fails the thread keeps the priority it has.
+        let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
         // only effective in debug builds and tests (see the module docs): a release build aborts on a panic
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine::run(rx)));
         if r.is_err() {
@@ -682,6 +696,18 @@ fn send(mut cmd: Cmd) -> bool {
 /// Sends a command only if the engine thread is running (a detach must not start it). Whether it was sent.
 fn send_if_running(cmd: Cmd) -> bool {
     engine().as_ref().is_some_and(|tx| tx.send(cmd).is_ok())
+}
+
+/// Watch thread side: one of our windows with glass moved.
+pub(crate) fn notify_moved() {
+    if !MOVE_PENDING.swap(true, Ordering::AcqRel) && !send_if_running(Cmd::Moved) {
+        MOVE_PENDING.store(false, Ordering::Release);
+    }
+}
+
+/// Engine side: called right BEFORE the windows are measured, so that a move during the measuring or the drawing is reported again.
+pub(crate) fn clear_move_pending() {
+    MOVE_PENDING.store(false, Ordering::Release);
 }
 
 /// Engine side: the window now has glass (only if the app has not detached it in the meantime).
@@ -710,10 +736,10 @@ pub(crate) fn set_luma(hwnd: isize, luma: f32) {
 /// How bright the backdrop under the window's glass is: the mean of what is behind the glass itself (not its padding; for a glass that is
 /// only a [`GlassOptions::shape`] inside a larger window, what is behind the SHAPE, not the rest of the window), 0 (black) to 1
 /// (white), by the eye's weights on the encoded colours (what a person calls light or dark). `None` while it is not known: the window
-/// has no glass, the engine has not drawn it yet, or the glass failed. It is worked out from the bytes the loop guard reads back at each
-/// draw anyway, so asking costs the GPU nothing, and the value is that of the last draw that looked at the backdrop (the engine keeps
-/// no more than one value per window and draws only when something changed; a draw that only moves the shape reads nothing back and
-/// leaves the value as it was). Cheap, from any thread; the app can poll it a few times
+/// has no glass, the engine has not drawn it yet, or the glass failed. It is worked out from the bytes the loop guard reads back anyway, so
+/// asking costs the GPU nothing, and the value is that of the last draw that read the backdrop back (the engine keeps no more than one
+/// value per window and draws only when something changed; a draw that only moves the shape, or only follows the window, reads nothing
+/// back and leaves the value as it was; a window that moved is read back a moment after it came to rest). Cheap, from any thread; the app can poll it a few times
 /// a second to pick light or dark text for what lies behind.
 pub fn backdrop_luma(hwnd: isize) -> Option<f32> {
     lumas().get(&hwnd).copied()
@@ -791,7 +817,9 @@ pub fn attach_with(hwnd: isize, opts: GlassOptions) -> bool {
     states().insert(hwnd, GlassState::Starting);
     // the other processes of ours find this window by the mark and leave it out of their pictures when it is above one of theirs
     crossproc::mark(hwnd, true);
-    if !send(Cmd::Attach { hwnd, opts }) {
+    // (a glass that is a shape in a larger window never gets the layer)
+    let slides = opts.shape.is_none() && slide::hook(hwnd);
+    if !send(Cmd::Attach { hwnd, opts, slides }) {
         crossproc::mark(hwnd, false);
         if affinity {
             let _ = set_affinity(hwnd, false);
