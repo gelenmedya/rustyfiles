@@ -3560,7 +3560,11 @@ fn open_with_pending(me: &Me, own: Vec<OwnProgram>, ext: Option<String>, apps: V
         .map(|(program, picture)| {
             let picture = picture.as_ref().and_then(crate::image_cache::to_render_image).map(MenuIcon::Image).unwrap_or_else(|| icon(L::AppWindow));
             let label = rf_core::openrules::program_label(&program);
-            Item::action(label, picture, act(me, move |v, window, cx| v.open_selection_in(program.clone(), window, cx)))
+            let row = Item::action(label, picture, act(me, {
+                let program = program.clone();
+                move |v, window, cx| v.open_selection_in(program.clone(), window, cx)
+            }));
+            with_admin_open(row, &program, &items)
         })
         .collect();
     match &ext {
@@ -3585,10 +3589,11 @@ fn open_with_pending(me: &Me, own: Vec<OwnProgram>, ext: Option<String>, apps: V
 
 /// One program's row of "Open with": it opens `items` with that program.
 fn open_with_row(app: &rf_win::openwith::App, ext: String, items: Vec<PathBuf>, cx: &mut App) -> Item {
+    let selected = items.clone();
     // (opened by the handler's identity, never by its name: two programs can share one, issue 3725)
     let id = app.id.clone();
     let picture = app.icon.as_ref().map(|i| fluent_menu::shell_menu_icon(i, cx)).unwrap_or_else(|| icon(L::AppWindow));
-    Item::action(app.name.clone(), picture, move |_, cx| {
+    let row = Item::action(app.name.clone(), picture, move |_, cx| {
         let (ext, id, items) = (ext.clone(), id.clone(), items.clone());
         // an item inside an archive is extracted first (issue 2995)
         crate::archive_view::with_real_items(cx, items, move |real| {
@@ -3600,7 +3605,38 @@ fn open_with_row(app: &rf_win::openwith::App, ext: String, items: Vec<PathBuf>, 
             });
             Ok(())
         });
+    });
+    with_admin_open(row, &app.id, &selected)
+}
+
+/// A row of "Open with" with "Run as administrator" as its side button (issue 6130), as "Open in terminal" has it. Only for one
+/// file: Windows would ask once for each of several. Not for a Store app, which Windows does not start as administrator with a file.
+#[cfg(windows)]
+fn with_admin_open(row: Item, program: &str, items: &[PathBuf]) -> Item {
+    let [file] = items else { return row };
+    if !rf_win::openrules::can_run_elevated(program) {
+        return row;
+    }
+    let (program, file) = (program.to_string(), file.clone());
+    row.side(L::ShieldCheck, t!("Yönetici olarak çalıştır"), true, move |_, cx| {
+        let program = program.clone();
+        crate::archive_view::with_real_items(cx, vec![file.clone()], move |real| {
+            // (it waits until the question is answered)
+            std::thread::spawn(move || {
+                for f in &real {
+                    if let Err(e) = rf_win::openrules::open_in_elevated(&program, f) {
+                        log::warn!("open with {program:?} as administrator: {e:#}");
+                    }
+                }
+            });
+            Ok(())
+        });
     })
+}
+
+#[cfg(not(windows))]
+fn with_admin_open(row: Item, _program: &str, _items: &[PathBuf]) -> Item {
+    row
 }
 
 /// Turns the shell menu into our three lazy lists: "Show more options" (what is left after

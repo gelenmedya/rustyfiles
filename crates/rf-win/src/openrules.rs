@@ -235,6 +235,22 @@ pub fn open_in(program: &str, file: &Path) -> anyhow::Result<()> {
     crate::shell::run_program(Path::new(program), &openrules::file_argument(&file), file.parent())
 }
 
+/// [`open_in`] as administrator (issue 6130): Windows asks for permission first, and a "no" there is not an error.
+pub fn open_in_elevated(program: &str, file: &Path) -> anyhow::Result<()> {
+    let file = crate::wide::openable_path(file)?;
+    crate::shell::run_elevated_line(Path::new(program), &openrules::file_argument(&file), file.parent().unwrap_or(Path::new("")))
+}
+
+/// Whether "Open with" can start this one as administrator, by what it is called there: a program's full path. A Store app is
+/// named by its package, or has its program under `WindowsApps`, and Windows starts neither that way. By the name alone, as the menu
+/// asks it on the interface thread.
+pub fn can_run_elevated(program: &str) -> bool {
+    let p = Path::new(program);
+    p.is_absolute()
+        && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+        && !p.components().any(|c| c.as_os_str().eq_ignore_ascii_case("WindowsApps"))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -318,6 +334,23 @@ mod tests {
         assert!(!opens_with_its_folder(&picture), "the setting asks for the file alone");
         set_open_alone(false);
         assert_eq!(opens_with_its_folder(&picture), crate::neighbours::opens_in_packaged_app(&picture), "off, the folder comes back");
+    }
+
+    /// Issue 6130. The start itself is not tried here: it opens Windows' administrator question.
+    #[test]
+    fn a_program_by_its_path_can_start_as_administrator_a_store_app_cannot() {
+        assert!(can_run_elevated(r"C:\Windows\System32\notepad.EXE"));
+        assert!(can_run_elevated(r"C:\Program Files\An Editor\editor.exe"));
+        for other in [
+            "Microsoft.Paint_8wekyb3d8bbwe!App",
+            r"C:\Program Files\WindowsApps\Microsoft.Paint_11.2609.441.0_x64__8wekyb3d8bbwe\PaintApp\mspaint.exe",
+            r"C:\Users\me\AppData\Local\Microsoft\WindowsApps\notepad.exe",
+            r"C:\Windows\System32\shimgvw.dll",
+            "notepad.exe",
+            "",
+        ] {
+            assert!(!can_run_elevated(other), "{other}");
+        }
     }
 
     fn rule(exts: &[&str], programs: &[&str], double_click: bool) -> OpenRule {
