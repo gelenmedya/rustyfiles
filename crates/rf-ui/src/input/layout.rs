@@ -34,7 +34,7 @@ impl Metrics {
         let style = window.text_style();
         Self {
             font: style.font(), em: style.font_size.to_pixels(window.rem_size()), line: line_height(window, state.rows.is_some()),
-            color: if state.value.text.is_empty() { cx.global::<Theme>().text_secondary } else { style.color },
+            color: if state.value.text.is_empty() { Theme::of(window, cx).text_secondary } else { style.color },
             align: if window.is_layout_rtl() { gpui::mirrored_text_align(style.text_align) } else { style.text_align },
             scale: window.scale_factor(),
         }
@@ -524,7 +524,7 @@ impl Element for Text {
         if let Some((track, thumb)) = s.layout.as_ref().and_then(|l| l.thumb(s.scroll.y, s.rows)) {
             let held = s.thumb_grab.is_some();
             let width = (if held { scroll::ACTIVE } else { scroll::THUMB }).min(track.size.width);
-            let ink = cx.global::<Theme>().text_secondary.opacity(if held { 1. } else { scroll::REST_OPACITY });
+            let ink = Theme::of(window, cx).text_secondary.opacity(if held { 1. } else { scroll::REST_OPACITY });
             window.paint_quad(fill(thumb.bounds(track, width, true), ink).corner_radii(width / 2.));
         }
         if s.dragging {
@@ -559,7 +559,7 @@ impl Element for Text {
                 }
             });
         }
-        let selection = cx.global::<Theme>().selection();
+        let selection = Theme::of(window, cx).selection();
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             self.0.update(cx, |s, cx| {
                 let Some(l) = &s.layout else { return };

@@ -27,7 +27,10 @@ pub fn menu(text: SharedString, width: Pixels, compact: bool, cx: &mut App) -> A
 
 /// A preview that already observes its image cache can draw the card in its own view.
 pub fn card(cx: &App) -> Stateful<Div> {
-    let theme = cx.global::<Theme>();
+    card_of(cx.global::<Theme>())
+}
+
+fn card_of(theme: &Theme) -> Stateful<Div> {
     tokens::tooltip::card(div().id("rf-tooltip").role(Role::Tooltip))
         .font_family(theme.font_family.clone())
         .text_color(theme.text)
@@ -57,7 +60,7 @@ impl<E: IntoElement, F: FnMut(&App) -> E + 'static> Render for Tooltip<F> {
         }
         let width = card_width(window.viewport_size().width, self.menu.map(|m| m.0), window.rem_size());
         let style = if matches!(self.menu, Some((_, true))) { typography::CAPTION } else { typography::BODY };
-        let card = style.apply(card(cx)).max_w(width).child((self.content)(cx));
+        let card = style.apply(card_of(Theme::of(window, cx))).max_w(width).child((self.content)(cx));
         // Include the inset in GPUI's measured bounds even when the card is the root.
         div().p(INSET).child(card)
     }

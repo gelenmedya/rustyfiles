@@ -930,23 +930,14 @@ fn hash_of(s: &str) -> usize {
 
 struct DownloadsWindow {
     view: Entity<DownloadsView>,
-    /// The window's HyperGlass when the backdrop setting is Glass (it opens on Mica and turns see-through once the engine runs).
-    glass: crate::glass_watch::WindowGlass,
+    /// The window's material and HyperGlass (it opens on Mica and turns see-through once the engine runs), in the look chosen for it.
+    frame: crate::hd_look::Frame,
 }
 
 impl Render for DownloadsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let material = crate::theme::cleartype_material(WindowBackgroundAppearance::MicaBackdrop);
-        let p = Palette::for_window(window).on_material(material, window);
         // (follows the setting both ways: glass when it is Glass, its Mica back when it is not or the engine gives up)
-        self.glass.sync(
-            crate::theme::window_glass(),
-            p.dark,
-            material,
-            window,
-            cx,
-            |w: &mut DownloadsWindow| &mut w.glass,
-        );
+        let p = self.frame.follow(window, cx, |w: &mut DownloadsWindow| &mut w.frame.glass);
         v_flex()
             .relative()
             .size_full()
@@ -969,7 +960,7 @@ pub fn open_window(cx: &mut App) {
     if let Some(h) = cx.try_global::<OpenWindow>().and_then(|w| w.0)
         && h.update(cx, |w, window, _| {
             window.activate_window();
-            w.glass.notify_shown();
+            w.frame.glass.notify_shown();
         })
         .is_ok()
     {
@@ -993,7 +984,8 @@ pub fn open_window(cx: &mut App) {
         crate::glass::keep_out_of_capture(crate::look::window::hwnd_of(window));
         rf_win::menu_theme::follow(crate::look::window::hwnd_of(window));
         let view = cx.new(|cx| DownloadsView::new(true, cx));
-        cx.new(|_| DownloadsWindow { view, glass: Default::default() })
+        let frame = crate::hd_look::Frame::new(window, cx);
+        cx.new(|_| DownloadsWindow { view, frame })
     });
     cx.spawn(async move |cx| {
         let result = opened.await;

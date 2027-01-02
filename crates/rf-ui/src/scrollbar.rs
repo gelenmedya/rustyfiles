@@ -360,7 +360,7 @@ impl State {
         let dragging = self.grab.get().is_some();
         let visible = activity.visible(offset, always || hover || dragging, now);
         let active = over_thumb || dragging;
-        let theme = cx.global::<Theme>();
+        let theme = Theme::of(window, cx);
         let changing = (!always && activity.opacity.changing(visible)) || activity.expansion.changing(active);
         let animate = changing && !cx.reduce_motion() && (theme.animations)();
         let alpha = activity.opacity.sample(visible, now, animate && !always);

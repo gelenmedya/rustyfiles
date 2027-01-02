@@ -59,6 +59,7 @@ mod hyperdownload;
 #[cfg(windows)]
 mod hyperdrive;
 mod hd_history;
+mod hd_look;
 mod downloads_view;
 mod archive_dialog;
 mod archive_edits;

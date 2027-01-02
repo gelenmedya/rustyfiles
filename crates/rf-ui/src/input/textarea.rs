@@ -77,13 +77,13 @@ impl RenderOnce for Textarea {
         let state = self.state;
         let s = state.read(cx);
         debug_assert!(s.rows.is_some());
-        let mut frame = frame(&state, self.menu, cx).font_weight(typography::BODY.weight);
+        let mut frame = frame(&state, self.menu, window, cx).font_weight(typography::BODY.weight);
         if let Some(ink) = self.ink {
             frame = frame.text_color(ink);
         }
         let frame = match self.surface {
             Surface::Dialog { background, border } => {
-                let theme = cx.global::<Theme>();
+                let theme = Theme::of(window, cx);
                 let frame = frame.rounded(radius::SMALL).bg(background).border(BORDER)
                     .px(input::FIELD_X).py(space::SM);
                 if let Some(border) = border {
