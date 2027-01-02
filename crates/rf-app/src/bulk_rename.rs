@@ -85,8 +85,19 @@ fn card_width(name_w: f32, free: f32) -> f32 {
 
 /// The width of the longest of `names` in the list. Only the few with the most letters are measured: a selection can hold thousands.
 fn longest_name(names: &[String], window: &Window, cx: &App) -> f32 {
-    let mut longest: Vec<(usize, &String)> = names.iter().map(|n| (n.chars().count(), n)).collect();
-    longest.sort_unstable_by_key(|(len, _)| std::cmp::Reverse(*len));
+    // the eight longest by bytes, in one pass: counting the characters of every name and
+    // sorting them all to measure eight was the cost of opening on a huge selection. A name
+    // of many multi-byte characters can be passed over for a longer-bytes one; the card is
+    // sized by the widest measured either way.
+    let mut longest: Vec<(usize, &String)> = Vec::with_capacity(8);
+    for n in names {
+        if longest.len() == 8 && n.len() <= longest[7].0 {
+            continue;
+        }
+        let at = longest.partition_point(|(len, _)| *len >= n.len());
+        longest.insert(at, (n.len(), n));
+        longest.truncate(8);
+    }
     let mut style = window.text_style();
     style.font_family = cx.global::<rf_ui::Theme>().font_family.clone();
     style.font_weight = FontWeight::MEDIUM;
