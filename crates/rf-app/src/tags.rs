@@ -381,6 +381,19 @@ fn tag_color_dialog(id: u32, color: u32, window: &mut gpui::Window, cx: &mut gpu
     );
 }
 
+/// Each tag has one row in the sidebar. Both sections follow the order set with Move up and Move down.
+pub fn sidebar_defs(store: &TagStore, pinned: bool) -> Vec<rf_core::tags::TagDef> {
+    store.defs.iter().filter(|d| store.is_pinned(d.id) == pinned).cloned().collect()
+}
+
+pub fn set_pinned(id: u32, pin: bool, cx: &mut App) {
+    update(cx, |store| store.set_pinned(id, pin));
+    let section = if pin { "pinned" } else { "tags" };
+    if cx.global::<crate::settings::Settings>().sidebar_folded.iter().any(|k| k == section) {
+        crate::settings::update(cx, |s| s.sidebar_folded.retain(|k| k != section));
+    }
+}
+
 /// A right click on a tag in the sidebar or on Home: what Settings offers for it (issue 4932), plus clearing it from all files.
 /// `None`: the tag is gone meanwhile.
 pub fn sidebar_menu(id: u32, store: &TagStore) -> Option<Vec<crate::fluent_menu::Item>> {
@@ -390,7 +403,11 @@ pub fn sidebar_menu(id: u32, store: &TagStore) -> Option<Vec<crate::fluent_menu:
     // (the name as the list shows it: a tag the app came with is kept under its Turkish name, issue 320)
     let (shown, now) = (crate::i18n::td(&def.name), def.color);
     let has_items = !store.paths_with(id).is_empty();
+    let pinned = store.is_pinned(id);
+    let pin = if pinned { (t!("Kenar çubuğundan kaldır"), L::PinOff) } else { (t!("Kenar çubuğuna sabitle"), L::Pin) };
     Some(vec![
+        Item::action(pin.0, MenuIcon::Lucide(pin.1), move |_, cx| set_pinned(id, !pinned, cx)),
+        Item::Separator,
         Item::action(t!("Yeniden adlandır"), MenuIcon::Lucide(L::Pencil), move |window, cx| {
             name_dialog(Some((id, shown.to_string())), |_| {}, window, cx)
         }),
@@ -532,8 +549,26 @@ mod tests {
 #[cfg(test)]
 mod sidebar_tests {
     use super::{COLORS, sidebar_menu};
-    use crate::fluent_menu::{Item, Sub};
+    use crate::fluent_menu::{Item, MenuIcon, Sub};
+    use rf_ui::IconName as L;
     use rf_core::tags::TagStore;
+
+    #[test]
+    fn pinning_moves_a_tag_to_pinned_and_unpinning_puts_it_back() {
+        let mut store = TagStore::default();
+        let all = store.defs.clone();
+        let rows = |store: &TagStore, pinned| super::sidebar_defs(store, pinned);
+        store.set_pinned(3, true);
+        store.set_pinned(1, true);
+        assert_eq!(rows(&store, true), [all[0].clone(), all[2].clone()]);
+        assert!(rows(&store, false).iter().all(|d| d.id != 1 && d.id != 3));
+        let menu = sidebar_menu(3, &store).unwrap();
+        assert!(matches!(&menu[0], Item::Action { icon: MenuIcon::Lucide(L::PinOff), .. }));
+        store.set_pinned(3, false);
+        store.set_pinned(1, false);
+        assert!(rows(&store, true).is_empty());
+        assert_eq!(rows(&store, false), all);
+    }
 
     /// Issue 4932: a tag's row in the sidebar offers a new name, a colour (its own one ticked) and deleting; a tag that is gone has
     /// no menu.
@@ -545,6 +580,8 @@ mod sidebar_tests {
         assert!(matches!(
             &menu[..],
             [
+                Item::Action { icon: MenuIcon::Lucide(L::Pin), .. },
+                Item::Separator,
                 Item::Action { .. },
                 Item::Sub { .. },
                 Item::Separator,
@@ -561,7 +598,7 @@ mod sidebar_tests {
             &with_items[..],
             [.., Item::Separator, Item::Action { enabled: true, .. }, Item::Action { .. }]
         ));
-        let Item::Sub { items: Sub::Items(colors), .. } = &menu[1] else { panic!("the colours are a submenu") };
+        let Item::Sub { items: Sub::Items(colors), .. } = &menu[3] else { panic!("the colours are a submenu") };
         let ticked: Vec<usize> = colors.iter().enumerate().filter(|(_, i)| matches!(i, Item::Action { checked: true, .. })).map(|(n, _)| n).collect();
         // (the ready colours, a line and "My own colour")
         assert_eq!((colors.len(), ticked), (COLORS.len() + 2, vec![2]));

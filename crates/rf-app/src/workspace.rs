@@ -12001,7 +12001,7 @@ impl Workspace {
         let gap = if windows_theme { 4. } else { 8. };
         // the text's width in the sidebar that comes out of the rail: what stands beside it there is the icon, the gap and the insets
         let peek_text_w = (self.sidebar_w - (RAIL_W + icon_px) / 2. - gap - if windows_theme { 8. + crate::settings::text_rem() / 2. } else { crate::settings::text_rem() }).max(0.);
-        let pin_target = if pin_indicator && !rail && windows_theme && (target.path().is_some() || matches!(target, Location::RecycleBin)) {
+        let pin_target = if pin_indicator && !rail && windows_theme && (target.path().is_some() || matches!(target, Location::RecycleBin | Location::Tag(_))) {
             Some(target.clone())
         } else {
             None
@@ -12175,6 +12175,8 @@ impl Workspace {
                             cx.stop_propagation();
                             if let Some(path) = location.path() {
                                 this.confirm_unpin(path.to_path_buf(), pin_title.clone(), window, cx);
+                            } else if let Location::Tag(id) = location {
+                                crate::tags::set_pinned(id, false, cx);
                             } else if matches!(location, Location::RecycleBin) {
                                 crate::settings::update(cx, |s| s.sidebar_recycle_place = crate::settings::SidebarRecyclePlace::Bottom);
                             }
@@ -12482,6 +12484,21 @@ impl Workspace {
         Some(list.into_any_element())
     }
 
+    fn sidebar_tag(&self, d: rf_core::tags::TagDef, cur: &Location, pinned: bool, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let loc = Location::Tag(d.id);
+        let color = crate::tags::color(d.color);
+        let name = crate::i18n::td(&d.name);
+        let row = div()
+            .id(("sb-tag-wrap", d.id as usize))
+            .when(cx.global::<crate::settings::Settings>().windows_file_explorer_theme, |d| d.flex_shrink_0())
+            .when(self.has_bookmarks_bar(cx), |row| {
+                let drag = TagDrag { bookmark: crate::bookmarks::Bookmark::for_tag(&d), title: name.clone().into(), color };
+                row.on_drag(drag, |d: &TagDrag, _, _, cx| cx.new(|_| d.clone()))
+            });
+        let active = *cur == loc;
+        row.child(self.sidebar_item(("sb-tag", d.id as usize).into(), L::Tag, color, name, loc, active, pinned, None, p, cx, &[]))
+    }
+
     fn render_sidebar(&mut self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         // (the places' rows are recorded again as they are made, for the keyboard of Tab's round: see `sidebar_key`)
         self.sidebar_kb_rows.borrow_mut().clear();
@@ -12734,6 +12751,12 @@ impl Workspace {
             );
             // (beside the pin's box and not in it: a drag of a folder in the branch is not a drag of the pin)
             head = head.children(branch.flatten().map(|b| div().id(("sb-pin-tree", i)).w_full().flex_shrink_0().child(b)));
+        }
+        // Tags open a tag view. Keep them out of the folder paths used for drops and the folder tree.
+        if places_loaded && !pins_folded {
+            for d in crate::tags::sidebar_defs(&cx.global::<crate::tags::Tags>().0, true) {
+                head = head.child(self.sidebar_tag(d, &cur, true, p, cx));
+            }
         }
         // HyperDownload, when the user pinned it: right under the pinned folders
         if hd_top {
@@ -13168,7 +13191,6 @@ impl Workspace {
         // The tags are known at once, the pins and drives above them a moment later: drawn before those, the coloured tag rows stood
         // at the top of the sidebar for the first 90 ms of a cold start and then jumped down (seen frame by frame:
         // a red and blue flash when a folder is opened with the app closed). They wait for the places.
-        let tag_defs = if shown("tags") && places_loaded { cx.global::<crate::tags::Tags>().0.defs.clone() } else { Vec::new() };
         if shown("tags") && places_loaded {
             // (the heading stays without a single tag: its + is where the next one is made, issue 4932)
             let add = (!rail).then(|| {
@@ -13198,36 +13220,11 @@ impl Workspace {
                     .into_any_element()
             });
             col = col.child(self.sidebar_fold_with(header(t!("Etiketler")), t!("Etiketler"), "tags", folded("tags"), rail, add, p, cx));
-        }
-        let tag_defs = if folded("tags") { Vec::new() } else { tag_defs };
-        let has_bar = self.has_bookmarks_bar(cx);
-        for d in tag_defs {
-            let loc = Location::Tag(d.id);
-            let active = cur == loc;
-            let color = crate::tags::color(d.color);
-            let name = crate::i18n::td(&d.name);
-            let drag = TagDrag { bookmark: crate::bookmarks::Bookmark::for_tag(&d), title: name.clone().into(), color };
-            let item = self.sidebar_item(
-                ("sb-tag", d.id as usize).into(),
-                L::Tag,
-                color,
-                name,
-                loc,
-                active,
-                false,
-                None,
-                p,
-                cx,
-                &[],
-            );
-            col = col.child(
-                div()
-                    .id(("sb-tag-wrap", d.id as usize))
-                    .when(explorer_look, |d| d.flex_shrink_0())
-                    // onto the bookmarks bar, where it becomes a bookmark (issue 2549)
-                    .when(has_bar, |d| d.on_drag(drag, |d: &TagDrag, _, _, cx| cx.new(|_| d.clone())))
-                    .child(item),
-            );
+            if !folded("tags") {
+                for d in crate::tags::sidebar_defs(&cx.global::<crate::tags::Tags>().0, false) {
+                    col = col.child(self.sidebar_tag(d, &cur, false, p, cx));
+                }
+            }
         }
         col = col.child(div().h(px(if extra_compact { 4. } else { 8. })).when(explorer_look, |d| d.flex_shrink_0()));
         // HyperDownload and the Recycle Bin: at the bottom above Settings, in the list under the tags, or the Recycle Bin pinned
