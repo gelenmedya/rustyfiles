@@ -179,6 +179,36 @@ enum MenuActions {
                 NSWorkspace.shared.open(urls, withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
             }
         }
+        b.separator()
+        addShowInFinder(urls, b)
+    }
+
+    // MARK: Show in Finder
+
+    static func addShowInFinder(_ urls: [URL], _ b: MenuBuilder) {
+        b.add(String(localized: "Show in Finder"), "external-link") { showInFinder(urls) }
+    }
+
+    /// Shows the items in Finder, selected in their folders. The self-test puts its own here, so that no Finder window opens.
+    static var showInFinder: ([URL]) -> Void = { urls in
+        let config = NSWorkspace.OpenConfiguration()
+        config.appleEvent = revealEvent(urls)
+        config.addsToRecentItems = false
+        // Finder by its path: activateFileViewerSelecting goes to the default file manager, which can be rustyfiles itself
+        NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app", isDirectory: true), configuration: config) { _, error in
+            guard let text = error?.localizedDescription else { return }
+            DispatchQueue.main.async { AppDelegate.shared.frontController?.showError(text) }
+        }
+    }
+
+    /// The event macOS sends the default file manager to show items (RevealHandler answers it here).
+    static func revealEvent(_ urls: [URL]) -> NSAppleEventDescriptor {
+        let list = NSAppleEventDescriptor.list()
+        for u in urls { list.insert(NSAppleEventDescriptor(fileURL: u), at: 0) } // 0: at the end
+        let event = NSAppleEventDescriptor(eventClass: AEEventClass(kAEMiscStandards), eventID: AEEventID(kAEMakeObjectsVisible),
+                                           targetDescriptor: nil, returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
+        event.setParam(list, forKeyword: keyDirectObject)
+        return event
     }
 
     // MARK: Tags (Finder's own tags)
