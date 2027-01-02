@@ -1894,6 +1894,12 @@ pub fn main() {
     // Not for a test copy that runs beside the real app.
     if args().nth(1).as_deref() == Some(background::START_ARG) && std::env::var_os("RUSTYFILES_MULTI_INSTANCE").is_none() {
         let age = rf_win::process_age_ms();
+        // (Explorer first: started before its desktop was there, the Dock left some PCs without Explorer's desktop, Win+R and the
+        // user's start-up programs, see `wait_for_explorers_desktop`)
+        #[cfg(windows)]
+        if let Some(waited) = rf_win::shell_switch::wait_for_explorers_desktop(std::time::Duration::from_secs(30)) {
+            log::info!(target: "rustyfiles::start", "sign-in start: waited {} ms for Explorer's desktop", waited.as_millis());
+        }
         let started = dock::control::start_early(&settings::Settings::load());
         let after_explorer = rf_win::explorer_age_ms().map(|e| e.saturating_sub(rf_win::process_age_ms()));
         log::info!(
