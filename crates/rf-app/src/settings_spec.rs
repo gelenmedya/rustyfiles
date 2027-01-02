@@ -710,6 +710,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("reuse_existing_tab", Some(TabsOpening), Top),
     p("open_folders_in_new_tab", Some(TabsOpening), Top),
     p("sidebar_in_new_tab", Some(TabsOpening), Top),
+    p("settings_open_overview", Some(TabsOpening), Top),
     p("bookmarks_in_new_tab", Some(TabsOpening), Top),
     p("pages_in_new_tab", Some(TabsOpening), Top),
     p("settings_sections", Some(TabsOpening), Top),
@@ -1671,6 +1672,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("rename_keep_caret", "↑ ve ↓ ile adlar arasında geçerken imlecin yerini koru", Shown::Switch),
     ("bookmarks_in_new_tab", "Yer imlerini yeni sekmede aç", Shown::Switch),
     ("sidebar_in_new_tab", "Kenar çubuğundakileri yeni sekmede aç", Shown::Switch),
+    ("settings_open_overview", "Ayarlar hep Genel bakış ile açılsın", Shown::Switch),
     ("search_as_you_type", "Yazarken alt klasörlerde de ara", Shown::Switch),
     ("quick_search_win_key", "Windows tuşu HyperSearch'ü açsın", Shown::Switch),
     // (issue 6082: the rows that were drawn with no name here, so the Changed list only counted them. The fields of one row share its

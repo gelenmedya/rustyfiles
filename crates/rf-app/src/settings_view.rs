@@ -129,6 +129,8 @@ struct Ui {
     /// The title of the row a `--settings=…#id` link named ([`open_link`]), marked at the next draw: the mark needs the window, which
     /// the link, coming from another process or the command line, does not have.
     link: Option<String>,
+    /// A page was asked for since Settings was last drawn (a link, a notice, `--settings=<page>`): [`entered`] leaves it.
+    asked: bool,
     /// The Overview was opened: its search box takes the keys at the next draw (design 4.10, "focused on open").
     focus_search: bool,
     /// The search's filter chip that is on (M29): with an empty box it lists what it keeps (Changed: the Changed view), with a query
@@ -183,7 +185,7 @@ fn ui(cx: &mut App) -> &mut Ui {
         let last = cx.try_global::<Settings>().map(|s| s.settings_page.clone()).unwrap_or_default();
         let at = nav::place_from_arg(&last).place.filter(|p| p.sub.is_some_and(nav::on_this_system)).unwrap_or(Place::sub(Sub::Overview));
         let focus_search = at.sub == Some(Sub::Overview);
-        cx.set_global(Ui { at, trail: Vec::new(), query_now: String::new(), result_for: None, open: HashSet::new(), opened_by_switch: HashSet::new(), search: None, shortcut_box: None, shortcut_filter: ShortcutFilter::default(), hg_focus: Vec::new(), pane_w: 0.0, searched: None, collected_cache: None, link: None, focus_search, filter: None, filter_page: None, open_cats: HashSet::from([at.cat]) });
+        cx.set_global(Ui { at, trail: Vec::new(), query_now: String::new(), result_for: None, open: HashSet::new(), opened_by_switch: HashSet::new(), search: None, shortcut_box: None, shortcut_filter: ShortcutFilter::default(), hg_focus: Vec::new(), pane_w: 0.0, searched: None, collected_cache: None, link: None, asked: false, focus_search, filter: None, filter_page: None, open_cats: HashSet::from([at.cat]) });
     }
     cx.global_mut::<Ui>()
 }
@@ -985,6 +987,7 @@ pub fn open_place(place: Place, cx: &mut App) {
     let from = (ui(cx).at, PAGE_SCROLL.with(|s| s.borrow().as_ref().map_or(px(0.), |s| s.offset().y)));
     show_place(place, cx);
     let u = ui(cx);
+    u.asked = true;
     if u.at != from.0 {
         remember(&mut u.trail, from);
     }
@@ -1038,9 +1041,22 @@ fn show_place(place: Place, cx: &mut App) {
     ui(cx).shortcut_box = None;
 }
 
+/// Whether opening Settings goes to the Overview (`on`: the setting) instead of the page shown last or the one `asked` for.
+fn starts_on_overview(on: bool, asked: bool) -> bool {
+    on && !asked
+}
+
 /// A tab goes to Settings (not one that shows it already and comes to the front): the shortcut list is whole again. The box is
 /// also made anew for this window: the one it was made in may be closed.
 pub(crate) fn entered(cx: &mut App) {
+    let on = cx.try_global::<Settings>().is_some_and(|s| s.settings_open_overview);
+    if starts_on_overview(on, ui(cx).asked) {
+        // (a search left in the box would show its results in the Overview's place; the box is made anew at the draw)
+        let u = ui(cx);
+        u.search = None;
+        u.query_now.clear();
+        show_place(Place::sub(Sub::Overview), cx);
+    }
     ui(cx).shortcut_box = None;
     // (Back in Settings goes through the pages of this visit, then out of it)
     ui(cx).trail.clear();
@@ -2082,6 +2098,7 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
             open_place(Place::cat(cat), cx);
         }
     }
+    ui(cx).asked = false;
     let at = ui(cx).at;
     let page = at.sub.and_then(old_page_of);
     PAGE_SCROLL.with(|h| *h.borrow_mut() = Some(scroll.clone()));
@@ -3382,6 +3399,13 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         t!("Kenar çubuğundakileri yeni sekmede aç"),
         Some(t!("Kenar çubuğundaki bir yere ya da klasör ağacındaki bir klasöre tıklamak onu öndeki sekmenin yerine yeni bir sekmede açar.")),
         sw("sidebar-newtab", p, s.sidebar_in_new_tab, |s, v| s.sidebar_in_new_tab = v),
+    ));
+    v.push(card(
+        p,
+        L::Grid2x2,
+        t!("Ayarlar hep Genel bakış ile açılsın"),
+        Some(t!("Kapalıyken Ayarlar en son bakılan sayfada açılır. Belirli bir ayara giden bağlantılar yine o ayarı açar.")),
+        sw("settings-open-overview", p, s.settings_open_overview, |s, v| s.settings_open_overview = v),
     ));
     v.push(card(
         p,
@@ -12359,6 +12383,15 @@ mod placement_tests {
         // a box cleared since a result was picked: that pick is over
         assert_eq!(super::result_for_now("", Some("kopya")), None);
         assert_eq!(super::result_for_now("kopya", Some("kopya")).as_deref(), Some("kopya"));
+    }
+
+    /// Discussion 8323: off by default, and a link to a page still opens that page.
+    #[test]
+    fn settings_opens_on_the_overview_only_when_chosen_and_no_page_was_asked_for() {
+        use super::starts_on_overview;
+        assert!(!starts_on_overview(crate::settings::Settings::default().settings_open_overview, false));
+        assert!(starts_on_overview(true, false));
+        assert!(!starts_on_overview(true, true));
     }
 
     /// Back takes the newest page of the trail, with its scroll; a very long visit keeps its newest pages.

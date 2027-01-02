@@ -4541,6 +4541,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Ekran alıntısı (rustyfiles'ın kendi)", "Screen snip (rustyfiles' own)"),
     // the Overview (settings redesign, M26)
     ("Genel bakış", "Overview"),
+    ("Ayarlar hep Genel bakış ile açılsın", "Always open Settings on the Overview"),
+    ("Kapalıyken Ayarlar en son bakılan sayfada açılır. Belirli bir ayara giden bağlantılar yine o ayarı açar.", "When off, Settings opens on the page you last looked at. Links to a certain setting still open that setting."),
     ("En çok sorulan ayarlar, son değişiklikler ve özellikler", "The most asked settings, the last changes and the features"),
     ("En çok sorulanlar", "Most asked"),
     ("Ana özellikler", "Features"),
