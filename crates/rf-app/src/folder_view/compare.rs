@@ -643,11 +643,10 @@ pub(crate) fn check_contents(first: &Entity<FolderView>, second: &Entity<FolderV
         panecompare::content_pairs(&li, &ri, known)
     };
     if pairs.is_empty() {
-        crate::prompt::show(
+        crate::prompt::notice(
+            crate::prompt::Tone::Info,
             t!("Okunacak dosya yok"),
-            Some(t!("İki panelde adı, boyutu ve tarihi aynı olan dosyaların hepsi zaten karşılaştırıldı ya da böyle dosya yok.").to_string()),
-            None,
-            vec![crate::prompt::Button::new(t!("Tamam"), crate::prompt::Kind::Primary, |_, _, _| Ok(()))],
+            t!("İki panelde adı, boyutu ve tarihi aynı olan dosyaların hepsi zaten karşılaştırıldı ya da böyle dosya yok.").to_string(),
             window,
             cx,
         );

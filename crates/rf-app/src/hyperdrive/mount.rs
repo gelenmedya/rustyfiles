@@ -190,7 +190,7 @@ fn choose(generation: u64, name: String, window: &mut Window, cx: &mut App) {
             if current(generation).is_err() || prompt::active_id(cx).is_some() { return; }
             let saved = cx.global::<crate::settings::Settings>().hyperdrive_letters.get(&name).copied();
             let Some(preferred) = suggested(saved, &free) else {
-                return prompt::notice(title(), t!("Boş sürücü harfi yok.").into(), window, cx);
+                return prompt::notice(prompt::Tone::Warning, title(), t!("Boş sürücü harfi yok.").into(), window, cx);
             };
             let access = Rc::new(Cell::new(0));
             let choice = Choice {

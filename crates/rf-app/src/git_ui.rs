@@ -356,7 +356,7 @@ fn delete_branch_dialog(view: View, root: PathBuf, branch: String, force: bool, 
 }
 
 fn error_dialog(title: &str, message: String, window: &mut Window, cx: &mut App) {
-    prompt::show(title.to_string(), Some(crate::i18n::td(&message)), None, vec![Button::new(t!("Tamam"), Kind::Primary, |_, _, _| Ok(()))], window, cx);
+    prompt::notice(prompt::Tone::Error, title.to_string(), crate::i18n::td(&message), window, cx);
 }
 
 fn new_branch_dialog(view: View, root: PathBuf, window: &mut Window, cx: &mut App) {

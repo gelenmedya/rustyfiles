@@ -324,10 +324,10 @@ impl DownloadsView {
         }
         let me = cx.entity().downgrade();
         let what = format!("\"{}\"", rf_core::history::display_name(&path));
-        crate::prompt::show(
+        crate::prompt::show_with_symbol(
+            L::Trash,
             t!("Geri dönüşüm kutusuna taşınsın mı?"),
             Some(format!("{what} {}", t!("geri dönüşüm kutusuna taşınacak."))),
-            None,
             vec![
                 crate::prompt::Button::new(t!("Sil"), crate::prompt::Kind::Primary, move |_, _, cx| {
                     crate::status_center::delete(cx, vec![path.clone()], false);

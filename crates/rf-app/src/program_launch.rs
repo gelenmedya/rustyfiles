@@ -198,7 +198,7 @@ pub(crate) fn launch(program: PathBuf, arguments: Vec<Arg>, folder: Option<PathB
 }
 
 pub(crate) fn launch_error(error: anyhow::Error, window: &mut Window, cx: &mut App) {
-    crate::prompt::notice(tx("Program başlatılamadı", "Could not start the program"), error.to_string(), window, cx);
+    crate::prompt::notice(crate::prompt::Tone::Error, tx("Program başlatılamadı", "Could not start the program"), error.to_string(), window, cx);
 }
 
 #[cfg(test)]

@@ -1528,7 +1528,7 @@ fn confirm_overwrite(target: PathBuf, window: &mut Window, cx: &mut Context<Work
 }
 
 fn tell(msg: &str, window: &mut Window, cx: &mut App) {
-    crate::prompt::show(msg.to_string(), None, None, vec![crate::prompt::Button::new(t!("Tamam"), crate::prompt::Kind::Primary, |_, _, _| Ok(()))], window, cx);
+    crate::prompt::notice(crate::prompt::Tone::Warning, msg.to_string(), String::new(), window, cx);
 }
 
 /// The gap in the bottom row and the least width of its two buttons, in a strip `strip_w` wide: the usual ones while the row has

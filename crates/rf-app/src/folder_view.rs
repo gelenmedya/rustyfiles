@@ -7250,7 +7250,7 @@ impl FolderView {
         let Some(p) = own_layout_key(self.location()) else { return };
         let n = crate::layouts::subfolder_override_count(&p, cx);
         if n == 0 {
-            crate::prompt::notice(t!("Varsayılanı alt klasörlerde kullan"), t!("Bu varsayılanı engelleyen kayıtlı bir alt klasör düzeni yok.").to_string(), window, cx);
+            crate::prompt::notice(crate::prompt::Tone::Info, t!("Varsayılanı alt klasörlerde kullan"), t!("Bu varsayılanı engelleyen kayıtlı bir alt klasör düzeni yok.").to_string(), window, cx);
             return;
         }
         let message = crate::organizer::plural(

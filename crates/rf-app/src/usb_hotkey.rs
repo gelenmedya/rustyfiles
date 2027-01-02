@@ -210,11 +210,11 @@ fn act(cx: &mut App, removable: Vec<(char, String)>) {
     }
 }
 
-/// Shows the answer in the first open main window, as the sidebar's eject does; with no window open (the app running in
+/// Shows why it failed in the first open main window, as the sidebar's eject does; with no window open (the app running in
 /// the background) there is nothing to draw it in, so the log keeps it.
 fn notice(title: &'static str, message: String, cx: &mut App) {
     if let Some((handle, _)) = crate::workspace::open_workspaces(cx).into_iter().next() {
-        let _ = handle.update(cx, |_, window, cx| crate::prompt::notice(title, message, window, cx));
+        let _ = handle.update(cx, |_, window, cx| crate::prompt::notice(crate::prompt::Tone::Error, title, message, window, cx));
     } else {
         log::warn!("usb stop hotkey: no window to show the notice in: {message}");
     }

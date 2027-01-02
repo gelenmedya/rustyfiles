@@ -77,6 +77,7 @@ pub type MakeBody = Box<dyn FnOnce(Rc<dyn Fn(&mut Window, &mut App)>, &mut Windo
 
 pub struct DialogView {
     title: SharedString,
+    mark: Option<Mark>,
     message: Option<SharedString>,
     error: Option<SharedString>,
     input: Option<Entity<InputState>>,
@@ -124,6 +125,47 @@ pub struct Rich {
     pub list: Option<(SharedString, Vec<(IconName, SharedString, SharedString)>)>,
 }
 
+/// What a [`notice`] tells, seen in the symbol by its title. `Info`: nothing is wrong. `Warning`: it cannot be done now, or a part was
+/// left out. `Error`: it was tried and it failed.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Tone {
+    Info,
+    Warning,
+    Error,
+}
+
+impl Tone {
+    fn symbol(self) -> IconName {
+        match self {
+            Tone::Info => IconName::Info,
+            Tone::Warning => IconName::TriangleAlert,
+            Tone::Error => IconName::CircleX,
+        }
+    }
+
+    fn color(self, p: &Palette) -> Hsla {
+        match self {
+            Tone::Info => p.accent,
+            Tone::Warning => symbol_color(p.dark),
+            Tone::Error => p.danger,
+        }
+    }
+}
+
+/// What a plain dialog has beside its texts (a [`Rich`] one has its own): the small symbol in the title's line (a question's is in the
+/// colour of a warning), and the line of what it is about (see [`show_about`]).
+struct Mark {
+    symbol: IconName,
+    tone: Tone,
+    item: Option<(IconName, SharedString, SharedString)>,
+}
+
+impl From<IconName> for Mark {
+    fn from(symbol: IconName) -> Self {
+        Self { symbol, tone: Tone::Warning, item: None }
+    }
+}
+
 /// The dialog on show: the window it belongs to, the dialog, the focus to give back, and its own window when it has one.
 struct Host(Option<(AnyWindowHandle, Entity<DialogView>, Option<FocusHandle>, Option<AnyWindowHandle>)>);
 impl Global for Host {}
@@ -140,6 +182,26 @@ pub fn show(
     show_with(title, message, input, Vec::new(), buttons, window, cx)
 }
 
+/// [`show`] with a small symbol in the title's line, for a question that should be told from the others at a glance (a delete).
+pub fn show_with_symbol(symbol: IconName, title: impl Into<SharedString>, message: Option<String>, buttons: Vec<Button>, window: &mut Window, cx: &mut App) {
+    show_inner(title, Some(symbol.into()), message, None, false, false, Vec::new(), Vec::new(), buttons, None, None, None, None, window, cx)
+}
+
+/// [`show_with_symbol`] about one thing, named in a line of its own over the message: its icon, what it is, and a small text after it.
+#[allow(clippy::too_many_arguments)]
+pub fn show_about(
+    symbol: IconName,
+    item: (IconName, SharedString, SharedString),
+    title: impl Into<SharedString>,
+    message: Option<String>,
+    buttons: Vec<Button>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let mark = Mark { symbol, tone: Tone::Warning, item: Some(item) };
+    show_inner(title, Some(mark), message, None, false, false, Vec::new(), Vec::new(), buttons, None, None, None, None, window, cx)
+}
+
 /// `show` plus option rows under the text box.
 pub fn show_with(
     title: impl Into<SharedString>,
@@ -150,14 +212,14 @@ pub fn show_with(
     window: &mut Window,
     cx: &mut App,
 ) {
-    show_inner(title, message, input, false, false, choices, Vec::new(), buttons, None, None, None, None, window, cx)
+    show_inner(title, None, message, input, false, false, choices, Vec::new(), buttons, None, None, None, None, window, cx)
 }
 
 /// Like [`show`], with a multiline text box instead of a single-line one (several addresses, one per line). Enter adds a line; the
 /// main button saves.
 #[cfg(windows)]
 pub fn show_multiline(title: impl Into<SharedString>, message: Option<String>, input: Option<(String, String)>, buttons: Vec<Button>, window: &mut Window, cx: &mut App) {
-    show_inner(title, message, input, false, true, Vec::new(), Vec::new(), buttons, None, None, None, None, window, cx)
+    show_inner(title, None, message, input, false, true, Vec::new(), Vec::new(), buttons, None, None, None, None, window, cx)
 }
 
 /// `show_with` plus check boxes under the option rows and a side button left of the buttons (a conversion dialog's "keep these as
@@ -173,12 +235,12 @@ pub fn show_with_checks(
     window: &mut Window,
     cx: &mut App,
 ) {
-    show_inner(title, message, None, false, false, choices, checks, buttons, None, side, None, None, window, cx)
+    show_inner(title, None, message, None, false, false, choices, checks, buttons, None, side, None, None, window, cx)
 }
 
 /// A dialog whose controls under the message are a view of the caller's ([`Body`]); its buttons read what they need from it.
 pub fn show_form(title: impl Into<SharedString>, message: Option<String>, body: MakeBody, buttons: Vec<Button>, window: &mut Window, cx: &mut App) {
-    show_inner(title, message, None, false, false, Vec::new(), Vec::new(), buttons, None, None, Some(body), None, window, cx)
+    show_inner(title, None, message, None, false, false, Vec::new(), Vec::new(), buttons, None, None, Some(body), None, window, cx)
 }
 
 /// Whether a dialog is up. Showing another one would put it away, unanswered.
@@ -197,9 +259,11 @@ fn gives_back<T>(waiting: Option<Option<T>>, now: Option<T>) -> Option<T> {
     waiting.unwrap_or(now)
 }
 
-/// A plain notice with one button.
-pub fn notice(title: impl Into<SharedString>, message: String, window: &mut Window, cx: &mut App) {
-    show(title, Some(message), None, vec![Button::new(crate::t!("Tamam"), Kind::Primary, |_, _, _| Ok(()))], window, cx)
+/// A notice with one button, its [`Tone`] by the title. An empty message is left out: the title says it all.
+pub fn notice(tone: Tone, title: impl Into<SharedString>, message: String, window: &mut Window, cx: &mut App) {
+    let mark = Mark { symbol: tone.symbol(), tone, item: None };
+    let ok = vec![Button::new(crate::t!("Tamam"), Kind::Primary, |_, _, _| Ok(()))];
+    show_inner(title, Some(mark), (!message.is_empty()).then_some(message), None, false, false, Vec::new(), Vec::new(), ok, None, None, None, None, window, cx)
 }
 
 /// A yes/no question. The receiver gets `true` for "Evet" and `false` for "Hayır"; Escape, or a dialog put away some other way,
@@ -236,26 +300,28 @@ pub fn pick_rich(
     window: &mut Window,
     cx: &mut App,
 ) -> futures::channel::oneshot::Receiver<usize> {
-    pick_rich_inner(title, message, rich, labels, None, window, cx)
+    pick_rich_inner(title, None, message, rich, labels, None, window, cx)
 }
 
-/// [`pick_rich`] with an explicit default button (the one Enter presses and "Snap To" points at), for a question whose
-/// destructive button must not be the default: `pick_rich` makes the first `Danger` button the default.
-pub fn pick_rich_with_default(
+/// [`pick_rich`] in the plain layout with a small symbol in the title's line, and with an explicit default button (the one Enter
+/// presses and "Snap To" points at), for a question whose destructive button must not be the default: `pick_rich` makes the first
+/// `Danger` button the default.
+pub fn pick_with_default(
+    symbol: IconName,
     title: impl Into<SharedString>,
     message: String,
-    rich: Option<Rich>,
     labels: Vec<(SharedString, Kind)>,
     default_ix: usize,
     window: &mut Window,
     cx: &mut App,
 ) -> futures::channel::oneshot::Receiver<usize> {
-    pick_rich_inner(title, message, rich, labels, Some(default_ix), window, cx)
+    pick_rich_inner(title, Some(symbol), message, None, labels, Some(default_ix), window, cx)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn pick_rich_inner(
     title: impl Into<SharedString>,
+    symbol: Option<IconName>,
     message: String,
     rich: Option<Rich>,
     labels: Vec<(SharedString, Kind)>,
@@ -278,18 +344,19 @@ fn pick_rich_inner(
             })
         })
         .collect();
-    show_inner(title, Some(message), None, false, false, Vec::new(), Vec::new(), buttons, rich, None, None, default, window, cx);
+    show_inner(title, symbol.map(Mark::from), Some(message), None, false, false, Vec::new(), Vec::new(), buttons, rich, None, None, default, window, cx);
     rx
 }
 
 /// A dialog whose text box hides what is typed (passwords).
 pub fn show_secret(title: impl Into<SharedString>, message: Option<String>, placeholder: String, buttons: Vec<Button>, window: &mut Window, cx: &mut App) {
-    show_inner(title, message, Some((String::new(), placeholder)), true, false, Vec::new(), Vec::new(), buttons, None, None, None, None, window, cx)
+    show_inner(title, None, message, Some((String::new(), placeholder)), true, false, Vec::new(), Vec::new(), buttons, None, None, None, None, window, cx)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn show_inner(
     title: impl Into<SharedString>,
+    mark: Option<Mark>,
     message: Option<String>,
     input: Option<(String, String)>,
     masked: bool,
@@ -307,7 +374,7 @@ fn show_inner(
     crate::hover_tip::dismiss(cx);
     let waiting = is_open_over(window, cx).then(|| cx.global::<Host>().0.as_ref().and_then(|h| h.2.clone()));
     let restore = gives_back(waiting, window.focused(cx));
-    let parts = Parts { title: title.into(), message, input, masked, multiline, choices, checks, buttons, rich, side, body, default };
+    let parts = Parts { title: title.into(), mark, message, input, masked, multiline, choices, checks, buttons, rich, side, body, default };
     // on HyperGlass the dialog is a window of its own on the same glass: a dialog drawn inside the window can
     // only be a plain card over it. The same when the window could not hold a card above other programs' windows:
     // the desktop's cover window is below every one of them, so a delete asked there would sink under whatever
@@ -369,6 +436,7 @@ pub(crate) fn origin_in_sight(width: f32, height: f32, window: &Window, cx: &App
 /// What a dialog is made of (see [`show_inner`]).
 struct Parts {
     title: SharedString,
+    mark: Option<Mark>,
     message: Option<String>,
     input: Option<(String, String)>,
     masked: bool,
@@ -488,7 +556,7 @@ const PLAIN_W: f32 = 440.;
 const RICH_W: f32 = 520.;
 
 fn make_view(parts: Parts, owner: Option<AnyWindowHandle>, window: &mut Window, cx: &mut App) -> Entity<DialogView> {
-    let Parts { title, message, input, masked, multiline, choices, checks, buttons, rich, side, body, default } = parts;
+    let Parts { title, mark, message, input, masked, multiline, choices, checks, buttons, rich, side, body, default } = parts;
     cx.new(|cx| {
         let me: WeakEntity<DialogView> = cx.weak_entity();
         let body = body.map(|make| {
@@ -543,6 +611,7 @@ fn make_view(parts: Parts, owner: Option<AnyWindowHandle>, window: &mut Window, 
         let snap_ix = main.or(if buttons.is_empty() { None } else { Some(0) });
         DialogView {
             title: title.into(),
+            mark,
             message: message.map(Into::into),
             error: None,
             input,
@@ -942,7 +1011,7 @@ impl Render for DialogView {
                     }))
                     .when(self.rich.is_none(), |d| d.child(
                         div().flex_shrink_0().px_6().pt_6().map(|d| if title_only { d.pb_6() } else { d.pb_3() })
-                            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(self.title.clone())),
+                            .child(title_line(self.mark.as_ref().map(|m| (m.symbol, m.tone)), &self.title, &p)),
                     ))
                     .when(self.rich.is_none() && !title_only, |d| d.child(
                         v_flex()
@@ -951,7 +1020,19 @@ impl Render for DialogView {
                             .px_6()
                             .pb_6()
                             .gap_3()
-                            .children(self.message.clone().map(|m| div().text_sm().text_color(p.text_secondary).child(m)))
+                            .children(self.mark.as_ref().and_then(|m| m.item.clone()).map(|(icon, name, note)| {
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(Icon::new(icon).size(icon::MD).text_color(p.accent))
+                                    // (a long name takes a second line: it tells one question from another)
+                                    .child(div().min_w_0().text_sm().font_weight(FontWeight::SEMIBOLD).child(name))
+                                    .child(div().flex_shrink_0().whitespace_nowrap().text_xs().text_color(p.text_secondary).child(note))
+                            }))
+                            .children(self.message.clone().map(|m| match self.mark {
+                                Some(_) => paragraphs(&m, &p),
+                                None => div().text_sm().text_color(p.text_secondary).child(m),
+                            }))
                             .children(self.input.as_ref().map(|i| text_box(i, self.masked, None, if self.error.is_some() { p.danger } else { p.accent }, &p)))
                             .children(self.textarea.as_ref().map(|t| {
                                 let border = if self.error.is_some() { p.danger } else { p.accent };
@@ -1034,6 +1115,20 @@ pub(crate) fn text_box(i: &Entity<InputState>, masked: bool, suffix: Option<AnyE
         .when_some(suffix, |d, s| d.suffix(s))
 }
 
+/// The title's line, with its symbol when it has one. The symbol is lower than the text, so the line is no taller for it.
+fn title_line(symbol: Option<(IconName, Tone)>, title: &SharedString, p: &Palette) -> impl IntoElement {
+    h_flex()
+        .gap_2()
+        .items_center()
+        .children(symbol.map(|(s, tone)| Icon::new(s).size(icon::XL).text_color(tone.color(p))))
+        .child(div().flex_1().min_w_0().text_lg().font_weight(FontWeight::SEMIBOLD).child(title.clone()))
+}
+
+/// A message under a title with a symbol: its paragraphs a small gap apart, not a whole empty line.
+fn paragraphs(message: &str, p: &Palette) -> Div {
+    v_flex().gap_2().text_sm().text_color(p.text_secondary).children(message.split("\n\n").map(|part| div().child(part.to_owned())))
+}
+
 /// The top of a [`Rich`] dialog: the symbol, small, in the title's line; under it, all from the same edge, the item, the message and
 /// the list. The gaps are 12 between these and 8 or 4 inside them. (The symbol stood in a 64 px tile beside the whole text: higher
 /// than the title, on the middle of nothing, and with an empty column under it.)
@@ -1042,13 +1137,7 @@ fn rich_body(title: &SharedString, message: Option<SharedString>, r: &Rich, p: &
     v_flex()
         .p_6()
         .gap_3()
-        .child(
-            h_flex()
-                .gap_2()
-                .items_center()
-                .child(Icon::new(r.symbol).size(icon::XL).text_color(symbol_color(p.dark)))
-                .child(div().flex_1().min_w_0().text_lg().font_weight(FontWeight::SEMIBOLD).child(title.clone())),
-        )
+        .child(title_line(Some((r.symbol, Tone::Warning)), title, p))
         .child(
             h_flex()
                 .gap_3()
@@ -1065,10 +1154,7 @@ fn rich_body(title: &SharedString, message: Option<SharedString>, r: &Rich, p: &
                         .children(place.map(|pl| div().text_xs().text_color(p.text_secondary).text_ellipsis().overflow_hidden().whitespace_nowrap().child(pl))),
                 ),
         )
-        // (its paragraphs a small gap apart, not a whole empty line)
-        .children(message.map(|m| {
-            v_flex().gap_2().text_sm().text_color(p.text_secondary).children(m.split("\n\n").map(|part| div().child(part.to_owned())))
-        }))
+        .children(message.map(|m| paragraphs(&m, p)))
         .children(r.list.clone().map(|(heading, rows)| {
             v_flex()
                 .gap_1()

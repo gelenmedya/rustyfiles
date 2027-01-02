@@ -490,11 +490,10 @@ fn open_preview(title: String, rules: Vec<Rule>, source: Source, window: &mut Wi
 
 /// "Klasörü düzenle" where there is no folder (This PC, the Recycle Bin, a search, a settings tab).
 pub fn not_a_folder(window: &mut Window, cx: &mut App) {
-    crate::prompt::show(
+    crate::prompt::notice(
+        crate::prompt::Tone::Warning,
         t!("Bu konum bir klasör değil"),
-        Some(t!("Dosyalarını kurallara göre düzenlemek için bir klasör açın.").to_string()),
-        None,
-        vec![crate::prompt::Button::new(t!("Tamam"), crate::prompt::Kind::Primary, |_, _, _| Ok(()))],
+        t!("Dosyalarını kurallara göre düzenlemek için bir klasör açın.").to_string(),
         window,
         cx,
     );
@@ -618,10 +617,14 @@ fn finish(id: u64, rep: &rf_win::organize::Report, automatic: bool, cx: &mut App
             }
             text.push_str(&line);
         }
-        let title = if rep.failed.is_empty() { t!("Bazı dosyalar atlandı") } else { t!("Bazı dosyalar düzenlenemedi") };
+        let (tone, title) = if rep.failed.is_empty() {
+            (crate::prompt::Tone::Warning, t!("Bazı dosyalar atlandı"))
+        } else {
+            (crate::prompt::Tone::Error, t!("Bazı dosyalar düzenlenemedi"))
+        };
         if let Some(w) = cx.active_window() {
             let _ = w.update(cx, |_, window, cx| {
-                crate::prompt::show(title, Some(text), None, vec![crate::prompt::Button::new(t!("Tamam"), crate::prompt::Kind::Primary, |_, _, _| Ok(()))], window, cx);
+                crate::prompt::notice(tone, title, text, window, cx);
             });
         }
     }

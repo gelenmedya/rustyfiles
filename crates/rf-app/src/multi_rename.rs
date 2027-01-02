@@ -287,7 +287,7 @@ impl FolderView {
             }
             msg.push_str("\n\n");
             msg.push_str(t!("Hiçbir öğe yeniden adlandırılmadı."));
-            crate::prompt::notice(t!("Yeniden adlandır").to_string(), msg, window, cx);
+            crate::prompt::notice(crate::prompt::Tone::Warning, t!("Yeniden adlandır").to_string(), msg, window, cx);
             cx.notify();
             return;
         }
@@ -306,7 +306,7 @@ impl FolderView {
             });
             if !errors.is_empty() {
                 let _ = cx.update(|window, cx| {
-                    crate::prompt::notice(t!("Yeniden adlandır").to_string(), errors.join("\n"), window, cx);
+                    crate::prompt::notice(crate::prompt::Tone::Error, t!("Yeniden adlandır").to_string(), errors.join("\n"), window, cx);
                 });
             }
         })
