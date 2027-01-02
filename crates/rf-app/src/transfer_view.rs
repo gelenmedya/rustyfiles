@@ -553,12 +553,18 @@ pub(crate) fn strip(ops: &Entity<Ops>, p: &Palette, avail: f32, window: AnyWindo
 
 const CARD_W: f32 = 340.0;
 
+/// The buttons on a card behind the dialog cannot be clicked (issue 8969). Leave out that question
+/// before counting the cards. Another copy may still need its own card to ask on.
+fn card_stack(cards: impl Iterator<Item = (u64, Stage)>, asked_in_dialog: impl Fn(u64) -> bool) -> xfer::Stack {
+    let stages: Vec<_> = cards.filter(|&(id, stage)| stage != Stage::Asking || !asked_in_dialog(id)).collect();
+    xfer::stack(&stages)
+}
+
 /// The cards at the bottom right corner of the content, `bottom` pixels above its lower edge
 /// (above the status bar). `None` when no card is due.
 pub(crate) fn cards(ops: &Entity<Ops>, p: &Palette, bottom: f32, window: AnyWindowHandle, cx: &App) -> Option<AnyElement> {
     let views = ops.read(cx).views_for(window, &crate::workspace::browser_windows(cx));
-    let stages: Vec<(u64, Stage)> = views.iter().map(|v| (v.id, v.stage)).collect();
-    let stack = xfer::stack(&stages);
+    let stack = card_stack(views.iter().map(|v| (v.id, v.stage)), |id| ops.read(cx).asked_in_dialog(id, cx));
     if stack.shown.is_empty() {
         return None;
     }
@@ -821,6 +827,15 @@ mod tests {
         // the strip and the card stay: where the progress shows does not depend on the setting
         assert_eq!(surface(StatusBar, true, false), Surface::Strip);
         assert_eq!(surface(FloatingCard, true, false), Surface::Card);
+    }
+
+    #[test]
+    fn the_card_leaves_out_only_the_question_open_in_the_dialog() {
+        use xfer::{Outcome, Stage, Stack};
+        let cards = [(1, Stage::Asking), (2, Stage::Asking), (3, Stage::Running), (4, Stage::Result(Outcome::Done))];
+        assert_eq!(super::card_stack(cards.into_iter(), |id| id == 1), Stack { shown: vec![2, 3, 4], more: 0 });
+        assert_eq!(super::card_stack(cards.into_iter(), |_| false), Stack { shown: vec![1, 2, 3], more: 1 });
+        assert_eq!(super::card_stack([(1, Stage::Result(Outcome::Done))].into_iter(), |_| true).shown, vec![1]);
     }
 
     #[test]
