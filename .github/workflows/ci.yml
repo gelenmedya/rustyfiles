@@ -124,3 +124,8 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check advisories licenses sources bans
+      # The Mac app keeps its own lock file. It gets the same check so an old crate there is seen too.
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories licenses sources bans
+          manifest-path: crates/rf-mac/Cargo.toml
