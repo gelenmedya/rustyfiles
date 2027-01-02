@@ -165,18 +165,30 @@ pub(crate) fn intro() -> &'static str {
     t!("Dock, ekranın altındaki üç yüzen adadır: Başlat ve arama, uygulamalar, sistem simgeleri ve saat. Tek anahtarla açılır ve gereken her şeyi birlikte getirir. Varsayılan olarak kapalıdır.")
 }
 
-/// Every dock setting that has a control, in the order of the page.
+/// Every dock setting that has a control, in the order of the page. Kept between calls, keyed by the
+/// language: building it resolves every title and description through `t!`, and callers that want one
+/// field paid for all of them. A language change rebuilds it.
 pub(crate) fn entries() -> Vec<Entry> {
-    let mut all = dock_rows();
-    all.extend(look_rows());
-    all.extend(start_rows());
-    all.extend(apps_rows());
-    all.extend(tray_rows());
-    all.extend(alt_tab_rows());
-    all.extend(glass_rows());
-    all.extend(hypertask_rows());
-    all.extend(keys_rows());
-    all
+    thread_local! {
+        static KEPT: std::cell::RefCell<Option<(&'static str, Vec<Entry>)>> = const { std::cell::RefCell::new(None) };
+    }
+    let lang = crate::i18n::active().code();
+    KEPT.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        if kept.as_ref().is_none_or(|(at, _)| *at != lang) {
+            let mut all = dock_rows();
+            all.extend(look_rows());
+            all.extend(start_rows());
+            all.extend(apps_rows());
+            all.extend(tray_rows());
+            all.extend(alt_tab_rows());
+            all.extend(glass_rows());
+            all.extend(hypertask_rows());
+            all.extend(keys_rows());
+            *kept = Some((lang, all));
+        }
+        kept.as_ref().map(|(_, all)| all.clone()).unwrap_or_default()
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
