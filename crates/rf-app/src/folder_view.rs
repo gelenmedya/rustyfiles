@@ -15866,10 +15866,28 @@ impl FolderView {
                         if this.recent_chk_at.take().is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {
                             return;
                         }
+                        // Ctrl and Shift select several, as in a folder's list (issue 9475); the range begins at the last item clicked
+                        // without Shift
+                        let keys = ev.modifiers();
+                        if !this.picking && (keys.control || keys.shift) {
+                            let shown = this.home_groups.iter().find(|g| g.kind == 5).map(|g| g.items.as_slice()).unwrap_or(&[]);
+                            this.recent_selected = recent_click(&this.recent_selected, this.home_selected.as_deref(), &target, shown, keys.control, keys.shift);
+                            if !this.recent_selected.contains(&target) {
+                                // (taken out: not what the next command acts on either)
+                                this.home_selected = this.recent_selected.iter().next().cloned();
+                            } else if !keys.shift || this.home_selected.is_none() {
+                                this.home_selected = Some(target.clone());
+                            }
+                            this.home_tile = None;
+                            cx.notify();
+                            return;
+                        }
                         // as a row of the list (issue 440): a click selects, a double click opens, unless "Open items with a
                         // single click" says otherwise; the Open dialog keeps its own rules below
                         let single = home_recent_opens_on_single_click(cx.global::<crate::settings::Settings>().single_click, is_dir);
                         if !this.picking && !single && ev.click_count() < 2 {
+                            // (the checks left from before would still be what Delete and Copy act on, not the item just clicked)
+                            this.recent_selected.clear();
                             this.home_selected = Some(target.clone());
                             this.home_tile = None;
                             cx.notify();
@@ -16159,6 +16177,26 @@ fn recent_time_width(widest: f32) -> f32 {
 }
 
 /// Returns checked recent-item paths in deterministic sorted order (HashSet iteration is random).
+/// The checked recent items after a click on `clicked` with Ctrl or Shift, as in a folder's list (issue 9475). `at`: the item the last
+/// click selected, where a range begins; it joins the first Ctrl+click, since it was selected without a check.
+fn recent_click(checked: &HashSet<PathBuf>, at: Option<&Path>, clicked: &Path, shown: &[(PathBuf, bool)], ctrl: bool, shift: bool) -> HashSet<PathBuf> {
+    let mut out = if ctrl { checked.clone() } else { HashSet::new() };
+    if shift {
+        let place = |p: &Path| shown.iter().position(|(s, _)| s == p);
+        let Some(to) = place(clicked) else { return out };
+        let from = at.and_then(place).unwrap_or(to);
+        out.extend(shown[from.min(to)..=from.max(to)].iter().map(|(p, _)| p.clone()));
+        return out;
+    }
+    if out.is_empty() && let Some(at) = at && shown.iter().any(|(s, _)| s == at) {
+        out.insert(at.to_path_buf());
+    }
+    if !out.remove(clicked) {
+        out.insert(clicked.to_path_buf());
+    }
+    out
+}
+
 fn sorted_recent_paths(selected: &HashSet<PathBuf>) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = selected.iter().cloned().collect();
     paths.sort();
@@ -16467,6 +16505,22 @@ mod tile_tests {
             super::sorted_recent_paths(&selected),
             vec![PathBuf::from("a.txt"), PathBuf::from("b.txt"), PathBuf::from("c.txt")]
         );
+    }
+
+    #[test]
+    fn ctrl_and_shift_select_several_recent_items() {
+        let shown: Vec<(PathBuf, bool)> = ["a", "b", "c", "d"].map(|n| (PathBuf::from(n), false)).into();
+        let set = |names: &[&str]| names.iter().map(PathBuf::from).collect::<HashSet<_>>();
+        let click = |checked: &[&str], at: Option<&str>, on: &str, ctrl, shift| super::recent_click(&set(checked), at.map(Path::new), Path::new(on), &shown, ctrl, shift);
+        assert_eq!(click(&[], None, "b", true, false), set(&["b"]));
+        assert_eq!(click(&[], Some("a"), "c", true, false), set(&["a", "c"]), "the item clicked before belongs to the selection");
+        assert_eq!(click(&["a", "c"], Some("c"), "a", true, false), set(&["c"]));
+        assert_eq!(click(&[], Some("a"), "a", true, false), set(&[]));
+        assert_eq!(click(&[], Some("elsewhere on Home"), "b", true, false), set(&["b"]));
+        assert_eq!(click(&["a"], Some("b"), "d", false, true), set(&["b", "c", "d"]));
+        assert_eq!(click(&[], Some("d"), "b", false, true), set(&["b", "c", "d"]), "upwards too");
+        assert_eq!(click(&["a"], Some("c"), "d", true, true), set(&["a", "c", "d"]));
+        assert_eq!(click(&[], None, "c", false, true), set(&["c"]));
     }
 
     #[test]
@@ -18658,6 +18712,14 @@ impl Render for FolderView {
                 if matches!(this.location(), Location::DiskUsage(_)) {
                     if let Some(dv) = this.analysis() {
                         dv.update(cx, |v, cx| v.select_all(cx));
+                    }
+                    return;
+                }
+                // (Home: every recent item shown, issue 9475)
+                if matches!(this.location(), Location::Home) {
+                    if let Some(g) = this.home_groups.iter().find(|g| g.kind == 5) {
+                        this.recent_selected = g.items.iter().map(|(p, _)| p.clone()).collect();
+                        cx.notify();
                     }
                     return;
                 }
