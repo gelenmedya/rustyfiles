@@ -577,16 +577,25 @@ impl Plan {
 
     /// "name (2).ext", "name (3).ext", … : keep counting within this transfer, as on Linux (#9171).
     fn free_name(&mut self, dst: &Path, is_dir: bool) -> PathBuf {
+        use rf_core::organize::plan::{MAX_NAME_UNITS, truncate_units};
+
         let dir = dst.parent().unwrap_or(Path::new(""));
-        let name = dst.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let (stem, ext) = match name.rfind('.') {
-            Some(i) if i > 0 && !is_dir => (name[..i].to_string(), name[i..].to_string()),
-            _ => (name.clone(), String::new()),
-        };
+        let name = dst.file_name().unwrap_or_default().to_string_lossy();
+        let (stem, ext) = rf_core::rename::split_ext(&name, is_dir);
+        let available = MAX_NAME_UNITS.saturating_sub(ext.encode_utf16().count());
         let group = (dst.to_path_buf(), is_dir);
         let start = self.next_number.get(&group).copied().unwrap_or(2);
         let (n, path) = (start..)
-            .map(|n| (n, dir.join(format!("{stem} ({n}){ext}"))))
+            .map(|n| {
+                // A name can already use all 255 UTF-16 units. The number needs more space at 10, 100, … (as in #6641).
+                let number = format!(" ({n})");
+                let prefix = match available.checked_sub(number.len()) {
+                    Some(room) if stem.len() > room => truncate_units(stem, room),
+                    // If even the number and extension won't fit, let the copy fail with the full name.
+                    _ => stem,
+                };
+                (n, dir.join(format!("{prefix}{number}{ext}")))
+            })
             .find(|(_, p)| !self.taken.contains(&key(p)) && std::fs::symlink_metadata(exact(p)).is_err())
             .expect("a free name");
         // Most names clash only once. Keep a number only when we had to look past (2).
@@ -3769,6 +3778,38 @@ mod tests {
         assert_eq!(std::fs::read(dst.join("a (2).txt")).unwrap(), b"kaynaktaki a (2)");
         assert_eq!(std::fs::read(dst.join("a (3).txt")).unwrap(), b"yeni a");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn keep_both_shortens_a_long_file_name_without_splitting_a_character() {
+        let b = base("keep-long");
+        let dst = b.join("dst");
+        std::fs::create_dir(&dst).unwrap();
+        let name = format!("{}a.txt", "😀".repeat(125));
+        let numbered = |n| dst.join(format!("{} ({n}).txt", "😀".repeat(123)));
+        std::fs::write(b.join(&name), b"new").unwrap();
+        std::fs::write(dst.join(&name), b"old").unwrap();
+        std::fs::write(numbered(2), b"second").unwrap();
+        let out = copy(&[b.join(&name)], &dst, &answering(Resolve::KeepBoth), 2);
+        let third = std::fs::read(numbered(3));
+        assert_eq!(std::fs::read(dst.join(&name)).unwrap(), b"old");
+        assert_eq!(std::fs::read(numbered(2)).unwrap(), b"second");
+        std::fs::remove_dir_all(&b).unwrap();
+        assert!(out.failed.is_empty());
+        assert_eq!(third.unwrap(), b"new");
+    }
+
+    #[test]
+    fn keep_both_shortens_a_dotted_folder_name_again_at_ten() {
+        let b = base("keep-dotted");
+        let name = format!("v1.{}", "a".repeat(252));
+        let mut p = Plan::default();
+        for n in 2..=9 {
+            p.taken.insert(key(&b.join(format!("{} ({n})", &name[..251]))));
+        }
+        let next = p.free_name(&b.join(&name), true);
+        std::fs::remove_dir_all(&b).unwrap();
+        assert_eq!(next, b.join(format!("{} (10)", &name[..250])));
     }
 
     #[test]
