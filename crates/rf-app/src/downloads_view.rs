@@ -427,6 +427,105 @@ impl DownloadsView {
             .detach();
     }
 
+    /// One command to the add-on off the interface thread; what it answers when it refuses is shown.
+    fn ask_addon(&mut self, method: &'static str, params: Vec<Value>, title: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rpc) = self.rpc.clone() else { return };
+        cx.spawn_in(window, async move |_, cx| {
+            if let Err(why) = cx.background_spawn(async move { rpc.call(method, params) }).await {
+                let _ = cx.update(|window, cx| crate::prompt::notice(title, why, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// The right-click menu of a download that is not done yet, or of a torrent that is being shared.
+    fn live_context_menu(&mut self, gid: String, window: &mut Window, cx: &mut Context<Self>) {
+        // (as the page shows it now: a download that ended meanwhile has no menu)
+        let Some(d) = self.live.iter().flatten().find(|d| d.gid == gid).cloned() else { return };
+        let me = cx.entity().downgrade();
+        let mut items = Vec::new();
+        if d.torrent {
+            let (add, gid) = (me.clone(), d.gid.clone());
+            items.push(Item::action(t!("İzleyici ekle…"), MenuIcon::Lucide(L::Plus), move |window, cx| {
+                let _ = add.update(cx, |v, cx| v.ask_trackers(gid.clone(), window, cx));
+            }));
+            let (again, gid) = (me, d.gid.clone());
+            items.push(Item::action(t!("İzleyicilere yeniden sor"), MenuIcon::Lucide(L::RefreshCw), move |window, cx| {
+                let _ = again.update(cx, |v, cx| v.ask_addon("hd.reannounce", vec![json!(gid)], t!("İzleyicilere yeniden sor"), window, cx));
+            }));
+        } else {
+            let gid = d.gid.clone();
+            let fresh = Item::action(t!("Sürdürmek için yeni bağlantı yapıştır…"), MenuIcon::Lucide(L::Link), move |window, cx| {
+                let _ = me.update(cx, |v, cx| v.ask_fresh_link(gid.clone(), window, cx));
+            });
+            // (the add-on takes another link only while nothing is being fetched by the old one)
+            items.push(fresh.enabled(matches!(d.status.as_str(), "paused" | "error")));
+        }
+        fluent_menu::show(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
+    }
+
+    /// Another link for the same file, for a download whose link ran out: what is there already stays, and it goes on.
+    fn ask_fresh_link(&mut self, gid: String, window: &mut Window, cx: &mut Context<Self>) {
+        let copied = cx.read_from_clipboard().and_then(|c| c.text()).map(|t| t.trim().to_string()).filter(|t| is_web_link(t)).unwrap_or_default();
+        let me = cx.entity().downgrade();
+        crate::prompt::show(
+            t!("Yeni bağlantı"),
+            Some(t!("Kısmi indirme korunarak yeni bir indirme bağlantısı yapıştırın:").to_string()),
+            Some((copied, "https://…".to_string())),
+            vec![
+                crate::prompt::Button::new(t!("Sürdür"), crate::prompt::Kind::Primary, move |text, window, cx| {
+                    let url = text.unwrap_or_default().trim().to_string();
+                    if !is_web_link(&url) {
+                        return Err(t!("Geçerli bir http:// veya https:// bağlantısı girin").to_string());
+                    }
+                    let _ = me.update(cx, |v, cx| v.go_on_from(gid.clone(), url, window, cx));
+                    Ok(())
+                }),
+                crate::prompt::Button::cancel(),
+            ],
+            window,
+            cx,
+        );
+    }
+
+    fn go_on_from(&mut self, gid: String, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rpc) = self.rpc.clone() else { return };
+        cx.spawn_in(window, async move |_, cx| {
+            let done = cx
+                .background_spawn(async move {
+                    rpc.call("hd.setUrl", vec![json!(gid), json!(url)])?;
+                    rpc.call("aria2.unpause", vec![json!(gid)])
+                })
+                .await;
+            if let Err(why) = done {
+                let _ = cx.update(|window, cx| crate::prompt::notice(t!("Yeni bağlantı"), why, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn ask_trackers(&mut self, gid: String, window: &mut Window, cx: &mut Context<Self>) {
+        let me = cx.entity().downgrade();
+        crate::prompt::show(
+            t!("İzleyici ekle…"),
+            Some(t!("İzleyici adresleri (http, https veya udp), aralarında boşlukla:").to_string()),
+            Some((String::new(), "udp://…".to_string())),
+            vec![
+                crate::prompt::Button::new(t!("Ekle"), crate::prompt::Kind::Primary, move |text, window, cx| {
+                    let urls: Vec<String> = text.unwrap_or_default().split_whitespace().map(str::to_string).collect();
+                    if urls.is_empty() {
+                        return Err(t!("İzleyici adresleri (http, https veya udp), aralarında boşlukla:").to_string());
+                    }
+                    let _ = me.update(cx, |v, cx| v.ask_addon("hd.addTrackers", vec![json!(gid), json!(urls)], t!("İzleyici ekle…"), window, cx));
+                    Ok(())
+                }),
+                crate::prompt::Button::cancel(),
+            ],
+            window,
+            cx,
+        );
+    }
+
     /// The last minute's total speed: thin ember columns over one hairline, the newest at the right and the brightest. The scale has
     /// room above the fastest reading (a steady download is a calm plateau, not a wall), and never less than 1 MB/s (a trickle stays
     /// low).
@@ -676,6 +775,11 @@ fn col(w: f32, text: impl Into<SharedString>, color: Hsla) -> Div {
     div().w(px(w)).flex_shrink_0().text_right().text_xs().text_color(color).whitespace_nowrap().child(text.into())
 }
 
+/// A link one file comes from (not a magnet). Pure.
+fn is_web_link(text: &str) -> bool {
+    crate::hyperdownload::is_link(text) && !text.trim().to_ascii_lowercase().starts_with("magnet:")
+}
+
 fn live_row(d: &Live, p: &Palette, me: WeakEntity<DownloadsView>) -> AnyElement {
     let paused = d.status == "paused";
     let failed = d.status == "error";
@@ -722,7 +826,7 @@ fn live_row(d: &Live, p: &Palette, me: WeakEntity<DownloadsView>) -> AnyElement 
             let _ = me.update(cx, |v, cx| v.watch(gid.clone(), file, name.clone(), cx));
         })
     });
-    let (g1, g2, m1, m2) = (d.gid.clone(), d.gid.clone(), me.clone(), me);
+    let (g1, g2, g3, m1, m2, m3) = (d.gid.clone(), d.gid.clone(), d.gid.clone(), me.clone(), me.clone(), me);
     let toggle = icon_button(("dl-toggle", hash_of(&d.gid)), if paused || failed { L::Play } else { L::Pause }, if paused || failed { t!("Sürdür") } else { t!("Duraklat") }, p).on_click(move |_, _, cx| {
         let method = if paused || failed { "aria2.unpause" } else { "aria2.pause" };
         let _ = m1.update(cx, |v, cx| v.command(method, g1.clone(), cx));
@@ -737,6 +841,9 @@ fn live_row(d: &Live, p: &Palette, me: WeakEntity<DownloadsView>) -> AnyElement 
         .items_center()
         .rounded(theme::RADIUS_SM)
         .hover(|s| s.bg(p.hover))
+        .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+            let _ = m3.update(cx, |v, cx| v.live_context_menu(g3.clone(), window, cx));
+        })
         .child(div().size(px(32.)).flex_shrink_0().flex().items_center().justify_center().rounded(px(8.)).bg(p.card_bg).child(Icon::new(if d.torrent { L::Magnet } else { L::FileDown }).size(icon::MD).text_color(p.text_secondary)))
         .child(
             v_flex()
@@ -768,7 +875,7 @@ fn seeding_caption(d: &Live) -> String {
 
 /// A finished torrent that goes on sharing, in the Finished list: a full bar, what it gives back, and a button to stop sharing.
 fn seeding_row(d: &Live, p: &Palette, me: WeakEntity<DownloadsView>) -> AnyElement {
-    let gid = d.gid.clone();
+    let (gid, menu_gid, menu) = (d.gid.clone(), d.gid.clone(), me.clone());
     let stop = icon_button(("dl-seed-stop", hash_of(&d.gid)), L::X, t!("Paylaşımı durdur"), p).on_click(move |_, _, cx| {
         let _ = me.update(cx, |v, cx| v.command("aria2.remove", gid.clone(), cx));
     });
@@ -779,6 +886,9 @@ fn seeding_row(d: &Live, p: &Palette, me: WeakEntity<DownloadsView>) -> AnyEleme
         .items_center()
         .rounded(theme::RADIUS_SM)
         .hover(|s| s.bg(p.hover))
+        .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+            let _ = menu.update(cx, |v, cx| v.live_context_menu(menu_gid.clone(), window, cx));
+        })
         .child(div().size(px(32.)).flex_shrink_0().flex().items_center().justify_center().rounded(px(8.)).bg(p.card_bg).child(Icon::new(L::FolderDown).size(icon::MD).text_color(ember())))
         .child(
             v_flex()
@@ -1135,5 +1245,11 @@ mod source_tip_tests {
         assert!(super::should_ask_recycle(DeletePref::PermanentOnly, true));
         assert!(!super::should_ask_recycle(DeletePref::Never, false));
         assert!(!super::should_ask_recycle(DeletePref::Never, true));
+    }
+
+    #[test]
+    fn a_fresh_link_is_a_web_link() {
+        assert!(super::is_web_link("https://example.com/f.zip?token=2") && super::is_web_link(" HTTP://example.com/f "));
+        assert!(!super::is_web_link("magnet:?xt=urn:btih:abc") && !super::is_web_link("example.com/f.zip") && !super::is_web_link(""));
     }
 }
