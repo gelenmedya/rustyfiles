@@ -1,12 +1,12 @@
 //! The left island: the Windows logo (opens the Start menu), the search field (opens rustyfiles' quick search) and, at its right end,
 //! the weather: for the PC's position when "Konumumu kullan" is on and Windows gives it, else for the city the user typed in Settings
-//! (the order is in `rf_win::weather_location`).
+//! (the order is in `rf_win::weather_location`). The weather is its picture and the temperature; the condition in words is its tip.
 //!
 //! ON A SECONDARY MONITOR (`mon` is not the home dock) the island has the logo and the search and no weather (that is the primary
 //! monitor's); on a narrow monitor the search field is a button as big as the logo (`rf_win::dock::monitors::content`). The pinned
 //! apps that are not running stand at its right end on every monitor when the setting says so (issue 3072).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -38,9 +38,8 @@ pub struct LeftIsland {
     /// Show the temperature in Fahrenheit instead of Celsius (issue 3632).
     fahrenheit: bool,
     weather: Option<Observation>,
-    /// The display has room for the condition line under the temperature (see `plan::condition_line_fits`); on a narrow display it is
-    /// the first thing to go.
-    condition_room: bool,
+    /// Where the weather block was last drawn (the window's logical px): its tip stands over it.
+    weather_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Bumped whenever the source changes: a weather task of an older source ends when it sees it.
     weather_gen: u64,
     /// The width last reported to the host (logical px).
@@ -86,6 +85,9 @@ struct Carry {
     moving: bool,
     ghost: Option<rf_win::dock::ghost::Ghost>,
 }
+
+/// The weather's key in the tooltip window: apart from every tray icon's and from the right island's own controls' (`OwnTip::key`).
+const WEATHER_TIP: super::tray_source::IconKey = u64::MAX - 0x200;
 
 /// How far the pointer has to move from the press before a launcher is in the hand (screen px, each way).
 const CARRY_START: i32 = 6;
@@ -166,7 +168,7 @@ impl LeftIsland {
             location: false,
             fahrenheit: cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_weather_fahrenheit),
             weather: None,
-            condition_room: true,
+            weather_bounds: Rc::default(),
             weather_gen: 0,
             reported: if mon.is_home() { plan::left_width(None) } else { plan::left_width_secondary(content.search) },
             button: StartButton::new(),
@@ -287,7 +289,7 @@ impl LeftIsland {
             return plan::left_width_secondary(self.search);
         }
         let temp = self.weather.map(|o| o.text_in(self.fahrenheit));
-        plan::left_width_lines(temp.as_deref(), self.condition_text())
+        plan::left_width(temp.as_deref())
     }
 
     /// The left button went down on a launcher. Nothing shows yet: it is a click until the pointer moves away. From here the pointer
@@ -494,19 +496,23 @@ impl LeftIsland {
         down
     }
 
-    /// The condition in words, when there is weather and the display has room for the line.
-    fn condition_text(&self) -> Option<&'static str> {
-        self.weather.filter(|_| self.condition_room).and_then(|o| weather_text::code_label(o.code))
+    /// The pointer rests on the weather (`on`) or left it: the condition in words shows above it, in the tray's tooltip window (a
+    /// toolkit tooltip would be cut to the island's shape, issue 147).
+    fn weather_hover(&mut self, on: bool, window: &Window, cx: &mut Context<Self>) {
+        let anchor = if on { self.weather_anchor(window, cx) } else { None };
+        super::tray_tip::hover(anchor, cx);
     }
 
-    /// Works out whether the display has room for the condition line (told by the host's last layout). True when that changed, so the
-    /// island's width has to be reported again.
-    fn sync_room(&mut self, cx: &App) -> bool {
-        let Some(o) = self.weather else { return false };
-        let Some(label) = weather_text::code_label(o.code) else { return false };
-        let Some((display, right, middle)) = super::host::weather_room(cx) else { return false };
-        let fits = plan::condition_line_fits(display, right, middle, plan::left_width_lines(Some(&o.text_in(self.fahrenheit)), Some(label)));
-        std::mem::replace(&mut self.condition_room, fits) != fits
+    /// The weather block on the screen (device px), with its tip's text.
+    fn weather_anchor(&self, window: &Window, cx: &App) -> Option<super::tray_tip::Anchor> {
+        let text = weather_text::code_label(self.weather?.code)?.to_string();
+        let [left, top, ..] = rf_win::window::rect_of(crate::look::window::hwnd_of(window))?;
+        let bounds = self.weather_bounds.get();
+        let device = |v: Pixels| (f32::from(v) * window.scale_factor()).round() as i32;
+        let rect = rf_win::dock::layout::Rect::from_xywh(left + device(bounds.origin.x), top + device(bounds.origin.y), device(bounds.size.width), device(bounds.size.height));
+        let kind = if super::host::leading_is_merged(self.mon, cx) { Kind::Middle } else { Kind::Left };
+        let clear_top = super::host::current_glass_rect_on(self.mon, kind, cx).map_or(rect.top, |glass| glass.top.min(rect.top));
+        Some(super::tray_tip::Anchor { key: WEATHER_TIP, text, rect, clear_top })
     }
 
     fn now_ms(&self) -> u64 {
@@ -674,7 +680,7 @@ impl LeftIsland {
 
     fn auto_length(&self, cx: &App) -> f32 {
         let temp = self.weather.map(|o| o.text_in(self.fahrenheit));
-        plan::left_length(self.mon.is_home(), self.search, super::host::vertical(cx), super::host::leading_is_merged(self.mon, cx), temp.as_deref(), self.condition_text())
+        plan::left_length(self.mon.is_home(), self.search, super::host::vertical(cx), super::host::leading_is_merged(self.mon, cx), temp.as_deref())
             + pins_extra(self.pins_n)
     }
 
@@ -682,7 +688,6 @@ impl LeftIsland {
         // (the host counts the launchers in what this island wants, so on a narrow monitor the search gives way before the middle
         // island is squeezed: issue 3072)
         super::host::set_left_pins(self.mon, self.pins_n, cx);
-        self.sync_room(cx);
         let wanted = self.wanted_length(cx);
         if let Some(w) = width_to_report(self.reported, wanted) {
             // (the host has no dock for this island yet while it is made: a width it did not take is asked for again, issue 2192)
@@ -704,7 +709,6 @@ impl LeftIsland {
             return;
         }
         self.fahrenheit = fahrenheit;
-        self.sync_room(cx);
         self.report_width(cx);
         cx.notify();
     }
@@ -965,9 +969,9 @@ impl Render for LeftIsland {
         if self.button.moving(now) {
             window.request_animation_frame();
         }
-        // a layout that changed the display's room (a monitor, a size) may take the condition line away or give it back: the width is
-        // reported again from a task, never from inside this render
-        if self.sync_room(cx) | self.sync_content(cx)
+        // a layout that changed what the island holds or how wide it may be (a monitor, a size): the width is reported again from a
+        // task, never from inside this render
+        if self.sync_content(cx)
             || super::host::left_width_on(self.mon, cx).and_then(|w| width_to_report(w, self.wanted_length(cx))).is_some() {
             cx.spawn(async move |this, cx| {
                 let _ = this.update(cx, |me, cx| me.report_width(cx));
@@ -1158,32 +1162,24 @@ impl Render for LeftIsland {
                 }))
             }));
 
-        // the picture at the left of the temperature and, when the display has room, the condition in words under it
-        let words = if vertical { None } else { self.condition_text() };
+        // the picture at the left of the temperature, sized to each other and centred; the condition in words is the block's tip
         let dark_glass = pal.mix < 0.5;
         let weather_colors = cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_weather_colors);
         let weather = self.weather.map(|o| {
-            // the text column is exactly as wide as the plan says (the island's width is the sum), whatever the real font makes of the
-            // words: a longer one is cut with an ellipsis inside the column and never pushes into the search field
             let temp = o.text_in(self.fahrenheit);
             let pic = plan::weather_picture(o.code, o.is_day);
             let icon_color = if weather_colors { weather_icon_color(pic, dark_glass) } else { pal.text().hsla() };
             let temp_color = weather_colors.then(|| temperature_color(o.temp_c, dark_glass));
-            let column = px(plan::weather_text_width(&temp, words) * k);
-            let text = match words {
-                Some(words) => v_flex()
-                    .w(column)
-                    .flex_shrink_0()
-                    .overflow_hidden()
-                    .child(text_14(div(), k).line_height(px(17. * k)).when_some(temp_color, |d, c| d.text_color(c)).child(temp))
-                    .child(div().text_size(px(11. * k)).line_height(px(14. * k)).text_color(secondary).truncate().child(words))
-                    .into_any_element(),
-                None => text_14(div(), k).when_some(temp_color, |d, c| d.text_color(c)).child(temp).into_any_element(),
-            };
+            let drawn_at = self.weather_bounds.clone();
             h_flex()
-                .when(!vertical, |d| d.ml(px(plan::WEATHER_GAP * k)).gap(px(plan::WEATHER_TEXT_GAP * k)))
+                .id("dock-weather")
+                .relative()
+                .flex_shrink_0()
+                // (the block is exactly as wide as the plan says: the island's width is the sum)
+                .when(!vertical, |d| d.w(px(plan::weather_width(&temp) * k)).pr(px(plan::WEATHER_END * k)).ml(px(plan::WEATHER_GAP * k)).gap(px(plan::WEATHER_TEXT_GAP * k)))
                 .when(vertical, |d| d.flex_col().mt(px(plan::WEATHER_GAP * k)).gap(px(2. * k)))
                 .items_center()
+                .justify_center()
                 .opacity(weather_alpha)
                 // (the panel's widened field lies under this part of the island's window: a press here is a press on that field)
                 .when(field_hidden, |d| {
@@ -1195,8 +1191,10 @@ impl Render for LeftIsland {
                             cx.defer(move |cx| super::panel::start_field_context_menu(pos, cx));
                         })
                 })
+                .when(!field_hidden, |d| d.on_hover(cx.listener(|me, on: &bool, window, cx| me.weather_hover(*on, window, cx))))
+                .child(canvas(move |bounds, _, _| drawn_at.set(bounds), |_, _, _, _| ()).absolute().top_0().left_0().size_full())
                 .child(Icon::new(picture_icon(pic)).size(px(plan::WEATHER_ICON * k)).text_color(icon_color))
-                .child(text)
+                .child(div().text_size(px(plan::WEATHER_TEXT * k)).line_height(px(18. * k)).when_some(temp_color, |d, c| d.text_color(c)).child(temp))
         });
 
         // The launchers at the island's right end: the island's own (apps dropped on it, which stand here whether they run or not)

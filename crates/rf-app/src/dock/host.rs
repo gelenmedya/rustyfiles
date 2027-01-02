@@ -411,8 +411,8 @@ pub struct Geo {
     /// How much narrower than its rectangle here the middle island is drawn, on each side: a low dock beside Start ([`geo_for`]).
     pub slack_px: i32,
     pub merged: bool,
-    /// The width of the area the islands were placed in (device px): the display's room, kept so that the left island can tell whether
-    /// the weather's condition line fits without asking Windows about the monitor on every frame.
+    /// The width of the area the islands were placed in (device px): the display's room, kept so that the left island can tell how wide
+    /// it may be dragged without asking Windows about the monitor on every frame.
     pub area_width: i32,
 }
 
@@ -1005,9 +1005,9 @@ pub fn side_unit_on(mon: MonId, cx: &App) -> Option<f32> {
     cx.try_global::<Host>()?.dock(mon)?.geo.map(|g| g.side_unit)
 }
 
-/// What the left island needs to decide whether its weather has room for the condition line: the display's width (the work area) and
+/// What the left island needs to know how wide it may be dragged: the display's width (the work area) and
 /// the right and the middle islands' widths, all in side-island dock units. From the last layout the host worked out, so no question is
-/// asked of Windows (the left island asks at every frame). `None` before the host has seen a monitor. The weather is the home dock's.
+/// asked of Windows (the left island asks at every frame). `None` before the host has seen a monitor. Read by the home dock only.
 pub fn weather_room(cx: &App) -> Option<(f32, f32, f32)> {
     let host = cx.try_global::<Host>()?;
     let home = host.home();
@@ -2612,7 +2612,7 @@ fn open_dock(d: &monitors::Display, cx: &mut App) {
     dock.content = host.content_of(&dock);
     // (the islands are as wide as their content says: the search as a button on a narrow monitor, no bell when it has gone)
     let vertical = host.prefs.position.is_vertical();
-    dock.widths.left = plan::left_length(false, dock.content.search, vertical, host.prefs.merge_left, None, None);
+    dock.widths.left = plan::left_length(false, dock.content.search, vertical, host.prefs.merge_left, None);
     dock.widths.right = plan::secondary_lengths(vertical, dock.content.search, plan::clock_width(&lines), dock.content.bell).1;
     let Some(geo) = host.compute_geo(&dock) else { return };
     let scale = d.info.scale();
@@ -4262,7 +4262,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     cx.set_global(env);
 
     let lines = super::right::clock_lines(super::right::clock_seconds_on(cx), cx);
-    let left = plan::left_length(true, Content::HOME.search, prefs.position == DockEdge::Right, prefs.merge_left, None, None);
+    let left = plan::left_length(true, Content::HOME.search, prefs.position == DockEdge::Right, prefs.merge_left, None);
     let widths = Widths { left, middle: plan::middle_width_at_rest(2, 0), right: plan::right_width(&lines) };
     let geo = geo_for(&monitor, area, widths, 0.0, size, side_size, prefs.side_tall, prefs.apps_left, prefs.start_space(rf_win::dock::size::unit(scale, size), rf_win::dock::size::unit(scale, side_size)), prefs.position, prefs.unified, prefs.merge_left);
 
