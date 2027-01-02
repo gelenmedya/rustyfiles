@@ -243,6 +243,20 @@ pub fn snapshot() -> Vec<Visit> {
     loaded(&mut STORE.lock()).clone()
 }
 
+/// The most recently visited folder path (reads from disk if not loaded yet; use on cold start only).
+pub fn last_visited() -> Option<PathBuf> {
+    loaded(&mut STORE.lock()).first().map(|v| v.path.clone())
+}
+
+/// Non-blocking cache read of the most recently visited folder path (`None` before background `load()` finishes).
+pub fn last_visited_cached() -> Option<PathBuf> {
+    let st = STORE.lock();
+    if !st.loaded {
+        return None;
+    }
+    st.visits.first().map(|v| v.path.clone())
+}
+
 /// Reads the file, for [`listed`]. On a worker.
 pub fn load() {
     let on_disk = read_file();

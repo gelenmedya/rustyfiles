@@ -3363,6 +3363,13 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     v.push(reuse_window_card(p, s));
     v.push(card(
         p,
+        L::FolderOpen,
+        t!("Open last folder on Win+E"),
+        Some("Open the most recently visited folder instead of Home."),
+        sw("win-e-last-folder", p, s.win_e_last_folder, |s, v| s.win_e_last_folder = v),
+    ));
+    v.push(card(
+        p,
         L::ArrowRight,
         t!("Klasör zaten bir sekmede açıksa yenisini açmak yerine o sekmeye geç"),
         None,
@@ -9813,6 +9820,13 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 ))]
             },
             cx,
+        ),
+        card(
+            p,
+            L::PanelBottom,
+            "Hide taskbar icon",
+            Some("Keep RustyFiles windows off the Windows taskbar"),
+            sw("hide-taskbar-icon", p, s.hide_taskbar_icon, |s, v| s.hide_taskbar_icon = v),
         ),
     ]);
     part_at(out.len(), Sub::FilesCopy);

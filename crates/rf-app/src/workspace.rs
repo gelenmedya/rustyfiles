@@ -1910,6 +1910,24 @@ pub(crate) fn open_folders(cx: &App) -> Vec<PathBuf> {
     out
 }
 
+/// Filesystem folders from the last saved RustyFiles session (`Settings::session_tabs` and `session_panes`),
+/// deduplicated case-insensitively, so the Save/Open picker still offers recently open tabs even when the
+/// main window is closed in background mode.
+#[cfg(windows)]
+pub(crate) fn saved_session_folders(cx: &App) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    let Some(s) = cx.try_global::<crate::settings::Settings>() else { return out };
+    for raw in s.session_tabs.iter().chain(s.session_panes.iter().map(|p| &p.location)) {
+        if let Some(p) = session_place(raw).path() {
+            let p = p.to_path_buf();
+            if !out.iter().any(|o| o.as_os_str().eq_ignore_ascii_case(p.as_os_str())) {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
 /// Like [`open_folders`], but puts each window's active tab first (most recently created window first)
 /// so Quick Jump (`Ctrl+G`) defaults to the folder the user was just looking at.
 /// `exclude` skips the caller's own workspace entity so calling inside a `Workspace` update never re-borrows it.
@@ -2874,10 +2892,72 @@ fn forwarded_launch_with(msg: &str, startup_dir: Option<&Path>) -> (Location, Op
     parse_launch(msg)
 }
 
-/// Only Win+E should inherit the explicit new-tab folder. Keep Explorer's
-/// Home/This PC choice as the fallback, and leave explicit shell paths alone.
+/// Pure candidate picker for the most recently opened local folder: applies the same
+/// local-path filter to `history_last`, then `session_tabs[session_active]`, then the last
+/// valid local entry in `session_tabs`. `skip_known_bad` lets callers skip paths already cached invalid.
+fn last_opened_folder_candidate_with(
+    prefs: &crate::settings::Settings,
+    history_last: Option<PathBuf>,
+    skip_known_bad: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let valid_entry = |s: &str| -> Option<PathBuf> {
+        let t = s.trim();
+        if t.is_empty()
+            || is_unc_syntax(t)
+            || t.starts_with(SHELL_PREFIX)
+            || t.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("shell:"))
+            || t.starts_with("::{")
+            || t.eq_ignore_ascii_case("home")
+        {
+            return None;
+        }
+        let p = PathBuf::from(t);
+        if skip_known_bad(&p) {
+            return None;
+        }
+        Some(p)
+    };
+    if let Some(p) = history_last {
+        let s = p.to_string_lossy();
+        if let Some(ok) = valid_entry(&s) {
+            return Some(ok);
+        }
+    }
+    if let Some(active) = prefs.session_tabs.get(prefs.session_active)
+        && let Some(p) = valid_entry(active)
+    {
+        return Some(p);
+    }
+    prefs.session_tabs.iter().rev().find_map(|s| valid_entry(s))
+}
+
+fn last_opened_folder_candidate_cached(prefs: &crate::settings::Settings) -> Option<PathBuf> {
+    last_opened_folder_candidate_with(prefs, crate::folder_history::last_visited_cached(), |p| cached_startup_folder(p) == Some(false))
+}
+
+fn last_opened_folder_candidate_cold(prefs: &crate::settings::Settings) -> Option<PathBuf> {
+    last_opened_folder_candidate_with(prefs, crate::folder_history::last_visited(), |p| cached_startup_folder(p) == Some(false))
+}
+
+fn launch_folder_candidate(msg: &str, prefs: &crate::settings::Settings) -> Option<PathBuf> {
+    let trimmed = msg.trim();
+    if prefs.win_e_last_folder && (trimmed == WIN_E_ARG || trimmed.is_empty()) {
+        return last_opened_folder_candidate_cached(prefs).or_else(|| startup_folder_candidate(prefs));
+    }
+    startup_folder_candidate(prefs)
+}
+
+/// Only Win+E should inherit the explicit new-tab folder (or the last visited folder when `win_e_last_folder` is enabled).
+/// Keep Explorer's Home/This PC choice as the fallback, and leave explicit shell paths alone.
 pub(crate) fn win_e_folder(msg: &str, prefs: &crate::settings::Settings) -> Option<Location> {
-    if msg.trim() != WIN_E_ARG { return None; }
+    if msg.trim() != WIN_E_ARG {
+        return None;
+    }
+    if prefs.win_e_last_folder
+        && let Some(p) = last_opened_folder_candidate_cold(prefs).filter(|p| verify_local_folder(p))
+    {
+        return Some(Location::Path(p));
+    }
     startup_folder(prefs).map(Location::Path)
 }
 
@@ -3134,7 +3214,7 @@ fn route_ipc_step(msg: String, cx: &mut App) -> RouteStep {
         return RouteStep::Done(true);
     }
     if needs_startup_folder_check(&msg)
-        && let Some(candidate) = startup_folder_candidate(cx.global::<crate::settings::Settings>())
+        && let Some(candidate) = launch_folder_candidate(&msg, cx.global::<crate::settings::Settings>())
     {
         if let Some(valid) = cached_startup_folder(&candidate) {
             let refresh = candidate.clone();
@@ -3159,9 +3239,25 @@ fn names_a_folder(msg: &str, loc: &Location) -> bool {
 /// Finishes IPC launch routing using an already-resolved startup folder (zero UI-thread filesystem I/O).
 fn route_ipc_with_startup_folder(msg: String, ours: bool, startup_dir: Option<PathBuf>, cx: &mut App) -> bool {
     let (loc, select) = if msg.trim().is_empty() {
-        (untargeted_launch_tab(cx.global::<crate::settings::Settings>()), None)
+        let prefs = cx.global::<crate::settings::Settings>();
+        if prefs.win_e_last_folder
+            && let Some(dir) = startup_dir.as_deref()
+        {
+            (Location::Path(dir.to_path_buf()), None)
+        } else {
+            (untargeted_launch_tab(prefs), None)
+        }
     } else {
-        forwarded_launch_with(&msg, startup_dir.as_deref())
+        let prefs = cx.global::<crate::settings::Settings>();
+        let fallback_dir = startup_dir
+            .as_deref()
+            .map(Path::to_path_buf)
+            .or_else(|| {
+                (msg.trim() == WIN_E_ARG && prefs.win_e_last_folder)
+                    .then(|| startup_folder_candidate(prefs).filter(|p| cached_startup_folder(p) == Some(true)))
+                    .flatten()
+            });
+        forwarded_launch_with(&msg, fallback_dir.as_deref())
     };
     // the folder is read while its window or tab is made: the view takes the reading over (launch_prefetch)
     if let Location::Path(p) = &loc {
@@ -3201,7 +3297,7 @@ fn route_ipc_with_startup_folder(msg: String, ours: bool, startup_dir: Option<Pa
             .update(cx, |_, window, cx| {
                 ws.update(cx, |w, cx| match shown {
                     Some(ix) => w.show_open_folder(ix, &target, sel, window, cx),
-                    None => w.open_tab_beside(target, sel, true, window, cx),
+                    None => w.open_or_focus_external_tab(target, sel, window, cx),
                 });
                 // In front, as Explorer's window comes: the request comes from another program (Win+E caught by the dock, the
                 // desktop, a download manager), so this program is not the one in front and a plain request to come forward was
@@ -3408,6 +3504,24 @@ fn panes_to_duplicate(left: Location, right: Option<(Location, bool)>) -> (Locat
 fn same_place(a: &Location, b: &Location, this_pc_opens_home: bool) -> bool {
     let norm = |l: &Location| if this_pc_opens_home && l.is_this_pc() { Location::Home } else { l.clone() };
     norm(a) == norm(b)
+}
+
+fn normalize_path_key(p: &Path) -> String {
+    let s = p.to_string_lossy();
+    let trimmed = s.trim_end_matches(['\\', '/']);
+    if trimmed.len() == 2 && trimmed.as_bytes().get(1) == Some(&b':') {
+        format!("{trimmed}\\").to_ascii_lowercase()
+    } else {
+        trimmed.to_ascii_lowercase()
+    }
+}
+
+fn same_place_ci(a: &Location, b: &Location, this_pc_opens_home: bool) -> bool {
+    let norm = |l: &Location| if this_pc_opens_home && l.is_this_pc() { Location::Home } else { l.clone() };
+    match (norm(a), norm(b)) {
+        (Location::Path(pa), Location::Path(pb)) => normalize_path_key(&pa) == normalize_path_key(&pb),
+        (na, nb) => na == nb,
+    }
 }
 
 /// Whether a plain click on a place outside the file list (a bookmark, the sidebar) opens a tab for `to`, with that surface's setting `on`
@@ -4983,7 +5097,7 @@ impl Workspace {
             // (Windows' own Open / Save dialog closes on Escape: ours too, issue 389)
             FolderEvent::Escape => {
                 if this.picker.is_some() {
-                    crate::picker::cancel(this, window);
+                    crate::picker::cancel(this, window, cx);
                 }
             }
             FolderEvent::ClearFilter => {
@@ -5191,6 +5305,37 @@ impl Workspace {
                 t.used = TabUse::default();
             }
         }
+    }
+
+    /// External launch (Win+E, Explorer catch, other apps): focus an existing tab that already shows `loc`
+    /// (checking active tab first, case-insensitive on Windows), or open a new tab beside the current one.
+    fn open_or_focus_external_tab(&mut self, loc: Location, select: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let this_pc_opens_home = cx.global::<crate::settings::Settings>().this_pc_opens_home;
+        let pane_match = |t: &Tab| -> Option<bool> {
+            if same_place_ci(t.left.read(cx).location(), &loc, this_pc_opens_home) {
+                return Some(false);
+            }
+            if t.right.as_ref().is_some_and(|r| same_place_ci(r.read(cx).location(), &loc, this_pc_opens_home)) {
+                return Some(true);
+            }
+            None
+        };
+        let found = self
+            .tabs
+            .get(self.active)
+            .and_then(|t| pane_match(t).map(|right| (self.active, right)))
+            .or_else(|| self.tabs.iter().enumerate().find_map(|(i, t)| pane_match(t).map(|right| (i, right))));
+        if let Some((ix, is_right)) = found {
+            if self.tabs[ix].right.is_some() {
+                self.tabs[ix].right_active = is_right;
+            }
+            self.activate(ix, window, cx);
+            if let Some(name) = select {
+                self.active_tab().update(cx, |v, cx| v.select_now(name, cx));
+            }
+            return;
+        }
+        self.open_tab_beside(loc, select, true, window, cx);
     }
 
     /// Duplicate tab `ix` (issue 4947): both panes of a dual-pane tab come with it, left and right
@@ -16156,6 +16301,12 @@ fn remote_breadcrumbs(path: &Path) -> Vec<(String, Location)> {
 }
 
 pub(crate) fn untargeted_launch_tab(settings: &crate::settings::Settings) -> Location {
+    if settings.win_e_last_folder
+        && let Some(p) = last_opened_folder_candidate_cached(settings)
+        && cached_startup_folder(&p) == Some(true)
+    {
+        return Location::Path(p);
+    }
     if settings.startup == crate::settings::StartupPref::Pages {
         return settings.startup_pages.first().and_then(|page| parse_location(page)).unwrap_or(Location::Home);
     }
@@ -17922,7 +18073,7 @@ impl Render for Workspace {
                                     // (Escape in the name box; in the list it is the list's, which tells us: FolderEvent::Escape)
                                     if k.key == "escape" && !k.modifiers.modified() && s.name.read(cx).focus_handle(cx).is_focused(window) {
                                         cx.stop_propagation();
-                                        crate::picker::cancel(this, window);
+                                        crate::picker::cancel(this, window, cx);
                                     }
                                 }))
                                 .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
@@ -18811,6 +18962,34 @@ mod launch_tests {
         assert!(!cache.claim_settings_probe(Some(&other)));
         assert!(!cache.claim_settings_probe(None));
         assert!(cache.claim_settings_probe(Some(&other)));
+    }
+
+    #[test]
+    fn win_e_last_folder_candidate_prefers_history_and_falls_back_to_session() {
+        use super::last_opened_folder_candidate_with;
+        use crate::settings::Settings;
+
+        let mut prefs = Settings::default();
+        prefs.session_tabs = vec!["".into(), "home".into(), r"C:\Alpha".into(), r"C:\Beta".into()];
+        prefs.session_active = 2;
+
+        // Prefers non-UNC history entry over session tabs.
+        assert_eq!(last_opened_folder_candidate_with(&prefs, Some(PathBuf::from(r"D:\Recent")), |_| false), Some(PathBuf::from(r"D:\Recent")));
+
+        // Skips UNC, shell, Home, and cached-invalid history entries and falls back to active session tab.
+        assert_eq!(last_opened_folder_candidate_with(&prefs, Some(PathBuf::from(r"\\server\share")), |_| false), Some(PathBuf::from(r"C:\Alpha")));
+        assert_eq!(last_opened_folder_candidate_with(&prefs, Some(PathBuf::from("home")), |_| false), Some(PathBuf::from(r"C:\Alpha")));
+        assert_eq!(last_opened_folder_candidate_with(&prefs, Some(PathBuf::from("shell:MyComputerFolder")), |_| false), Some(PathBuf::from(r"C:\Alpha")));
+        assert_eq!(last_opened_folder_candidate_with(&prefs, Some(PathBuf::from(r"D:\Deleted")), |p| p == std::path::Path::new(r"D:\Deleted")), Some(PathBuf::from(r"C:\Alpha")));
+
+        // Skips empty/Home/shell active tab and scans from the end.
+        prefs.session_active = 1;
+        assert_eq!(last_opened_folder_candidate_with(&prefs, None, |_| false), Some(PathBuf::from(r"C:\Beta")));
+
+        // Returns None when only Home/shell/UNC entries exist.
+        prefs.session_tabs = vec!["".into(), "home".into(), "shell:MyComputerFolder".into(), "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}".into()];
+        prefs.session_active = 0;
+        assert_eq!(last_opened_folder_candidate_with(&prefs, None, |_| false), None);
     }
 }
 
@@ -20275,6 +20454,16 @@ mod picker_single_pane_tests {
             assert!(super::should_reuse_tab(&page, false));
             assert!(super::should_reuse_tab(&page, true));
         }
+    }
+
+    #[test]
+    fn same_place_ci_deduplicates_paths_and_home() {
+        let p = |s: &str| Location::Path(PathBuf::from(s));
+        assert!(super::same_place_ci(&p(r"D:\Projects\Alpha"), &p(r"d:\projects\alpha\"), false));
+        assert!(super::same_place_ci(&p(r"D:\"), &p(r"d:"), false));
+        assert!(!super::same_place_ci(&p(r"D:\Projects\Alpha"), &p(r"D:\Projects\Beta"), false));
+        assert!(super::same_place_ci(&Location::this_pc(), &Location::Home, true));
+        assert!(!super::same_place_ci(&Location::this_pc(), &Location::Home, false));
     }
 
     #[test]

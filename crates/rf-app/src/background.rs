@@ -101,6 +101,26 @@ pub fn sync_explorer_catch(on: bool) {
     });
 }
 
+/// Shows or hides one RustyFiles window's button on the Windows taskbar (never affects the Dock).
+pub fn sync_window_taskbar(hwnd: isize, hidden: bool) {
+    if side_process() || one_shot() {
+        return;
+    }
+    rf_win::tray::set_taskbar_button_hidden(hwnd, hidden);
+}
+
+/// Applies `hide_taskbar_icon` live across all open RustyFiles windows.
+pub fn sync_all_windows_taskbar(hidden: bool, cx: &mut App) {
+    if side_process() || one_shot() {
+        return;
+    }
+    for w in cx.windows() {
+        if let Ok(hwnd) = w.update(cx, |_, window, _| crate::look::window::hwnd_of(window)) {
+            rf_win::tray::set_taskbar_button_hidden(hwnd, hidden);
+        }
+    }
+}
+
 /// Pure decision: whether the main app should show its notification-area (tray) icon (issue 2504).
 /// Side processes (DirectLook, the dock) never own the main app's tray icon; otherwise it is shown
 /// while background mode is on unless the user chose to hide the tray icon.

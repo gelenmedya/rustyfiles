@@ -39,7 +39,7 @@ static QUIET_UNTIL: AtomicU64 = AtomicU64::new(0);
 static HANDLER: Mutex<Option<Box<dyn Fn(Caught) + Send>>> = Mutex::new(None);
 
 /// How long after it appears a window is read (Explorer fills its view after showing the frame).
-const SETTLE: Duration = Duration::from_millis(600);
+const SETTLE: Duration = Duration::from_millis(120);
 /// How long a window that is not ready yet is tried again.
 const GIVE_UP: Duration = Duration::from_secs(4);
 /// How many consecutive `look_at_waiting` checks (every 200 ms after [`SETTLE`]) a window must stay on Home before it is taken over,
