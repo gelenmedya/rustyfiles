@@ -237,10 +237,9 @@ impl Folder {
     /// `cursor` is the selected row; a fresh text (or one letter pressed again and again,
     /// which cycles through the matches, as the Windows list does) starts after it, a text
     /// being extended at it. Threads the buffer like the Windows list's
-    /// (`folder_view.rs` `on_typeahead`); the match itself is rf-core's `typeahead_row`.
+    /// (`folder_view.rs` `on_typeahead`); names are folded with rf-core's `fold_case_into`.
     pub fn typeahead_row(&self, typed: String, cursor: Option<u32>) -> Option<u32> {
         let order = self.order.read().unwrap();
-        let names: Vec<&str> = order.iter().map(|&i| self.entries[i as usize].shown()).collect();
         let now = std::time::Instant::now();
         let mut guard = self.typeahead.write().unwrap();
         let fresh = guard.0.is_empty() || now.duration_since(guard.1) > std::time::Duration::from_millis(900);
@@ -261,7 +260,15 @@ impl Folder {
             Some(c) => c as usize,
             None => 0,
         };
-        rf_core::entry::typeahead_row(&names, needle, from).map(|r| r as u32)
+        // the needle is already folded above; scan the shown names in place, one buffer
+        let n = order.len();
+        if needle.is_empty() || n == 0 { return None; }
+        let start = from % n;
+        let mut folded = String::new();
+        (0..n).map(|k| (start + k) % n).find(|&row| {
+            rf_core::entry::fold_case_into(self.entries[order[row] as usize].shown(), &mut folded);
+            folded.starts_with(needle)
+        }).map(|r| r as u32)
     }
 
     /// Which items these rows show, as numbers that survive `arrange` (the order changes, the
