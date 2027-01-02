@@ -209,6 +209,16 @@ impl Folder {
         Some(FileItem::from(&self.entries[i as usize]))
     }
 
+    /// Whether any of the first `limit` shown rows is a file changed at or after `cutoff_ms`:
+    /// one question instead of asking for every row to read two fields of it.
+    pub fn any_modified_since(&self, cutoff_ms: i64, limit: u32) -> bool {
+        let order = self.order.read().unwrap();
+        order.iter().take(limit as usize).any(|&i| {
+            let e = &self.entries[i as usize];
+            !e.is_dir() && e.modified_ms >= cutoff_ms
+        })
+    }
+
     pub fn child_path(&self, row: u32) -> Option<String> {
         let i = *self.order.read().unwrap().get(row as usize)?;
         let dir = self.homes.get(i as usize).unwrap_or(&self.path);
