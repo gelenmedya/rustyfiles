@@ -128,6 +128,21 @@ struct Auto {
 }
 impl Global for Auto {}
 
+#[derive(Debug, PartialEq, Eq)]
+struct Delayed {
+    key: String,
+    paths: Vec<PathBuf>,
+    rescan: bool,
+    after: Duration,
+    attempt: u8,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct AfterRun {
+    delayed: Vec<Delayed>,
+    kick_now: bool,
+}
+
 impl Auto {
     fn missing(&self) -> Vec<Want> {
         unwatched(&self.wants, &self.watches.iter().map(|w| w.key.as_str()).collect::<Vec<_>>())
@@ -135,6 +150,40 @@ impl Auto {
 
     fn rules_changed(&self) {
         self.rules_revision.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn finish_run(&mut self, key: &str, rep: &rf_win::organize::Report, outcome: rf_win::organize::RunOutcome, attempt: u8) -> AfterRun {
+        self.running.remove(key);
+        if outcome.cancelled {
+            // A cancelled batch stops here: drop transient queued work for this folder and
+            // schedule no retries or cap continuations, while leaving the folder free for new events.
+            self.pending.remove(key);
+            return AfterRun::default();
+        }
+        let mut out = AfterRun::default();
+        let later = rep.retry_later();
+        if !later.is_empty() && attempt < ATTEMPTS {
+            out.delayed.push(Delayed {
+                key: key.to_string(),
+                paths: later,
+                rescan: false,
+                after: RETRY_AFTER,
+                attempt: attempt + 1,
+            });
+        }
+        // more steps than one run does: the folder is looked at again for the rest (only while
+        // runs get somewhere, so files that cannot move do not make it go round for ever)
+        if outcome.deferred_by_cap > 0 && outcome.completed_count > 0 {
+            out.delayed.push(Delayed {
+                key: key.to_string(),
+                paths: Vec::new(),
+                rescan: true,
+                after: CONTINUE_AFTER,
+                attempt: 0,
+            });
+        }
+        out.kick_now = self.pending.get(key).is_some_and(|p| !p.is_empty());
+        out
     }
 
     fn accept_plan(&mut self, file: &RulesFile, want: &Want, revision: u64, mut plan: Plan) -> Option<Plan> {
@@ -352,21 +401,25 @@ fn after_plan(want: Want, looked_at: Msg, revision: u64, plan: Plan, attempt: u8
             steps,
             automatic: true,
             label,
-            on_finished: Some(Box::new(move |rep, cx| {
-                let later = rep.retry_later();
-                if !later.is_empty() && attempt < ATTEMPTS {
-                    retry_later(key2.clone(), later, false, RETRY_AFTER, attempt + 1, cx);
-                }
-                // more steps than one run does: the folder is looked at again for the rest (only while
-                // runs get somewhere, so files that cannot move do not make it go round for ever)
-                if rep.deferred_by_cap > 0 && rep.record.count() > 0 {
-                    retry_later(key2.clone(), Vec::new(), true, CONTINUE_AFTER, 0, cx);
-                }
-                done(&key2, cx);
+            on_finished: Some(Box::new(move |rep, outcome, cx| {
+                finish_auto_run(&key2, rep, outcome, attempt, cx);
             })),
         },
         cx,
     );
+}
+
+fn finish_auto_run(key: &str, rep: &rf_win::organize::Report, outcome: rf_win::organize::RunOutcome, attempt: u8, cx: &mut App) {
+    if !cx.has_global::<Auto>() {
+        return;
+    }
+    let after = cx.global_mut::<Auto>().finish_run(key, rep, outcome, attempt);
+    for d in after.delayed {
+        retry_later(d.key, d.paths, d.rescan, d.after, d.attempt, cx);
+    }
+    if after.kick_now {
+        kick(key, cx);
+    }
 }
 
 /// The run is over: whatever arrived meanwhile is looked at next.
@@ -564,5 +617,125 @@ mod tests {
         assert!(!p.rescan);
         p.merge(Msg { key: "k".into(), paths: vec![], rescan: true, attempt: 0 });
         assert!(p.rescan && !p.is_empty());
+    }
+
+    #[test]
+    fn cancelled_capped_automatic_run_schedules_no_follow_up_and_releases_folder() {
+        use rf_core::organize::{Dest, Step};
+        use rf_win::organize::{AUTO_CAP, Recycler, RunOptions, RunOutcome, run};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+        struct NoBin;
+        impl Recycler for NoBin {
+            fn can_recycle(&self, _: &std::path::Path) -> bool { false }
+            fn recycle(&self, _: &[PathBuf]) -> anyhow::Result<Vec<(PathBuf, PathBuf)>> { Ok(Vec::new()) }
+        }
+
+        let base = std::env::temp_dir().join(format!("rf-auto-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dest = base.join("hedef");
+        std::fs::create_dir_all(&base).unwrap();
+
+        let moved = base.join("f000.jpg");
+        std::fs::write(&moved, "x").unwrap();
+        let old_ms = std::fs::metadata(&moved).unwrap().modified().unwrap().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
+
+        let fresh = base.join("f001.jpg");
+        std::fs::write(&fresh, "x").unwrap();
+        let future_time = SystemTime::now() + Duration::from_secs(65);
+        std::fs::OpenOptions::new().write(true).open(&fresh).unwrap().set_modified(future_time).unwrap();
+        let fresh_ms = std::fs::metadata(&fresh).unwrap().modified().unwrap().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
+
+        let mut steps = Vec::with_capacity(AUTO_CAP + 1);
+        steps.push(Step {
+            source: moved.clone(),
+            dest: Dest::Move(dest.join("f000.jpg")),
+            rule_id: 1,
+            rule_name: "r1".into(),
+            root: base.clone(),
+            subfolders: false,
+            size: 1,
+            modified_ms: old_ms,
+        });
+        steps.push(Step {
+            source: fresh.clone(),
+            dest: Dest::Move(dest.join("f001.jpg")),
+            rule_id: 1,
+            rule_name: "r1".into(),
+            root: base.clone(),
+            subfolders: false,
+            size: 1,
+            modified_ms: fresh_ms,
+        });
+        for i in 2..=AUTO_CAP {
+            let name = format!("f{i:03}.jpg");
+            steps.push(Step {
+                source: base.join(&name),
+                dest: Dest::Move(dest.join(&name)),
+                rule_id: 1,
+                rule_name: "r1".into(),
+                root: base.clone(),
+                subfolders: false,
+                size: 1,
+                modified_ms: old_ms,
+            });
+        }
+        assert_eq!(steps.len(), AUTO_CAP + 1);
+
+        let now_ms = fresh_ms;
+        let cancel = AtomicBool::new(false);
+        let rep = run(&steps, &RunOptions::automatic(now_ms), &NoBin, &|done, _, _| {
+            if done == 1 {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        }, &cancel);
+
+        assert!(rep.cancelled, "run should stop as cancelled after the cancel flag is set");
+        assert_eq!(rep.record.count(), 1, "first step should have succeeded before cancellation");
+        assert_eq!(rep.deferred_by_cap, 1, "one step should remain deferred beyond AUTO_CAP");
+        assert_eq!(rep.retry_later(), [fresh.clone()], "fresh file should be recorded as retryable");
+
+        let outcome = super::super::run_outcome(&rep, !rep.cancelled);
+        assert_eq!(outcome, RunOutcome { cancelled: true, completed_count: 1, deferred_by_cap: 1 });
+
+        let key = rf_core::organize::safety::norm(&base);
+        let mut a = Auto::default();
+        a.running.insert(key.clone());
+        a.pending.entry(key.clone()).or_default().merge(Msg {
+            key: key.clone(),
+            paths: vec![base.join("in_flight.jpg")],
+            rescan: false,
+            attempt: 0,
+        });
+
+        let after = a.finish_run(&key, &rep, outcome, 0);
+        assert!(after.delayed.is_empty(), "cancelled run must queue zero deferred rescans and zero delayed retries");
+        assert!(!after.kick_now, "cancelled run must not immediately kick another batch");
+        assert!(!a.running.contains(&key), "running marker must be released so future events can run");
+        assert!(!a.pending.contains_key(&key), "transient pending batch state must be cleared");
+
+        // A genuinely new event later can queue and run normally.
+        a.pending.entry(key.clone()).or_default().merge(Msg {
+            key: key.clone(),
+            paths: vec![base.join("later.jpg")],
+            rescan: false,
+            attempt: 0,
+        });
+        assert!(a.pending.get(&key).is_some_and(|p| !p.is_empty()));
+
+        // Contrast: an uncancelled capped run still schedules both retry and continuation rescan.
+        let mut uncancelled = rep.clone();
+        uncancelled.cancelled = false;
+        let ok_outcome = super::super::run_outcome(&uncancelled, true);
+        a.running.insert(key.clone());
+        let after_ok = a.finish_run(&key, &uncancelled, ok_outcome, 0);
+        assert_eq!(after_ok.delayed.len(), 2, "uncancelled run should schedule delayed retry and cap continuation");
+        assert!(after_ok.delayed.iter().any(|d| d.rescan && d.after == super::CONTINUE_AFTER));
+        assert!(after_ok.delayed.iter().any(|d| !d.rescan && d.after == super::RETRY_AFTER && d.paths == [fresh.clone()]));
+        assert!(after_ok.kick_now, "uncancelled run should kick pending work");
+        assert!(!a.running.contains(&key));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

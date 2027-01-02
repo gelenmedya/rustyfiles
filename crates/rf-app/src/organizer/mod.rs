@@ -528,7 +528,16 @@ pub fn not_a_folder(window: &mut Window, cx: &mut App) {
 // ---------------------------------------------------------------- running
 
 /// What is done on the UI thread when a run is over.
-pub type Finished = Box<dyn FnOnce(&rf_win::organize::Report, &mut App)>;
+pub type Finished = Box<dyn FnOnce(&rf_win::organize::Report, rf_win::organize::RunOutcome, &mut App)>;
+
+/// Combines the runner's report with Status Center's completion flag so cancellation is never lost.
+fn run_outcome(rep: &rf_win::organize::Report, ok: bool) -> rf_win::organize::RunOutcome {
+    let mut outcome = rep.outcome();
+    if !ok && rep.failed.is_empty() {
+        outcome.cancelled = true;
+    }
+    outcome
+}
 
 pub struct RunSpec {
     pub steps: Vec<Step>,
@@ -578,11 +587,11 @@ pub fn start_run(spec: RunSpec, cx: &mut App) {
             }
             Ok(!cancelled)
         },
-        Some(Box::new(move |_ok, cx| {
+        Some(Box::new(move |ok, cx| {
             let Some(rep) = result.lock().unwrap().take() else { return };
             finish(id_for_done.get(), &rep, automatic, cx);
             if let Some(f) = on_finished {
-                f(&rep, cx);
+                f(&rep, run_outcome(&rep, ok), cx);
             }
         })),
     );
