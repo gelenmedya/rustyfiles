@@ -746,8 +746,14 @@ impl MiddleIsland {
         let live: std::collections::HashSet<String> = self.icon_srcs.iter().flatten().map(|(k, _)| k.clone()).collect();
         let dropped = self.levels.prune(&live, icon_levels::LIMIT);
         if !dropped.is_empty() {
-            self.icons.retain(|k| live.contains(k));
             icon_levels::retire(dropped, cx);
+        }
+        // The icon states are pruned on their own count too: an icon that failed or is still loading has no
+        // level set, so tying this to the sets let those keys pile up for the whole session. Evicted
+        // pictures are retired from the sprite atlas, as the sets' are.
+        if self.icons.len() > icon_levels::LIMIT {
+            let evicted = self.icons.retain_returning(|k| live.contains(k));
+            super::tray_strip::retire(evicted, cx);
         }
     }
 
