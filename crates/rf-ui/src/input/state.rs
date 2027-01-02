@@ -39,6 +39,15 @@ fn utf16(text: &str, byte: usize) -> usize {
     if text.is_ascii() { byte.min(text.len()) } else { text[..text.floor_char_boundary(byte)].encode_utf16().count() }
 }
 
+fn utf16_range(text: &str, range: Range<usize>) -> Range<usize> {
+    if text.is_ascii() { return range.start.min(text.len())..range.end.min(text.len()); }
+    if range.end < range.start { return utf16(text, range.start)..utf16(text, range.end); }
+    let start = text.floor_char_boundary(range.start);
+    let end = text.floor_char_boundary(range.end);
+    let first = text[..start].encode_utf16().count();
+    first..first + text[start..end].encode_utf16().count()
+}
+
 fn bytes(text: &str, range: Range<usize>) -> Range<usize> {
     if text.is_ascii() { return clip(text, range); }
     let mut units = 0;
@@ -387,7 +396,7 @@ impl InputState {
     }
 
     fn units(&self, r: Range<usize>) -> Range<usize> {
-        utf16(&self.value.text, r.start)..utf16(&self.value.text, r.end)
+        utf16_range(&self.value.text, r)
     }
 }
 
@@ -399,7 +408,7 @@ impl EntityInputHandler for InputState {
     }
 
     fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
-        Some(self.value.text.encode_utf16().count())
+        Some(if self.value.text.is_ascii() { self.value.text.len() } else { self.value.text.encode_utf16().count() })
     }
 
     fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
