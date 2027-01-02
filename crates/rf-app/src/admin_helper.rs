@@ -145,6 +145,12 @@ pub fn fast_tree(root: &std::path::Path, cancel: &AtomicBool, progress: &rf_win:
         return None;
     }
     let letter = rf_win::diskusage::mft_volume(root)?;
+    // Older helpers can return a successful but incomplete table when its runs span several records.
+    let answer = rf_elevate::win::call(&rf_elevate::Request::Version).ok()?;
+    if !matches!(rf_elevate::parse_version_answer(&answer), Some((11.., true))) {
+        log::info!("disk usage: the helper needs an update to read fragmented file tables, walking");
+        return None;
+    }
     let started = std::time::Instant::now();
     let mut table = Table::default();
     let answer = rf_elevate::win::call_mft(

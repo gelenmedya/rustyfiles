@@ -282,7 +282,7 @@ pub fn runs(list: &[u8]) -> Option<Vec<(Option<u64>, u64)>> {
                 .iter()
                 .rev()
                 .fold(0i64, |v, b| (v << 8) | *b as i64);
-            if off_bytes.last().is_some_and(|b| b & 0x80 != 0) {
+            if off_size < 8 && off_bytes.last().is_some_and(|b| b & 0x80 != 0) {
                 delta -= 1i64 << (8 * off_size);
             }
             lcn = lcn.checked_add(delta)?;
@@ -294,8 +294,9 @@ pub fn runs(list: &[u8]) -> Option<Vec<(Option<u64>, u64)>> {
     None
 }
 
-/// The run list of the unnamed data attribute of a record (the $MFT's own record tells where the table lies on the disk).
-pub fn data_runs(rec: &[u8]) -> Option<Vec<(Option<u64>, u64)>> {
+type Runs = Vec<(Option<u64>, u64)>;
+
+fn attribute(rec: &[u8], wanted: u32, vcn: u64) -> Option<&[u8]> {
     let used = (u32_at(rec, 0x18)? as usize).min(rec.len());
     let mut at = u16_at(rec, 0x14)? as usize;
     while at + 16 <= used {
@@ -305,13 +306,89 @@ pub fn data_runs(rec: &[u8]) -> Option<Vec<(Option<u64>, u64)>> {
             return None;
         }
         let a = &rec[at..at + len];
-        if kind == ATTR_DATA && a[9] == 0 && a[8] != 0 {
-            let off = u16_at(a, 0x20)? as usize;
-            return runs(a.get(off..)?);
+        if kind == wanted && a[9] == 0 && (a[8] == 0 && vcn == 0 || a[8] != 0 && u64_at(a, 0x10)? == vcn) {
+            return Some(a);
         }
         at += len;
     }
     None
+}
+
+fn mapping(a: &[u8]) -> Option<Runs> {
+    if a[8] == 0 { return None; }
+    let off = u16_at(a, 0x20)? as usize;
+    runs(a.get(off..)?)
+}
+
+pub fn data_runs(rec: &[u8]) -> Option<Runs> {
+    mapping(attribute(rec, ATTR_DATA, 0)?)
+}
+
+// A fragmented $MFT can outgrow record zero. The attribute list points to the records holding the rest of the map.
+// Use only the clusters already accounted for to find those records. A gap must fail the scan, not hide a drive's tail.
+fn volume_runs(rec: &[u8], boot: &Boot, size: u64, mut read: impl FnMut(u64, usize) -> Option<Vec<u8>>) -> Option<Runs> {
+    let cluster = u64::from(boot.bytes_per_cluster);
+    let rs = u64::from(boot.record_size);
+    let sector = u64::from(boot.bytes_per_sector);
+    if size == 0 || !size.is_multiple_of(rs) || !cluster.is_multiple_of(sector) || !rs.is_multiple_of(sector) { return None; }
+    let mut pieces = data_runs(rec)?;
+    let length = |parts: &Runs| parts.iter().try_fold(0u64, |sum, &(lcn, n)| {
+        lcn?.checked_add(n)?.checked_mul(cluster)?;
+        if n == 0 { return None; }
+        sum.checked_add(n)
+    });
+    let needed = size.div_ceil(cluster);
+    let mut covered = length(&pieces)?;
+    if covered >= needed { return Some(pieces); }
+    let list = attribute(rec, 0x20, 0)?;
+    let data = if list[8] == 0 {
+        resident_value(list)?.to_vec()
+    } else {
+        let len = usize::try_from(u64_at(list, 0x30)?).ok()?;
+        if len > 1024 * 1024 { return None; }
+        let mut bytes = Vec::with_capacity(len);
+        for (start, count) in mapping(list)? {
+            if bytes.len() >= len { break; }
+            let take = count.checked_mul(cluster)?.min((len - bytes.len()) as u64);
+            let block = read(start?.checked_mul(cluster)?, (take.div_ceil(sector) * sector) as usize)?;
+            bytes.extend_from_slice(block.get(..take as usize)?);
+        }
+        if bytes.len() != len { return None; }
+        bytes
+    };
+    let mut entries = data.as_slice();
+    while covered < needed {
+        let len = u16_at(entries, 4)? as usize;
+        if len < 26 { return None; }
+        let entry = entries.get(..len)?;
+        entries = &entries[len..];
+        if u32_at(entry, 0)? != ATTR_DATA || entry[6] != 0 { continue; }
+        let vcn = u64_at(entry, 8)?;
+        if vcn == 0 { continue; }
+        if vcn != covered { return None; }
+        let reference = u64_at(entry, 16)?;
+        let mut offset = (reference & REF_MASK).checked_mul(rs)?;
+        if offset == 0 || offset >= size { return None; }
+        let mut record = Vec::with_capacity(rs as usize);
+        for &(start, count) in &pieces {
+            let bytes = count.checked_mul(cluster)?;
+            if offset >= bytes { offset -= bytes; continue; }
+            let take = (bytes - offset).min(rs - record.len() as u64);
+            let block = read(start?.checked_mul(cluster)?.checked_add(offset)?, take as usize)?;
+            record.extend_from_slice(block.get(..take as usize)?);
+            if record.len() == rs as usize { break; }
+            offset = 0;
+        }
+        if record.len() != rs as usize || !fixup(&mut record, sector as usize) || record.get(..4)? != b"FILE"
+            || u16_at(&record, 0x16)? & FLAG_IN_USE == 0 || u16_at(&record, 0x10)? != (reference >> 48) as u16
+            || u64_at(&record, 0x20)? != (u16_at(rec, 0x10)? as u64) << 48 { return None; }
+        let more = mapping(attribute(&record, ATTR_DATA, vcn)?)?;
+        let additional = length(&more)?;
+        if additional == 0 { return None; }
+        covered = covered.checked_add(additional)?;
+        pieces.extend(more);
+    }
+    Some(pieces)
 }
 
 /// One entry of the volume, by its record number in [`Table::entries`]: what the index and the filters need, kept small (a C: drive
@@ -469,10 +546,11 @@ pub fn read_volume(volume: &str, cancel: &std::sync::atomic::AtomicBool) -> std:
     let rs = b.record_size as usize;
     let first_len = rs.div_ceil(b.bytes_per_sector as usize) * b.bytes_per_sector as usize;
     let mut first = Aligned::new(first_len.max(4096));
-    file.seek_read(
-        first.slice(first_len),
-        b.mft_lcn * b.bytes_per_cluster as u64,
-    )?;
+    let at = b.mft_lcn.checked_mul(b.bytes_per_cluster as u64)
+        .ok_or_else(|| Error::new(ErrorKind::InvalidData, "invalid MFT location"))?;
+    if file.seek_read(first.slice(first_len), at)? != first_len {
+        return Err(Error::new(ErrorKind::UnexpectedEof, "incomplete first MFT record"));
+    }
     let rec0 = &mut first.slice(first_len)[..rs];
     if !fixup(rec0, b.bytes_per_sector as usize) {
         return Err(Error::new(
@@ -486,7 +564,11 @@ pub fn read_volume(volume: &str, cancel: &std::sync::atomic::AtomicBool) -> std:
             "the MFT's first record is not in use",
         )
     })?;
-    let pieces = data_runs(rec0).ok_or_else(|| {
+    if mft.size / rs as u64 > 100_000_000 { return Err(Error::new(ErrorKind::InvalidData, "MFT too large")); }
+    let pieces = volume_runs(rec0, &b, mft.size, |at, len| {
+        let mut buf = Aligned::new(len);
+        (file.seek_read(buf.slice(len), at).ok()? == len).then(|| buf.slice(len).to_vec())
+    }).ok_or_else(|| {
         Error::new(
             ErrorKind::InvalidData,
             "the MFT's data runs could not be read",
@@ -519,8 +601,8 @@ pub fn read_volume(volume: &str, cancel: &std::sync::atomic::AtomicBool) -> std:
                 };
                 let mut buf = Aligned::new(len);
                 let got = file.seek_read(buf.slice(len), pos)?;
-                if got == 0 {
-                    return Ok(());
+                if got != len || !got.is_multiple_of(rs) {
+                    return Err(Error::new(ErrorKind::UnexpectedEof, "incomplete MFT read"));
                 }
                 let first = number;
                 number += got / rs;
@@ -660,6 +742,60 @@ pub(crate) mod tests {
     fn parse(mut rec: Vec<u8>, number: u64) -> Option<Record> {
         assert!(fixup(&mut rec, 512), "the update sequence checks");
         parse_record(&rec, number)
+    }
+
+    #[test]
+    fn a_second_record_can_locate_the_rest_of_the_file_table() {
+        let boot = Boot { bytes_per_sector: 512, bytes_per_cluster: 1024, mft_lcn: 10, record_size: 1024 };
+        let mut list = [0u8; 32];
+        list[0] = ATTR_DATA as u8;
+        list[4] = 32;
+        list[8] = 4;
+        list[16] = 2;
+        let mut root = make_record(FLAG_IN_USE, 0, &[
+            (0x20, resident(&list, 0)), (ATTR_DATA, non_resident_data(8192, 0, &[0x11, 4, 10, 0])),
+        ]);
+        assert!(fixup(&mut root, 512));
+        let next = make_record(FLAG_IN_USE, 0, &[(ATTR_DATA, non_resident_data(0, 4, &[0x11, 4, 80, 0]))]);
+        let result = volume_runs(&root, &boot, 8192, |offset, len| {
+            assert_eq!((offset, len), (12 * 1024, 1024));
+            Some(next.clone())
+        });
+        assert_eq!(result, Some(vec![(Some(10), 4), (Some(80), 4)]));
+        assert!(volume_runs(&root, &boot, 8192, |_, _| None).is_none());
+        assert!(volume_runs(&root, &boot, 8192, |_, _| Some(vec![0; 1024])).is_none());
+        assert!(volume_runs(&root, &boot, 9216, |_, _| Some(next.clone())).is_none());
+    }
+
+    #[test]
+    fn an_attribute_list_outside_record_zero_must_point_to_the_right_record() {
+        let boot = Boot { bytes_per_sector: 512, bytes_per_cluster: 1024, mft_lcn: 10, record_size: 1024 };
+        let mut root = make_record(FLAG_IN_USE, 0, &[
+            (0x20, non_resident_data(32, 0, &[0x11, 1, 50, 0])),
+            (ATTR_DATA, non_resident_data(8192, 0, &[0x11, 4, 10, 0])),
+        ]);
+        root[0x10] = 3;
+        assert!(fixup(&mut root, 512));
+        let check = |vcn: u8, sequence: u8, base: u64| {
+            let mut list = vec![0u8; 512];
+            list[0] = ATTR_DATA as u8;
+            list[4] = 32;
+            list[8] = vcn;
+            list[16] = 2;
+            list[22] = 7;
+            let mut next = make_record(FLAG_IN_USE, base, &[(ATTR_DATA, non_resident_data(0, 4, &[0x11, 4, 80, 0]))]);
+            next[0x10] = sequence;
+            volume_runs(&root, &boot, 8192, |offset, len| match (offset, len) {
+                (51200, 512) => Some(list.clone()),
+                (12288, 1024) => Some(next.clone()),
+                _ => None,
+            })
+        };
+        let base = 3 << 48;
+        assert_eq!(check(4, 7, base), Some(vec![(Some(10), 4), (Some(80), 4)]));
+        assert!(check(5, 7, base).is_none());
+        assert!(check(4, 8, base).is_none());
+        assert!(check(4, 7, base + 1).is_none());
     }
 
     #[test]
