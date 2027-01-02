@@ -106,11 +106,24 @@ fn plain_unit(text: &str, at: usize, clicks: usize) -> Range<usize> {
     }).unwrap_or(at..at)
 }
 
+/// One selectable block. The id and content are shared: a long page keeps every
+/// offscreen block and hands it back each frame (`keep`), and cloning the block
+/// used to bump the id's atomic count and both content counts for every one of
+/// them, every frame. Only the hitbox, which moves with the scroll, is copied.
 #[derive(Clone)]
 pub(crate) struct Block {
-    id: GlobalElementId,
+    shared: Rc<Shared>,
     hit: Hitbox,
+}
+
+struct Shared {
+    id: GlobalElementId,
     content: Content,
+}
+
+impl std::ops::Deref for Block {
+    type Target = Shared;
+    fn deref(&self) -> &Shared { &self.shared }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -293,7 +306,7 @@ impl Selection {
     fn register(&self, id: &GlobalElementId, hit: Hitbox, content: Content) -> Registration {
         let mut state = self.state.borrow_mut();
         let index = state.blocks.len();
-        state.blocks.push(Block { id: id.clone(), hit, content });
+        state.blocks.push(Block { shared: Rc::new(Shared { id: id.clone(), content }), hit });
         Registration { state: self.state.clone(), index }
     }
 
