@@ -89,6 +89,20 @@ pub(crate) fn ico(w: u32, h: u32, rgba: &[u8], cap: Option<u32>) -> anyhow::Resu
     Ok(out)
 }
 
+impl Frame {
+    /// Only the `width` x `height` in the middle: the picture of an icon without the empty part of its square. (What is not larger
+    /// stays as it is.)
+    pub fn keep_middle(&mut self, (width, height): (u32, u32)) {
+        let (w, h) = (width.clamp(1, self.width.max(1)), height.clamp(1, self.height.max(1)));
+        let (row, from, len) = (self.width as usize * 4, (self.width - w) as usize / 2 * 4, w as usize * 4);
+        if (w, h) != (self.width, self.height) {
+            let rows = self.rgba.chunks_exact(row).skip((self.height - h) as usize / 2).take(h as usize);
+            self.rgba = rows.flat_map(|r| &r[from..from + len]).copied().collect();
+            (self.width, self.height) = (w, h);
+        }
+    }
+}
+
 /// The frames made smaller, all alike, so that no side is above `max` (`None`: as they are).
 fn fit_frames(frames: &[Frame], max: Option<u32>) -> anyhow::Result<(u32, u32, Vec<Frame>)> {
     let first = frames.first().context("the animation has no frame")?;

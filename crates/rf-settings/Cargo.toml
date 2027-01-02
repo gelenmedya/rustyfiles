@@ -6,6 +6,7 @@ license.workspace = true
 description = "rustyfiles' settings: the values, their defaults, and reading, migrating and writing settings.toml"
 
 [dependencies]
+rf-convert.workspace = true
 rf-core.workspace = true
 rf-i18n.workspace = true
 gpui.workspace = true

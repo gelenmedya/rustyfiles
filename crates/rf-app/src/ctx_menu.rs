@@ -2328,11 +2328,9 @@ fn picture_format_rows(items: &[PathBuf], targets: &[rf_convert::PictureFormat])
             let items = items.to_vec();
             Item::action(format.label(), icon(L::FileImage), move |window, cx| {
                 if shift_down() {
-                    convert_options_dialog(items.clone(), format, window, cx);
+                    crate::convert_window::open(items.clone(), format, window, cx);
                 } else {
-                    let options = crate::convert_defaults::rows(cx, &convert_key(format), 4)
-                        .map(|v| convert_options(format, v[0], v[1], v[2], v[3]))
-                        .unwrap_or_default();
+                    let options = crate::convert_pictures::kept(cx, format).unwrap_or_default();
                     crate::status_center::convert_pictures(cx, items.clone(), format, options);
                 }
             })
@@ -2353,49 +2351,15 @@ fn convert_menu(items: &[PathBuf], targets: &[rf_convert::PictureFormat]) -> Vec
     let exts: Vec<String> = items.iter().map(|p| rf_convert::ext_of(p)).collect();
     if let Some(own) = rf_convert::picture_own_format(exts.iter().map(String::as_str)) {
         let items = items.to_vec();
-        rows.push(Item::action(format!("{}…", own.label()), icon(L::FileImage), move |window, cx| convert_options_dialog(items.clone(), own, window, cx)));
+        rows.push(Item::action(format!("{}…", own.label()), icon(L::FileImage), move |window, cx| crate::convert_window::open(items.clone(), own, window, cx)));
     }
     rows.extend(options_hint());
     rows
 }
 
-/// The qualities and the longest sides the options dialog offers.
-const CONVERT_QUALITIES: [u8; 6] = [60, 75, 85, 90, 95, 100];
-const CONVERT_SIDES: [u32; 5] = [4000, 2560, 1920, 1280, 800];
-/// The sizes an icon file can hold (issue 2947): the dialog offered 4000 px for ICO, which no icon file can mean.
-const CONVERT_ICO_SIDES: [u32; 7] = [256, 128, 64, 48, 32, 24, 16];
-
-/// Where a format's kept dialog rows live. The ICO key is its own: rows kept under the old key name the old
-/// longest sides (4000 and down) and would read as icon sizes at the same places (issue 2947).
-fn convert_key(format: rf_convert::PictureFormat) -> String {
-    if format == rf_convert::PictureFormat::Ico { "picture:ICO:icon".to_string() } else { format!("picture:{}", format.label()) }
-}
-
-/// The longest sides the dialog offers for `format`: an ICO gets only the sizes an icon file can hold.
-fn convert_sides(format: rf_convert::PictureFormat) -> &'static [u32] {
-    if format == rf_convert::PictureFormat::Ico { &CONVERT_ICO_SIDES } else { &CONVERT_SIDES }
-}
-
-/// What the options dialog's two rows stand for: the quality at `quality` (the usual 90 when out of range) and the longest side at
-/// `side` (0: the picture's own size).
-fn convert_options(format: rf_convert::PictureFormat, quality: usize, side: usize, metadata: usize, frames: usize) -> rf_convert::PictureOptions {
-    use rf_convert::Metadata;
-    rf_convert::PictureOptions {
-        quality: CONVERT_QUALITIES.get(quality).copied().unwrap_or(90),
-        max_side: side.checked_sub(1).and_then(|i| convert_sides(format).get(i)).copied(),
-        metadata: match metadata {
-            1 => Metadata::KeepWithoutLocation,
-            2 => Metadata::Keep,
-            _ => Metadata::Remove,
-        },
-        first_frame_only: frames == 1,
-        ..Default::default()
-    }
-}
-
 #[cfg(test)]
 mod convert_tests {
-    use super::{archive_convert_targets, convert_options, convert_sides, folder_convert_rows};
+    use super::{archive_convert_targets, folder_convert_rows};
 
     #[test]
     fn archives_are_offered_the_other_archive_formats() {
@@ -2418,77 +2382,6 @@ mod convert_tests {
         assert!(folder_convert_rows(&[here, "ftp://nas/photos".into()]).is_none());
         assert!(folder_convert_rows(&[]).is_none());
     }
-
-    #[test]
-    fn the_options_rows_stand_for_a_quality_and_a_longest_side() {
-        use rf_convert::PictureFormat as F;
-        let plain = convert_options(F::Png, 3, 0, 0, 0);
-        assert_eq!((plain.quality, plain.max_side), (90, None), "the rows as the dialog opens: what a plain click does");
-        assert_eq!(plain, rf_convert::PictureOptions::default());
-        let small = convert_options(F::Png, 0, 3, 0, 0);
-        assert_eq!((small.quality, small.max_side), (60, Some(1920)));
-        assert_eq!(convert_options(F::Png, 5, 5, 0, 0).max_side, Some(800));
-        // an ICO is offered only the sizes an icon file can hold, never 4000 (issue 2947)
-        assert_eq!(convert_sides(F::Ico), [256, 128, 64, 48, 32, 24, 16]);
-        assert_eq!(convert_options(F::Ico, 3, 1, 0, 0).max_side, Some(256));
-        assert_eq!(convert_options(F::Ico, 3, 7, 0, 0).max_side, Some(16));
-        // (a row out of range: the usual quality, the picture's own size, no notes)
-        let odd = convert_options(F::Png, 99, 99, 99, 0);
-        assert_eq!((odd.quality, odd.max_side, odd.metadata), (90, None, rf_convert::Metadata::Remove));
-        // the notes and the frames
-        assert_eq!(convert_options(F::Png, 3, 0, 1, 0).metadata, rf_convert::Metadata::KeepWithoutLocation);
-        assert_eq!(convert_options(F::Png, 3, 0, 2, 1).metadata, rf_convert::Metadata::Keep);
-        assert!(convert_options(F::Png, 3, 0, 0, 1).first_frame_only && !convert_options(F::Png, 3, 0, 0, 0).first_frame_only);
-    }
-}
-
-/// Shift+click on a target of "Dönüştür": the quality (for a format that has one) and the longest side, then the conversion.
-fn convert_options_dialog(items: Vec<PathBuf>, format: rf_convert::PictureFormat, window: &mut Window, cx: &mut App) {
-    use crate::prompt::{Button, Choice, Kind};
-    let quality = std::rc::Rc::new(std::cell::Cell::new(3usize));
-    let side = std::rc::Rc::new(std::cell::Cell::new(0usize));
-    let metadata = std::rc::Rc::new(std::cell::Cell::new(0usize));
-    let frames = std::rc::Rc::new(std::cell::Cell::new(0usize));
-    let key = convert_key(format);
-    let (check, keep, reset) = crate::convert_defaults::prepare(cx, &key, &[&quality, &side, &metadata, &frames]);
-    let mut choices = Vec::new();
-    if format.lossy() {
-        // (WebP: the last quality, 100, is the lossless file)
-        let label = if format == rf_convert::PictureFormat::Webp { t!("Kalite (WebP'de 100: kayıpsız)") } else { t!("Kalite") };
-        choices.push(Choice { label: label.into(), options: CONVERT_QUALITIES.iter().map(|q| SharedString::from(q.to_string())).collect(), selected: quality.clone() });
-    }
-    choices.push(Choice {
-        label: t!("En uzun kenar").into(),
-        options: std::iter::once(SharedString::from(t!("Asıl boyut"))).chain(convert_sides(format).iter().map(|s| SharedString::from(format!("{s} px")))).collect(),
-        selected: side.clone(),
-    });
-    // the camera's notes, for the formats that can hold them
-    if matches!(format, rf_convert::PictureFormat::Jpeg | rf_convert::PictureFormat::Png | rf_convert::PictureFormat::Webp) {
-        choices.push(Choice {
-            label: t!("Üst veri (EXIF)").into(),
-            options: vec![SharedString::from(t!("Kaldır")), SharedString::from(t!("Konum hariç sakla")), SharedString::from(t!("Hepsini sakla"))],
-            selected: metadata.clone(),
-        });
-    }
-    // the frames of an animated picture, for the formats that can hold them
-    if rf_convert::holds_animation(format) {
-        choices.push(Choice {
-            label: t!("Kareler").into(),
-            options: vec![SharedString::from(t!("Tüm kareler")), SharedString::from(t!("Yalnızca ilk kare"))],
-            selected: frames.clone(),
-        });
-    }
-    let title = t!("{format} biçimine dönüştür").replace("{format}", format.label());
-    let message = format!("{}: {}", t!("Seçili"), crate::i18n::items(items.len()));
-    let go = Button::new(t!("Dönüştür"), Kind::Primary, move |_, _, cx| {
-        if keep.get() {
-            crate::convert_defaults::save(cx, &key, &[&quality, &side, &metadata, &frames]);
-        }
-        crate::status_center::convert_pictures(cx, items.clone(), format, convert_options(format, quality.get(), side.get(), metadata.get(), frames.get()));
-        Ok(())
-    });
-    let cancel = Button::new(t!("İptal"), Kind::Normal, |_, _, _| Ok(()));
-    crate::prompt::show_with_checks(title, Some(message), choices, vec![check], vec![go, cancel], reset, window, cx);
 }
 
 /// The "Sıkıştır" submenu for `items`: the archive dialog, then ZIP, 7z and (with WinRAR) RAR at once. Also the toolbar's Compress

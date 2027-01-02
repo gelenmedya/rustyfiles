@@ -680,6 +680,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("recycle_after_extract", Some(FilesArchives), Top),
     p("archive_choices", Some(FilesArchives), State),
     p("convert_defaults", Some(FilesArchives), State),
+    p("convert_pictures", Some(FilesArchives), State),
     // 1.4 files/sizes
     p("calculate_folder_sizes", Some(FilesSizes), Top),
     p("folder_sizes_on_network", Some(FilesSizes), Child),

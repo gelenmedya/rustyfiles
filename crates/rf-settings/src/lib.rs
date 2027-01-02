@@ -1804,8 +1804,11 @@ pub struct Settings {
     /// dragged (issue 284: "I kept trying to drag the middle divider, but I cannot"). 0.5 is the middle.
     pub dual_pane_split: f32,
     pub menu: MenuPrefs,
-    /// The conversion dialogs' kept rows, by family and format ("picture:JPEG"): see `convert_defaults`.
+    /// The conversion dialogs' kept rows, by family and format ("audio:MP3"): see `convert_defaults`.
     pub convert_defaults: std::collections::BTreeMap<String, Vec<usize>>,
+    /// The picture converter's kept options, by format ("JPEG"): see `convert_pictures`. They were rows of `convert_defaults` before
+    /// ("picture:JPEG"), which are still read for a format that is not here.
+    pub convert_pictures: std::collections::BTreeMap<String, rf_convert::PictureOptions>,
     pub smooth_scroll: bool,
 
     // ---- Appearance
@@ -3354,6 +3357,7 @@ impl Default for Settings {
             dual_pane_split: 0.5,
             menu: MenuPrefs::default(),
             convert_defaults: Default::default(),
+            convert_pictures: Default::default(),
             smooth_scroll: true,
             show_scrollbar: true,
             scrollbar_always: false,

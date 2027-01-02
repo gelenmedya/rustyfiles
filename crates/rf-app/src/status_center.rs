@@ -2596,7 +2596,7 @@ pub fn compress_level(cx: &mut App, sources: Vec<std::path::PathBuf>, dest: std:
 
 /// The pictures right in `folders` that are to be converted to `format` (issue 1151), by name. Not those in folders below, not hidden
 /// ones, and not those already in that format: they would only be the same pictures again.
-fn pictures_in(folders: &[std::path::PathBuf], format: rf_convert::PictureFormat) -> std::io::Result<Vec<std::path::PathBuf>> {
+pub(crate) fn pictures_in(folders: &[std::path::PathBuf], format: rf_convert::PictureFormat) -> std::io::Result<Vec<std::path::PathBuf>> {
     let mut found = Vec::new();
     for folder in folders {
         let from = found.len();

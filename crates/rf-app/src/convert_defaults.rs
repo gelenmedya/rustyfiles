@@ -5,6 +5,7 @@
 //! WHY (the user, 2026-12-10: "add a choose-default to the settings that come with a long hold"). Whoever always wants JPEGs at 80 or
 //! MP3s at 192 kb/s had to open the dialog every time. What is kept is the dialog's row choices by their place (`Vec<usize>`), keyed by
 //! the family and the format: the dialogs already turn those into options, so a plain click turns the kept ones the same way.
+//! Pictures have a window with boxes to type in and keep values instead (`convert_pictures`).
 
 use std::cell::Cell;
 use std::rc::Rc;

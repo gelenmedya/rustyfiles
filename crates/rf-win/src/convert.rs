@@ -20,52 +20,151 @@ fn exif_for(source: &Path, format: PictureFormat, options: &PictureOptions) -> O
 }
 
 /// One picture: `source` decoded, written as `format` into the folder it is in. Gives the new file.
-///
-/// Three ways in, by what the source is: a 16-bit PNG or TIFF going to PNG or TIFF stays 16-bit (the decoders below give 8 bits); an
-/// animation going to GIF, PNG or WebP keeps its frames; anything else is its first frame as 8-bit RGBA.
 pub fn picture(source: &Path, format: PictureFormat, options: &PictureOptions) -> anyhow::Result<PathBuf> {
-    crate::shell::ensure_com();
+    let bytes = Opened::open(source, format, options)?.encode(format, options)?;
     let dir = source.parent().ok_or_else(|| anyhow::anyhow!("{} has no folder", source.display()))?;
-    let name = rf_convert::target_name(source, format.ext());
-    let exif = exif_for(source, format, options);
-    if matches!(format, PictureFormat::Png | PictureFormat::Tiff)
-        && let Some(deep) = rf_convert::read_deep(source)
-    {
-        let bytes = rf_convert::encode_deep(&deep, format, options, exif.as_deref())?;
-        drop(deep);
-        return Ok(rf_convert::write_new(dir, &name, &bytes)?);
-    }
-    // a camera RAW file whole, through Windows' codec, never from the preview inside it
-    let ext = rf_convert::ext_of(source);
-    let decoded = if rf_convert::is_camera_raw(&ext) {
-        crate::look::decode::decode_raw_whole(source)?
-    } else if matches!(ext.as_str(), "svg" | "svgz") {
-        // (a drawing has no size of its own in pixels: it is drawn at the size asked for, not made big and then small)
-        crate::look::decode::decode_svg_whole(source, options.max_side.unwrap_or(u32::MAX))?
-    } else {
-        crate::look::decode::decode_whole(source)?
-    };
-    // (the decoders here give BGRA)
-    let rgba_of = |mut data: Vec<u8>| {
-        for px in data.chunks_exact_mut(4) {
-            px.swap(0, 2);
+    Ok(rf_convert::write_new(dir, &rf_convert::target_name(source, format.ext()), &bytes)?)
+}
+
+/// A picture read once, to be encoded as often as asked: the conversion does it one time, the preview of the convert window for every
+/// change of the options, so that what it shows is what the conversion writes.
+pub struct Opened {
+    /// Where the camera's notes are read; `None` for what [`Opened::of_bytes`] read back.
+    source: Option<PathBuf>,
+    pixels: Pixels,
+    /// All that is in the file was kept: every frame of an animation.
+    whole: bool,
+    /// The longest side a drawing (SVG) was drawn at.
+    drawn_at: Option<u32>,
+}
+
+enum Pixels {
+    /// 16 bits a channel.
+    Deep(rf_convert::Deep),
+    /// 8-bit RGBA: one frame, or those of an animation.
+    Frames(Vec<rf_convert::Frame>),
+}
+
+impl Opened {
+    /// Three ways in, by what the source is: a 16-bit PNG or TIFF going to PNG or TIFF stays 16-bit (the decoders below give 8 bits); an
+    /// animation going to GIF, PNG or WebP keeps its frames; anything else is its first frame as 8-bit RGBA.
+    pub fn open(source: &Path, format: PictureFormat, options: &PictureOptions) -> anyhow::Result<Opened> {
+        crate::shell::ensure_com();
+        if holds_deep(format)
+            && let Some(deep) = rf_convert::read_deep(source)
+        {
+            return Ok(Opened { source: Some(source.to_path_buf()), pixels: Pixels::Deep(deep), whole: true, drawn_at: None });
         }
-        data
-    };
-    let bytes = if decoded.frames.len() > 1 && !options.first_frame_only && rf_convert::holds_animation(format) {
-        // (at least 20 ms a frame in every format, whatever shorter time the original gives)
+        // a camera RAW file whole, through Windows' codec, never from the preview inside it
+        let ext = rf_convert::ext_of(source);
+        let mut drawn_at = None;
+        let decoded = if rf_convert::is_camera_raw(&ext) {
+            crate::look::decode::decode_raw_whole(source)?
+        } else if is_drawing(&ext) {
+            // (a drawing has no size of its own in pixels: it is drawn at the size asked for, not made big and then small)
+            let side = options.max_side.unwrap_or(u32::MAX);
+            drawn_at = Some(side);
+            crate::look::decode::decode_svg_whole(source, side)?
+        } else {
+            crate::look::decode::decode_whole(source)?
+        };
+        Ok(Opened { source: Some(source.to_path_buf()), drawn_at, ..Opened::of_decoded(decoded, wants_animation(format, options))? })
+    }
+
+    /// What a file with these bytes shows: its first frame. An `Err` too when Windows has no codec for it (AVIF and JPEG XL come from
+    /// the Microsoft Store).
+    pub fn of_bytes(bytes: &[u8]) -> anyhow::Result<Opened> {
+        Opened::of_decoded(crate::look::decode::decode_bytes(bytes)?, false)
+    }
+
+    fn of_decoded(decoded: crate::look::decode::Decoded, animation: bool) -> anyhow::Result<Opened> {
+        let whole = animation || decoded.frames.len() == 1;
         let frames: Vec<rf_convert::Frame> = decoded
             .frames
             .into_iter()
-            .map(|(f, ms)| rf_convert::Frame { width: f.width, height: f.height, rgba: rgba_of(f.data), delay_ms: ms.max(20) })
+            .take(if animation { usize::MAX } else { 1 })
+            .map(|(f, delay_ms)| {
+                // (the decoders here give BGRA)
+                let mut rgba = f.data;
+                swap_red_and_blue(&mut rgba);
+                // (at least 20 ms a frame in every format, whatever shorter time the original gives)
+                rf_convert::Frame { width: f.width, height: f.height, rgba, delay_ms: delay_ms.max(20) }
+            })
             .collect();
-        rf_convert::encode_animation(&frames, format, options)?
-    } else {
-        let (frame, _) = decoded.frames.into_iter().next().ok_or_else(|| anyhow::anyhow!("the picture has no frame"))?;
-        let rgba = rgba_of(frame.data);
-        rf_convert::encode_picture_with(Picture { width: frame.width, height: frame.height, rgba: &rgba }, format, options, exif.as_deref())?
-    };
-    Ok(rf_convert::write_new(dir, &name, &bytes)?)
+        anyhow::ensure!(!frames.is_empty(), "the picture has no frame");
+        Ok(Opened { source: None, pixels: Pixels::Frames(frames), whole, drawn_at: None })
+    }
+
+    /// See [`rf_convert::Frame::keep_middle`].
+    pub fn keep_middle(&mut self, size: (u32, u32)) {
+        if let Pixels::Frames(frames) = &mut self.pixels {
+            frames.iter_mut().for_each(|f| f.keep_middle(size));
+        }
+    }
+
+    /// Whether [`Opened::open`] would read the same for these options: if not, the source has to be opened again.
+    pub fn serves(&self, format: PictureFormat, options: &PictureOptions) -> bool {
+        let deep = match self.pixels {
+            Pixels::Deep(_) => holds_deep(format),
+            // (only these can hold 16 bits, and whether this one does was not looked at if it was opened for another format)
+            Pixels::Frames(_) => !holds_deep(format) || !self.source.as_ref().is_some_and(|s| matches!(rf_convert::ext_of(s).as_str(), "png" | "tif" | "tiff")),
+        };
+        deep && (self.whole || !wants_animation(format, options)) && self.drawn_at.is_none_or(|side| side == options.max_side.unwrap_or(u32::MAX))
+    }
+
+    /// The whole file of `format`, as the conversion writes it.
+    pub fn encode(&self, format: PictureFormat, options: &PictureOptions) -> anyhow::Result<Vec<u8>> {
+        let exif = self.source.as_ref().and_then(|s| exif_for(s, format, options));
+        match &self.pixels {
+            Pixels::Deep(deep) => rf_convert::encode_deep(deep, format, options, exif.as_deref()),
+            Pixels::Frames(frames) if frames.len() > 1 && wants_animation(format, options) => rf_convert::encode_animation(frames, format, options),
+            Pixels::Frames(frames) => {
+                let f = &frames[0];
+                rf_convert::encode_picture_with(Picture { width: f.width, height: f.height, rgba: &f.rgba }, format, options, exif.as_deref())
+            }
+        }
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        match &self.pixels {
+            Pixels::Deep(d) => (d.width, d.height),
+            Pixels::Frames(frames) => (frames[0].width, frames[0].height),
+        }
+    }
+
+    /// The part `[left, top, width, height]` (in pixels) of the picture's first frame, `width` x `height` large, for the screen.
+    pub fn cut(&self, part: [f64; 4], width: u32, height: u32) -> anyhow::Result<crate::thumbs::Bgra> {
+        let (w, h) = self.size();
+        let eight: Vec<u8>;
+        let rgba = match &self.pixels {
+            Pixels::Deep(d) => {
+                eight = d.rgba16.iter().map(|v| (v >> 8) as u8).collect();
+                &eight
+            }
+            Pixels::Frames(frames) => &frames[0].rgba,
+        };
+        let mut data = crate::look::decode::cut(rgba, (w, h), part, (width, height))?;
+        swap_red_and_blue(&mut data);
+        Ok(crate::thumbs::Bgra { width, height, data })
+    }
+}
+
+fn holds_deep(format: PictureFormat) -> bool {
+    matches!(format, PictureFormat::Png | PictureFormat::Tiff)
+}
+
+fn wants_animation(format: PictureFormat, options: &PictureOptions) -> bool {
+    !options.first_frame_only && rf_convert::holds_animation(format)
+}
+
+fn is_drawing(ext: &str) -> bool {
+    matches!(ext, "svg" | "svgz")
+}
+
+fn swap_red_and_blue(data: &mut [u8]) {
+    for px in data.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
 }
 
 /// What became of one file of a batch.
@@ -156,6 +255,61 @@ mod tests {
         let again = picture(&files[0], PictureFormat::Png, &PictureOptions::default()).unwrap();
         assert_eq!(again, dir.join("a (2).png"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_picture_opened_once_gives_the_files_the_conversion_writes() {
+        let (dir, files) = folder("opened", &["look/a.png", "look/anim.gif", "look/rot6.jpg", "look/a.svg"]);
+        for source in &files {
+            let mut opened: Option<Opened> = None;
+            for format in [PictureFormat::Jpeg, PictureFormat::Webp, PictureFormat::Png, PictureFormat::Gif, PictureFormat::Tiff] {
+                for options in [PictureOptions { quality: 40, ..Default::default() }, PictureOptions { max_side: Some(20), first_frame_only: true, ..Default::default() }] {
+                    let held = match opened.take().filter(|o| o.serves(format, &options)) {
+                        Some(o) => o,
+                        None => Opened::open(source, format, &options).unwrap(),
+                    };
+                    let bytes = held.encode(format, &options).unwrap();
+                    let file = picture(source, format, &options).unwrap();
+                    assert!(std::fs::read(&file).unwrap() == bytes, "{} to {} {options:?}", source.display(), format.label());
+                    // and what it shows is read back from the bytes, at the size that was said
+                    let back = Opened::of_bytes(&bytes).unwrap();
+                    assert_eq!(back.size(), rf_convert::written_size(held.size(), format, &options));
+                    opened = Some(held);
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_picture_is_opened_again_only_when_more_of_it_is_needed() {
+        use PictureFormat as F;
+        let usual = PictureOptions::default();
+        let still = PictureOptions { first_frame_only: true, ..usual };
+        let small = PictureOptions { quality: 10, max_side: Some(9), background: [0; 3], ..usual };
+        let gif = Opened::open(&data("look/anim.gif"), F::Jpeg, &usual).unwrap();
+        assert!(gif.serves(F::Bmp, &small) && gif.serves(F::Png, &still));
+        assert!(!gif.serves(F::Png, &usual), "only its first frame was kept");
+        assert!(Opened::open(&data("look/anim.gif"), F::Gif, &usual).unwrap().serves(F::Jpeg, &usual));
+        let png = Opened::open(&data("look/a.png"), F::Jpeg, &usual).unwrap();
+        assert!(png.serves(F::Jpeg, &small) && !png.serves(F::Tiff, &usual), "it may hold 16 bits");
+        let svg = Opened::open(&data("look/a.svg"), F::Jpeg, &small).unwrap();
+        assert!(svg.serves(F::Png, &small) && !svg.serves(F::Png, &usual), "a drawing is drawn at the size asked for");
+    }
+
+    #[test]
+    fn a_part_is_cut_out_as_it_is_or_made_smaller() {
+        // 4 x 2: red, green, blue, white over black, black, black, black
+        let rgba = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255, 255, 255, 255], [0, 0, 0, 255], [0, 0, 0, 255], [0, 0, 0, 255], [0, 0, 0, 255]].concat();
+        let o = Opened { source: None, pixels: Pixels::Frames(vec![rf_convert::Frame { width: 4, height: 2, rgba, delay_ms: 0 }]), whole: true, drawn_at: None };
+        // (BGRA)
+        assert_eq!(o.cut([1.0, 0.0, 2.0, 1.0], 2, 1).unwrap().data, [0, 255, 0, 255, 255, 0, 0, 255]);
+        let half = o.cut([0.0, 0.0, 4.0, 2.0], 2, 1).unwrap();
+        assert_eq!((half.width, half.height, half.data.len()), (2, 1, 8));
+        assert!(half.data[2] > 40 && half.data[2] < 90, "a quarter of the red: {:?}", half.data);
+        for bad in [[3.0, 0.0, 2.0, 1.0], [-1.0, 0.0, 2.0, 1.0], [0.0, 0.0, f64::NAN, 1.0]] {
+            assert!(o.cut(bad, 2, 1).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

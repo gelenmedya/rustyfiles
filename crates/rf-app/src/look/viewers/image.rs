@@ -381,7 +381,7 @@ fn checker_tiles(shown: (f32, f32), dark: bool) -> Vec<AnyElement> {
 }
 
 /// Damalı zemin dokusu (bir kez üretilir; pencere iş parçacığında).
-fn checker(dark: bool) -> Arc<RenderImage> {
+pub(crate) fn checker(dark: bool) -> Arc<RenderImage> {
     thread_local! {
         static C: std::cell::RefCell<[Option<Arc<RenderImage>>; 2]> = const { std::cell::RefCell::new([None, None]) };
     }

@@ -26,12 +26,17 @@ mod admin_helper;
 mod torrent_choice;
 mod state_api;
 mod convert_audio;
+mod convert_preview;
+mod convert_preview_helper;
 mod convert_cli;
 mod copy_cli;
 mod convert_defaults;
+mod convert_pictures;
 mod convert_ring;
+mod convert_split;
 mod convert_table;
 mod convert_video;
+mod convert_window;
 #[cfg(windows)]
 mod convert_video_helper;
 #[cfg(windows)]
@@ -1746,6 +1751,11 @@ pub fn main() {
     if convert_audio::is_arg(args().nth(1).as_deref()) {
         let rest: Vec<String> = args().skip(2).collect();
         std::process::exit(convert_audio::run(&rest));
+    }
+    // `--convert-preview-helper`: the process that works out the convert window's preview, nothing else (see convert_preview): no
+    // window, no settings, no logging; it talks on stdin and stdout and ends with them
+    if convert_preview_helper::is_arg(std::env::args().nth(1).as_deref()) {
+        std::process::exit(convert_preview_helper::run());
     }
     // `--convert-video-helper <source> <new file> ...`: the process that converts one video with Windows' Media Foundation, nothing
     // else (see convert_video): no window, no settings, no logging; it answers on stdout and ends with the file
