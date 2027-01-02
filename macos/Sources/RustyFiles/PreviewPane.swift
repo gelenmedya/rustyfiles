@@ -283,6 +283,10 @@ final class PreviewPane: FlippedView {
             value.font = Metrics.textXs
             value.textColor = p.text
             value.isSelectable = true
+            if k == String(localized: "Tags") {
+                let names = v.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+                value.attributedStringValue = TagStore.attributedTags(names, font: Metrics.textXs, textColor: p.text)
+            }
             rows.addSubview(key)
             rows.addSubview(value)
         }

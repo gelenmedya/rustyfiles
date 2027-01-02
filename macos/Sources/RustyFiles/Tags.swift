@@ -38,6 +38,64 @@ enum TagStore {
         return NSWorkspace.shared.fileLabels.firstIndex(of: name).flatMap { color($0) }
     }
 
+    /// Rounded pill badges for a list of tag names, each showing its Finder colour dot (issue 4539).
+    static func chipsView(_ tags: [String]) -> NSView {
+        let stack = NSStackView()
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 4
+        for name in tags {
+            let chip = NSView()
+            chip.wantsLayer = true
+            let c = color(of: name)
+            chip.layer?.cornerRadius = 8
+            chip.layer?.backgroundColor = (c ?? .secondaryLabelColor).withAlphaComponent(0.16).cgColor
+            let inner = NSStackView()
+            inner.orientation = .horizontal
+            inner.alignment = .centerY
+            inner.spacing = 4
+            inner.edgeInsets = NSEdgeInsets(top: 2, left: 6, bottom: 2, right: 7)
+            if let c {
+                let d = NSView()
+                d.wantsLayer = true
+                d.layer?.cornerRadius = 4
+                d.layer?.backgroundColor = c.cgColor
+                d.translatesAutoresizingMaskIntoConstraints = false
+                NSLayoutConstraint.activate([d.widthAnchor.constraint(equalToConstant: 8), d.heightAnchor.constraint(equalToConstant: 8)])
+                inner.addArrangedSubview(d)
+            }
+            let label = NSTextField(labelWithString: name)
+            label.font = .systemFont(ofSize: 11, weight: .medium)
+            label.textColor = .labelColor
+            inner.addArrangedSubview(label)
+            inner.translatesAutoresizingMaskIntoConstraints = false
+            chip.addSubview(inner)
+            NSLayoutConstraint.activate([
+                inner.leadingAnchor.constraint(equalTo: chip.leadingAnchor),
+                inner.trailingAnchor.constraint(equalTo: chip.trailingAnchor),
+                inner.topAnchor.constraint(equalTo: chip.topAnchor),
+                inner.bottomAnchor.constraint(equalTo: chip.bottomAnchor),
+            ])
+            stack.addArrangedSubview(chip)
+        }
+        return stack
+    }
+
+    /// Inline tag names with coloured dot prefixes for compact metadata rows (issue 4539).
+    static func attributedTags(_ tags: [String], font: NSFont, textColor: NSColor) -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        for (i, name) in tags.enumerated() {
+            if i > 0 {
+                out.append(NSAttributedString(string: "  ", attributes: [.font: font, .foregroundColor: textColor]))
+            }
+            if let c = color(of: name) {
+                out.append(NSAttributedString(string: "● ", attributes: [.font: font, .foregroundColor: c]))
+            }
+            out.append(NSAttributedString(string: name, attributes: [.font: font, .foregroundColor: textColor]))
+        }
+        return out
+    }
+
     static let colorNames: [String] = [
         String(localized: "No colour"), String(localized: "Gray"), String(localized: "Green"), String(localized: "Purple"),
         String(localized: "Blue"), String(localized: "Yellow"), String(localized: "Red"), String(localized: "Orange"),

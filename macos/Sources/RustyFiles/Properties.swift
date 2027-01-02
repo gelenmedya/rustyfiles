@@ -383,7 +383,7 @@ final class PropertiesWindow: NSWindowController, NSWindowDelegate {
         add(attrs)
 
         if let tags = v?.tagNames, !tags.isEmpty {
-            card([(String(localized: "Tags"), value(tags.joined(separator: ", ")))])
+            card([(String(localized: "Tags"), TagStore.chipsView(tags))])
         }
 
         // a downloaded file: where it came from, and Unblock (Gatekeeper's quarantine)
