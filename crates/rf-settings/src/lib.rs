@@ -9,6 +9,7 @@ pub mod dock_parts;
 pub mod keybindings;
 pub mod merge;
 pub mod quick_command;
+pub mod search_word;
 pub mod size_pref;
 
 /// How many files the quick search lists by default, and at most (Settings → Quick search).
@@ -2522,6 +2523,10 @@ pub struct Settings {
     /// Short commands for the folder open in the rustyfiles window HyperSearch is opened from ("mkdir name", "sel *.jpg", "?" for all of
     /// them). Off by default: what is typed is then only looked for.
     pub quick_search_commands: bool,
+    /// The user's own words below and the folder aliases come first in HyperSearch, from their first letters. Off by default.
+    pub quick_search_words: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub quick_search_own_words: Vec<crate::search_word::SearchWord>,
     /// Opened from a rustyfiles window, HyperSearch lists what is in the folder shown there, and below it, before everything else
     /// (discussion 1224: Listary's way). Off by default.
     pub quick_search_here: bool,
@@ -3693,6 +3698,8 @@ impl Default for Settings {
             quick_search_recent: true,
             quick_search_preview_keys: String::new(),
             quick_search_commands: false,
+            quick_search_words: false,
+            quick_search_own_words: Vec::new(),
             quick_search_here: false,
             quick_search_win_key: false,
             quick_search_bar: false,

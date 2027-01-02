@@ -905,7 +905,8 @@ impl FolderView {
         if single_dir && crate::archive_view::split(&target_dir).is_none() && target_dir.parent().is_some() {
             v.extend(crate::sidebar_groups::menu_items(&target_dir, cx));
         }
-        if full && single_dir && crate::archive_view::split(&target_dir).is_none() {
+        // (in the short menu too while the search finds a folder by its alias: this is how a favourite is added)
+        if (full || cx.global::<crate::settings::Settings>().quick_search_words) && single_dir && crate::archive_view::split(&target_dir).is_none() {
             let d = target_dir.clone();
             let label = match crate::aliases::name_of(&d) {
                 Some(n) => format!("{} (@{n})…", t!("Takma adı düzenle")),

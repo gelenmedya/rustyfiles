@@ -62,6 +62,7 @@ pub(crate) enum Page {
     DirectLook,
     DirectLookContent,
     HyperSearch,
+    SearchWords,
     SearchFiles,
     Shortcuts,
     ShortcutsGlobal,
@@ -89,7 +90,7 @@ pub(crate) enum Page {
 
 #[cfg_attr(not(test), allow(dead_code))]
 impl Page {
-    pub(crate) const ALL: [Page; 60] = [
+    pub(crate) const ALL: [Page; 61] = [
         Page::Overview,
         Page::WindowsExplorer, Page::WindowsStartup, Page::WindowsDialogs,
         Page::AppearanceTheme, Page::AppearanceGlass, Page::AppearanceText, Page::AppearanceWindow, Page::AppearanceBars,
@@ -100,7 +101,7 @@ impl Page {
         Page::TabsOpening, Page::Tabs, Page::DualPane,
         Page::ContextMenu,
         Page::PreviewPane, Page::DirectLook, Page::DirectLookContent,
-        Page::HyperSearch, Page::SearchFiles,
+        Page::HyperSearch, Page::SearchWords, Page::SearchFiles,
         Page::Shortcuts, Page::ShortcutsGlobal, Page::Mouse, Page::HyperMouse,
         Page::AddonStore, Page::AddonHyperDownload, Page::AddonHyperTask, Page::AddonInalterm, Page::AddonHypersnip,
         Page::AddonHyperdrive, Page::Ferry, Page::Organizer,
@@ -150,6 +151,7 @@ impl Page {
             Page::DirectLook => "preview/directlook",
             Page::DirectLookContent => "preview/content",
             Page::HyperSearch => "search/hypersearch",
+            Page::SearchWords => "search/words",
             Page::SearchFiles => "search/files",
             Page::Shortcuts => "input/shortcuts",
             Page::ShortcutsGlobal => "input/global",
@@ -801,10 +803,13 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("quick_search_recent", Some(HyperSearch), Top),
     p("quick_search_preview_keys", Some(HyperSearch), Top),
     p("quick_search_here", Some(HyperSearch), Top),
-    p("quick_search_commands", Some(HyperSearch), Top),
     p("quick_search_bar", Some(HyperSearch), Top),
     p("quick_search_bar_moved", Some(HyperSearch), Child),
     p("quick_search_allow_fullscreen", Some(HyperSearch), Top),
+    // search/words
+    p("quick_search_words", Some(SearchWords), Top),
+    p("quick_search_own_words", Some(SearchWords), Top),
+    p("quick_search_commands", Some(SearchWords), Top),
     // 1.8 search/files
     p("name_index", Some(SearchFiles), Top),
     p("index_hard_drives", Some(SearchFiles), Child),
@@ -1601,6 +1606,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("quick_search_file_limit", "Gösterilen dosya ve klasör sayısı", Shown::Name),
     ("quick_search_recent", "Boşken son kullanılanları göster", Shown::Switch),
     ("quick_search_commands", "Açık klasör için komutlar", Shown::Switch),
+    ("quick_search_words", "Kendi sözcükleriniz ve sık kullanılan klasörler", Shown::Switch),
     ("quick_search_here", "Önce açık klasördekileri göster", Shown::Switch),
     ("web_search", "Web araması", Shown::Name),
     ("index_hard_drives", "Sabit diskleri de dizinle", Shown::Switch),
@@ -1738,6 +1744,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("dock_status_order", "Ağ, ses, pil ve dil simgeleri", Shown::Name),
     ("dock_status_hidden", "Ağ, ses, pil ve dil simgeleri", Shown::Name),
     ("dock_cc_hidden", "Denetim merkezinde gösterilenler", Shown::Name),
+    ("quick_search_own_words", "Kendi sözcükleriniz", Shown::Name),
     ("quick_search_typos", "Yanlış ya da eksik yazılan adları da bul", Shown::Switch),
     ("quick_search_stay_open", "Sonuç açılınca pencere açık kalsın", Shown::Switch),
 ];
@@ -2247,7 +2254,7 @@ pub(crate) mod tests {
         "seasonal_snow_smooth", "open_rules", "space_quicklook", "space_seer", "quick_search_keys", "quick_search_preview_keys",
         "quick_search_bar_moved", "index_drives", "index_clouds", "index_excluded", "index_let_in", "usb_stop_hotkey_keys",
         "beta_updates", "dismissed_update", "terminal_path", "terminal_profile", "git_path", "dock_app_menu_hidden", "dock_status_order", "dock_status_hidden",
-        "dock_cc_hidden", "dock_menu_hidden",
+        "dock_cc_hidden", "dock_menu_hidden", "quick_search_own_words",
     ];
 
     /// Issue 6082: a setting with a row on a page has a title, so the Changed list shows it as a row with a reset of its own and

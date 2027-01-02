@@ -769,6 +769,7 @@ const SOURCES: &[(Page, &[Sub])] = &[
     (Page::Appearance, &[Sub::AppearanceTheme, Sub::AppearanceGlass, Sub::AppearanceText, Sub::AppearanceWindow, Sub::Tabs, Sub::AppearanceBars, Sub::AppearanceSidebar, Sub::FilesView, Sub::FilesPreview, Sub::AppearanceHome]),
     (Page::Advanced, &[Sub::FilesArchives, Sub::GeneralBackup, Sub::WindowsStartup, Sub::FilesCopy, Sub::FilesDelete, Sub::Performance, Sub::WindowsExplorer, Sub::Admin, Sub::WindowsDialogs, Sub::Diagnostics, Sub::Developer, Sub::Privacy]),
     (Page::Look, &[Sub::LookWindow, Sub::LookContent]),
+    (Page::Search, &[Sub::HyperSearch, Sub::SearchWords]),
     // (nothing: the speed test's cards come with Diagnostics' other rows from Page::Advanced; from here too they showed twice,
     // Discord, Mystic, 2026-12-25)
     (Page::Speed, &[]),
@@ -2767,7 +2768,6 @@ fn page_pills(p: &Palette, at: Place) -> AnyElement {
 /// Quick search: on/off, its shortcut (recorded like the keyboard shortcuts), web engine,
 /// bookmarks.
 fn quick_search_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
-    let pp = *p;
     let capture = crate::quick_search::CAPTURE_ACTION;
     let waiting = crate::keymap_editor::capturing(cx).as_deref() == Some(capture);
     let shown: SharedString = if waiting { t!("Tuşlara basın…").into() } else { crate::keymap_editor::pretty(&s.quick_search_keys).into() };
@@ -2940,16 +2940,6 @@ fn quick_search_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement
             Some(t!("Bir rustyfiles penceresinden açılınca HyperSearch, o pencerede açık klasörün ve alt klasörlerinin içindekileri en üstte listeler.")),
             sw("qs-here", p, s.quick_search_here, |s, v| s.quick_search_here = v),
         ),
-        expander(
-            "qs-commands",
-            p,
-            L::SquareTerminal,
-            t!("Açık klasör için komutlar"),
-            Some(t!("HyperSearch açıldığında önde olan klasör için: bir rustyfiles ya da Explorer penceresindeki klasör veya masaüstü. “mkdir ad” orada yeni klasör açar, “?” hepsini listeler. Aynı harflerle başlayan bir öğe varsa önce o gelir.")),
-            Some(sw("qs-commands-on", p, s.quick_search_commands, |s, v| s.quick_search_commands = v)),
-            move || crate::quick_search::command_list().into_iter().map(|(word, follows, says)| sub(&pp, format!("{word} {follows}").trim(), Some(says), div().into_any_element())).collect(),
-            cx,
-        ),
         card(
             p,
             L::Eye,
@@ -2975,7 +2965,73 @@ fn quick_search_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement
     if s.quick_search_bar {
         cards.push(card(p, L::Move, t!("Çubuğun yeri"), Some(t!("Çubuğu simgesinden sürükleyin; simgeye çift tıklamak onu kendi yerine döndürür")), bar_place));
     }
+    part_at(cards.len(), Sub::SearchWords);
+    cards.extend(search_words(p, s, cx));
     cards
+}
+
+/// Search › Words and commands: the user's own words, the favourite folders (the aliases of the address bar, which are words here too), and
+/// the commands for the open folder.
+fn search_words(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
+    let pp = *p;
+    let own: Vec<AnyElement> = s.quick_search_own_words
+        .iter()
+        .enumerate()
+        .map(|(i, w)| sub(p, &w.word, Some(format!("{} {}", w.opens, w.arguments).trim()), crate::quick_search::word_controls(i, w.clone(), p).into_any_element()))
+        .collect();
+    let own = list_card(
+        p,
+        L::Pencil,
+        t!("Kendi sözcükleriniz"),
+        t!("Bir klasör, dosya, web adresi, program ya da betik. Sözcükten sonra yazdığınız da ona verilebilir: “g kediler” web'de arayabilir."),
+        button("qs-add-word", p, t!("Sözcük ekle"), |window, cx| crate::quick_search::edit_word(None, window, cx)),
+        own,
+    );
+    let favourites = s
+        .folder_aliases
+        .iter()
+        .enumerate()
+        .map(|(i, (name, folder))| {
+            let dir = folder.clone();
+            // (its dialog has Remove too)
+            sub(p, name, Some(&folder.to_string_lossy()), button(("qs-favourite", i), p, t!("Düzenle"), move |window, cx| crate::aliases::edit_dialog(dir.clone(), window, cx)))
+        })
+        .collect();
+    vec![
+        card(
+            p,
+            L::Zap,
+            t!("Kendi sözcükleriniz ve sık kullanılan klasörler"),
+            Some(t!("HyperSearch'te ilk harflerini yazınca en üstte çıkarlar.")),
+            sw("qs-words", p, s.quick_search_words, |s, v| s.quick_search_words = v),
+        ),
+        needs_on(p, "qs-own-words-on", s.quick_search_words, t!("Kendi sözcükleriniz ve sık kullanılan klasörler"), own, |_, cx| settings::update(cx, |s| s.quick_search_words = true)),
+        // (never dimmed: the address bar takes them as @name whatever the switch says)
+        list_card(
+            p,
+            L::Star,
+            t!("Sık kullanılan klasörler"),
+            t!("Takma adı olan klasörler. Bir klasöre sağ tıklayıp “Takma ad ver…” de buraya ekler; adres çubuğunda @ad olarak da çalışır."),
+            button("qs-add-favourite", p, t!("Klasör ekle…"), |window, cx| crate::quick_search::add_favourite(window, cx)),
+            favourites,
+        ),
+        expander(
+            "qs-commands",
+            p,
+            L::SquareTerminal,
+            t!("Açık klasör için komutlar"),
+            Some(t!("HyperSearch açıldığında önde olan klasör için: bir rustyfiles ya da Explorer penceresindeki klasör veya masaüstü. “mkdir ad” orada yeni klasör açar, “?” hepsini listeler. Aynı harflerle başlayan bir öğe varsa önce o gelir.")),
+            Some(sw("qs-commands-on", p, s.quick_search_commands, |s, v| s.quick_search_commands = v)),
+            move || crate::quick_search::command_list().into_iter().map(|(word, follows, says)| sub(&pp, format!("{word} {follows}").trim(), Some(says), div().into_any_element())).collect(),
+            cx,
+        ),
+    ]
+}
+
+/// A card with a button that adds to the list under it.
+fn list_card(p: &Palette, icon: L, title: &str, desc: &str, add: AnyElement, rows: Vec<AnyElement>) -> AnyElement {
+    let head = card_body(p, icon, title.to_string().into(), Some(desc.to_string().into()), Some(add));
+    shell(p).child(head).when(!rows.is_empty(), |d| d.child(div().h(px(1.)).bg(p.divider)).child(v_flex().py_1().children(rows))).into_any_element()
 }
 
 /// The shell switch off: Explorer is the shell again from the next sign-in.
@@ -11248,6 +11304,7 @@ fn program_key_name(key: &str) -> &'static str {
         "docx_template" => t!("DOCX şablonu"),
         "open_rules" => t!("Dosya türlerinin açıldığı programlar"),
         "toolbar_commands" => t!("Özel komutlar"),
+        "quick_search_own_words" => t!("Kelimeler ve komutlar"),
         "app_icon" => t!("rustyfiles'ın kendi simgesi"),
         "background_image" => t!("Arka plan resmi"),
         "dock_start_icon" => t!("Başlat düğmesi simgesi"),
@@ -12418,6 +12475,7 @@ mod placement_tests {
             ("files", view, Page::Files),
             ("advanced", view, Page::Advanced),
             ("look", view, Page::Look),
+            ("quick_search_cards", view, Page::Search),
             ("build_page", view, Page::Advanced),
         ] {
             let fed: Vec<String> = sources_of(page).into_iter().map(name).collect();

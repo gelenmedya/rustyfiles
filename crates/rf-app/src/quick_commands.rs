@@ -15,8 +15,13 @@ use rf_settings::quick_command::expand_path;
 
 /// The program's arguments for this run (folder and selection put in).
 fn program_arguments(command: &QuickCommand, folder: Option<&Path>, selected: &[PathBuf]) -> anyhow::Result<Vec<Arg>> {
+    arguments(&command.arguments, folder, selected)
+}
+
+/// The arguments written in `line` (a word of the search has the same kind).
+pub(crate) fn arguments(line: &str, folder: Option<&Path>, selected: &[PathBuf]) -> anyhow::Result<Vec<Arg>> {
     let mut arguments = Vec::new();
-    for token in split_arguments(&command.arguments)? {
+    for token in split_arguments(line)? {
         match token.to_str() {
             Some("{folder}") => {
                 arguments.push(Arg::Path(folder.ok_or_else(|| anyhow::anyhow!("{}", tx("Önce bir klasör açın.", "Open a folder first.")))?.as_os_str().to_owned()));
@@ -31,7 +36,19 @@ fn program_arguments(command: &QuickCommand, folder: Option<&Path>, selected: &[
     Ok(arguments)
 }
 
-fn valid_program(program: &str) -> bool {
+/// The program file `program` stands for: a full path, or a name on PATH. Looks on the disk.
+pub(crate) fn find_program(program: String) -> anyhow::Result<PathBuf> {
+    let path = PathBuf::from(&program);
+    if path.is_absolute() && accepts_program(&path) {
+        return Ok(path);
+    }
+    let line = rf_core::addrcmd::CommandLine { program, args: String::new() };
+    rf_win::runfind::find(&[line], Path::new(""))
+        .map(|found| found.exe)
+        .ok_or_else(|| anyhow::anyhow!("{}", tx("Program bulunamadı.", "Program not found.")))
+}
+
+pub(crate) fn valid_program(program: &str) -> bool {
     let expanded = expand_path(program);
     !expanded.is_empty() && (!rf_core::addrcmd::has_dir_part(&expanded) || Path::new(&expanded).is_absolute())
 }
@@ -44,18 +61,7 @@ pub(crate) fn run(command: QuickCommand, folder: Option<PathBuf>, selection: Vec
     let window = window.window_handle();
     let (tx_result, result) = futures::channel::oneshot::channel();
     std::thread::spawn(move || {
-        let run = || {
-            let program = expand_path(&command.program);
-            let path = PathBuf::from(&program);
-            let exe = if path.is_absolute() && accepts_program(&path) {
-                path
-            } else {
-                let line = rf_core::addrcmd::CommandLine { program, args: String::new() };
-                rf_win::runfind::find(&[line], Path::new(""))
-                    .ok_or_else(|| anyhow::anyhow!("{}", tx("Program bulunamadı.", "Program not found.")))?.exe
-            };
-            launch(exe, arguments, folder)
-        };
+        let run = || launch(find_program(expand_path(&command.program))?, arguments, folder);
         let _ = tx_result.send(run());
     });
     cx.spawn(async move |cx| match result.await {

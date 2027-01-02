@@ -19,6 +19,7 @@ use rf_ui::{Icon, IconName as L, tokens::icon};
 use rf_ui::input::{InputEvent, InputState};
 use gpui::*;
 use rf_ui::{FluentBuilder as _, h_flex, v_flex};
+use rf_settings::search_word::SearchWord;
 use rf_win::look::target::TargetKind;
 use serde::{Deserialize, Serialize};
 
@@ -30,8 +31,11 @@ use crate::theme::{self, Palette};
 mod bar_look;
 mod commands;
 mod result_menu;
+mod word_editor;
+mod words;
 
 pub(crate) use commands::list as command_list;
+pub(crate) use word_editor::{add_favourite, controls as word_controls, edit as edit_word};
 
 /// The shortcut editor records into the quick-search hotkey under this name (keymap_editor).
 pub const CAPTURE_ACTION: &str = "@quick-search";
@@ -680,7 +684,7 @@ fn boost(u: &Use) -> i32 {
 /// ([`remember_pick`]).
 pub(crate) fn remember_for(query: &str, item: &Item) {
     // A directly entered address can contain private query parameters. Bookmarks still count as before.
-    if item.section == Section::Web && matches!(item.target, Target::Url { .. }) {
+    if matches!(item.section, Section::Web | Section::Word) && matches!(item.target, Target::Url { .. }) {
         return;
     }
     remember(item);
@@ -1107,6 +1111,8 @@ impl Target {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Section {
+    /// A word of the user's own (`words.rs`): set up to come first.
+    Word,
     /// A command for the open folder (`commands.rs`): typed for exactly this.
     Command,
     /// In the folder of the rustyfiles window the search was opened from (`Settings::quick_search_here`).
@@ -1321,7 +1327,8 @@ fn near_paths(query: &str) -> Vec<Item> {
 /// Searches every source for `query` (blocks: run off the UI thread).
 /// `here`: the folder the commands are for, when they are on (`Settings::quick_search_commands`); `None` in it: no folder is open.
 /// `first`: the folder whose items come first, when that is on (`Settings::quick_search_here`).
-fn search(query: &str, engine: WebSearch, with_bookmarks: bool, index_on: bool, show_recent: bool, here: Option<Option<&commands::Here>>, first: Option<&commands::Here>) -> Found {
+/// `own`: the user's own words, none when they are off.
+fn search(query: &str, engine: WebSearch, with_bookmarks: bool, index_on: bool, show_recent: bool, here: Option<Option<&commands::Here>>, first: Option<&commands::Here>, own: &[SearchWord]) -> Found {
     if let Some(url) = direct_web_url(query) {
         let item = Item { title: url.clone(), detail: t!("Tarayıcıda aç").to_string(), target: Target::Url { url }, section: Section::Web, score: 0 };
         return Found { items: vec![item], index_building: false, index_off: false };
@@ -1339,9 +1346,9 @@ fn search(query: &str, engine: WebSearch, with_bookmarks: bool, index_on: bool, 
         // nothing typed: what was opened most lately, unless the setting says to show nothing (`quick_search_recent`)
         return Found { items: if show_recent { recent() } else { Vec::new() }, index_building: false, index_off: false };
     }
-    let commands = here.map(|here| commands::found(query, here)).unwrap_or_default();
+    let (words, commands) = words::found(query, own, here);
     if commands.alone {
-        return Found { items: commands.rows, index_building: false, index_off: false };
+        return Found { items: words::before(words, commands.rows), index_building: false, index_off: false };
     }
     // one ranking for the whole query: the local rows, the open folder's, the files, the near apps and the merge all lift by the same
     // snapshot
@@ -1370,7 +1377,7 @@ fn search(query: &str, engine: WebSearch, with_bookmarks: bool, index_on: bool, 
         files.items.retain(|i| !listed.contains(&i.target.key()));
     }
     near.extend(merge_with(ranking.weights(), local, files.items));
-    let mut items = commands::with(commands, near);
+    let mut items = words::before(words, commands::with(commands, near));
     if let Some(result) = answer {
         items.insert(0, calc_item(result));
     }
@@ -2242,10 +2249,11 @@ impl QuickSearch {
         let s = cx.global::<Settings>();
         let (engine, with_bookmarks, index_on, show_recent) = (s.web_search, s.quick_search_bookmarks, s.name_index, s.quick_search_recent);
         let (commands_on, here_first, here) = (s.quick_search_commands, s.quick_search_here, self.here.clone());
+        let own = if s.quick_search_words { words::own(s) } else { Vec::new() };
         let work = cx.background_spawn(async move {
             // (outside rustyfiles only the names are known, for the commands)
             let first = here.as_ref().filter(|h| here_first && !h.outside);
-            search(&query, engine, with_bookmarks, index_on, show_recent, commands_on.then_some(here.as_ref()), first)
+            search(&query, engine, with_bookmarks, index_on, show_recent, commands_on.then_some(here.as_ref()), first, &own)
         });
         self._search = Some(cx.spawn(async move |this, cx| {
             let found = work.await;
@@ -2705,6 +2713,7 @@ fn close_later<T>(cx: &mut Context<T>) {
 
 pub(crate) fn section_title(s: Section) -> &'static str {
     match s {
+        Section::Word => t!("Kendi sözcükleriniz"),
         Section::Command => t!("Komutlar"),
         Section::Here => t!("Bu klasörde"),
         Section::Recent => t!("Son kullanılanlar"),
@@ -3576,7 +3585,7 @@ mod tests {
         let look_up = |path: &std::path::Path, dir| {
             let path_text = path.display();
             [path_text.to_string(), format!("  \"{path_text}\"  "), format!("'{path_text}'")]
-                .map(|query| (search(&query, WebSearch::Google, false, false, false, None, None), path.to_path_buf(), dir))
+                .map(|query| (search(&query, WebSearch::Google, false, false, false, None, None, &[]), path.to_path_buf(), dir))
         };
         let results = look_up(&file, false).into_iter().chain(look_up(&folder, true));
         let missing = super::direct_file_path(&folder.join("missing.png").display().to_string());
@@ -3601,7 +3610,7 @@ mod tests {
         let letter = std::env::var("SystemDrive").unwrap().to_ascii_uppercase();
         let root = std::path::PathBuf::from(format!("{letter}\\"));
         for query in [letter.clone(), letter.to_lowercase(), format!(" {letter} "), format!("{letter}\\"), format!("{letter}/")] {
-            let found = search(&query, WebSearch::Google, false, false, false, None, None).items;
+            let found = search(&query, WebSearch::Google, false, false, false, None, None, &[]).items;
             assert_eq!(found[0].target, Target::Path { path: root.clone(), dir: true }, "{query:?}");
             assert!(found[0].title.contains(&format!("({letter})")), "{:?}", found[0].title);
         }
@@ -3659,7 +3668,7 @@ mod tests {
         assert_eq!(paths(&root.join("shell-startup.log").display().to_string()), above);
         assert_eq!(paths(&root.join(r"no\such\folder").display().to_string()), above);
         // the web search stays, below them
-        let found = search(&root.join("nope").display().to_string(), WebSearch::Google, false, false, false, None, None);
+        let found = search(&root.join("nope").display().to_string(), WebSearch::Google, false, false, false, None, None, &[]);
         assert_eq!(found.items[0].target, above[0]);
         assert_eq!(found.items.last().unwrap().section, Section::Web);
         // and what is no drive path is left to the search
@@ -3675,7 +3684,7 @@ mod tests {
             ("http://[::1]:8080/test", "http://[::1]:8080/test"),
             ("www.example.com/path", "https://www.example.com/path"),
         ] {
-            let found = search(query, WebSearch::Google, false, false, false, None, None);
+            let found = search(query, WebSearch::Google, false, false, false, None, None, &[]);
             assert_eq!(found.items.len(), 1);
             let item = &found.items[0];
             assert_eq!(item.section, Section::Web);

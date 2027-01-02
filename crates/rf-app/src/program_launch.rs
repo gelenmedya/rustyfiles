@@ -58,7 +58,8 @@ pub(crate) fn split_arguments(text: &str) -> anyhow::Result<Vec<OsString>> {
     Ok(args)
 }
 
-/// One argument for [`launch`]: text the user wrote in the command, or a path rustyfiles put in (a selected file, the folder).
+/// One argument for [`launch`]: text the user wrote in the command, or a path rustyfiles put in (a selected file, the folder; for a
+/// word of the search also what was typed after it).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Arg {
     Text(OsString),
@@ -122,16 +123,26 @@ pub(crate) fn takes_drops_ext(ext: &str, path: impl FnOnce() -> Option<PathBuf>)
     yes
 }
 
-/// Starts an executable or a batch script, or returns the directory a shortcut points to.
-/// Run off the UI thread. Paths are passed as individual arguments.
-pub(crate) fn launch(program: PathBuf, arguments: Vec<Arg>, folder: Option<PathBuf>) -> anyhow::Result<Option<PathBuf>> {
-    #[cfg(windows)]
-    use std::os::windows::process::CommandExt as _;
+/// What [`checked`] let through.
+struct Ready {
+    exe: PathBuf,
+    /// Those of a shortcut first.
+    arguments: Vec<Arg>,
+    folder: Option<PathBuf>,
+}
+
+fn is_cmd(exe: &Path) -> bool {
+    exe.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("cmd"))
+}
+
+/// The program behind `program` (a shortcut's target) with everything it gets, once no path among that can be read as a command; or the
+/// directory a shortcut points to.
+fn checked(program: PathBuf, arguments: Vec<Arg>, folder: Option<PathBuf>) -> anyhow::Result<Result<Ready, PathBuf>> {
     let uses_paths = arguments.iter().any(|a| matches!(a, Arg::Path(_)));
     let (exe, existing, working_dir) = if program.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
         let shortcut = rf_win::shortcut::resolve(&program)?;
         if shortcut.target.is_dir() {
-            return Ok(Some(shortcut.target));
+            return Ok(Err(shortcut.target));
         }
         (shortcut.target, split_arguments(&shortcut.args)?, Some(shortcut.working_dir))
     } else {
@@ -143,8 +154,7 @@ pub(crate) fn launch(program: PathBuf, arguments: Vec<Arg>, folder: Option<PathB
     // evaluation has its own syntax and must not interpret characters from filenames: cmd gets
     // the paths in double quotes, and a path with a character that would reach cmd's parsing
     // even there is refused.
-    let to_cmd = exe.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("cmd"));
-    if uses_paths && to_cmd {
+    if uses_paths && is_cmd(&exe) {
         anyhow::ensure!(
             !arguments.iter().any(|a| matches!(a, Arg::Path(p) if p.to_string_lossy().contains(['&', '|', '<', '>', '^', '%', '!', '"', '\r', '\n']))),
             "{}", tx("Bu bağımsız değişkenleri doğrudan bir .bat veya .cmd dosyasına verin.", "Pass these arguments directly to a .bat or .cmd file."));
@@ -163,8 +173,23 @@ pub(crate) fn launch(program: PathBuf, arguments: Vec<Arg>, folder: Option<PathB
     if arguments.iter().any(|a| matches!(a, Arg::Path(p) if rf_core::launchguard::splits_terminal(&exe, &p.to_string_lossy()))) {
         anyhow::bail!("{}", tx("Adında noktalı virgül olan bir yol Windows Terminal'e verilemez.", "A path with a semicolon in its name cannot be passed to Windows Terminal."));
     }
+    let folder = working_dir.filter(|p| p.is_dir()).or(folder).or_else(|| exe.parent().map(Path::to_path_buf));
+    let arguments = existing.into_iter().map(Arg::Text).chain(arguments).collect();
+    Ok(Ok(Ready { exe, arguments, folder }))
+}
+
+/// Starts an executable or a batch script, or returns the directory a shortcut points to.
+/// Run off the UI thread. Paths are passed as individual arguments.
+pub(crate) fn launch(program: PathBuf, arguments: Vec<Arg>, folder: Option<PathBuf>) -> anyhow::Result<Option<PathBuf>> {
+    #[cfg(windows)]
+    use std::os::windows::process::CommandExt as _;
+    let Ready { exe, arguments, folder } = match checked(program, arguments, folder)? {
+        Ok(ready) => ready,
+        Err(directory) => return Ok(Some(directory)),
+    };
+    #[cfg(windows)]
+    let to_cmd = is_cmd(&exe);
     let mut command = std::process::Command::new(&exe);
-    command.args(existing);
     for a in arguments {
         match a {
             #[cfg(windows)]
@@ -176,7 +201,7 @@ pub(crate) fn launch(program: PathBuf, arguments: Vec<Arg>, folder: Option<PathB
             }
         }
     }
-    if let Some(dir) = working_dir.filter(|p| p.is_dir()).or(folder).or_else(|| exe.parent().map(Path::to_path_buf)) {
+    if let Some(dir) = folder {
         command.current_dir(dir);
     }
     // (a console program dropped on from the desktop showed nothing: issue 5824)
@@ -197,13 +222,38 @@ pub(crate) fn launch(program: PathBuf, arguments: Vec<Arg>, folder: Option<PathB
     }
 }
 
+/// [`launch`] as administrator (Windows asks for permission first).
+pub(crate) fn launch_elevated(program: PathBuf, arguments: Vec<Arg>, folder: Option<PathBuf>) -> anyhow::Result<Option<PathBuf>> {
+    let ready = match checked(program, arguments, folder)? {
+        Ok(ready) => ready,
+        Err(directory) => return Ok(Some(directory)),
+    };
+    let arguments = elevated_arguments(&ready.exe, &ready.arguments)?;
+    rf_win::shell::run_elevated(&ready.exe, &arguments, &ready.folder.unwrap_or_default())?;
+    Ok(None)
+}
+
+/// The arguments for a program that runs as administrator. WHY more is refused here: Windows starts a batch file as administrator
+/// through `cmd /C "file" arguments`, so cmd reads the line, where `Command` writes it for cmd ([`launch`]): a file called
+/// `report&calc.txt` ran calc, with those rights. `,`, `;` and `=` start nothing, but without quotes (a space brings them) they end the
+/// argument, and the script would work on another file than the one selected.
+fn elevated_arguments(exe: &Path, arguments: &[Arg]) -> anyhow::Result<Vec<String>> {
+    let by_cmd = is_cmd(exe) || exe.extension().is_some_and(|e| e.eq_ignore_ascii_case("bat") || e.eq_ignore_ascii_case("cmd"));
+    let safe = |p: &str| !p.contains(['&', '|', '<', '>', '^', '%', '!', '"', '\r', '\n']) && (p.contains(' ') || !p.contains([',', ';', '=']));
+    let refused = arguments.iter().any(|a| matches!(a, Arg::Path(p) if by_cmd && !safe(&p.to_string_lossy())));
+    anyhow::ensure!(!refused, "{}", tx(
+        "Adında & | < > ^ % ! \" , ; = olan bir öğe, yönetici olarak çalışan bir toplu iş dosyasına verilemez.",
+        "An item with & | < > ^ % ! \" , ; = in its name cannot be passed to a batch file that runs as administrator."));
+    Ok(arguments.iter().map(|a| match a { Arg::Text(t) | Arg::Path(t) => t.to_string_lossy().into_owned() }).collect())
+}
+
 pub(crate) fn launch_error(error: anyhow::Error, window: &mut Window, cx: &mut App) {
     crate::prompt::notice(tx("Program başlatılamadı", "Could not start the program"), error.to_string(), window, cx);
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Arg, accepts_program_ext, launch, takes_drops_ext};
+    use super::{Arg, accepts_program_ext, checked, elevated_arguments, launch, takes_drops_ext};
 
     #[test]
     fn a_program_extension_is_known_without_a_path_and_a_type_without_one_takes_nothing() {
@@ -219,6 +269,36 @@ mod tests {
         let ext = "rf-no-such-type-drop-target-no-path";
         assert!(!takes_drops_ext(ext, || None));
         assert!(!takes_drops_ext(ext, || Some(std::path::PathBuf::from(format!("notes.{ext}")))));
+    }
+
+    /// Nothing is started here: what would be handed to Windows with administrator rights is looked at.
+    #[test]
+    #[cfg(windows)]
+    fn a_files_name_is_never_a_command_to_a_script_that_runs_as_administrator() {
+        let dir = std::env::temp_dir().join(format!("rf-elevated-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let system = std::path::PathBuf::from(std::env::var("SystemRoot").unwrap()).join("System32");
+        let (batch, shortcut) = (dir.join("tool.bat"), dir.join("tool.lnk"));
+        std::fs::write(&batch, b"@rem nothing\r\n").unwrap();
+        rf_win::shortcut::create(&shortcut, &batch).unwrap();
+        let powershell = system.join(r"WindowsPowerShell\v1.0\powershell.exe");
+        let text = |s: &str| Arg::Text(s.into());
+        let tried = |exe: &std::path::Path, before: &[&str], path: &str| -> anyhow::Result<Vec<String>> {
+            let arguments = before.iter().map(|b| text(b)).chain([Arg::Path(path.into())]).collect();
+            let ready = checked(exe.to_path_buf(), arguments, None)?.map_err(|_| anyhow::anyhow!("a directory"))?;
+            elevated_arguments(&ready.exe, &ready.arguments)
+        };
+        for name in [r"C:\a&calc.txt", r"C:\a |b.txt", r"C:\a^b.txt", r"C:\%PATH%.txt", r"C:\a!b.txt", "a\"b", "a\nb", r"C:\a,b.txt"] {
+            assert!(tried(&batch, &[], name).is_err(), "a batch file, {name:?}");
+            assert!(tried(&shortcut, &[], name).is_err(), "a shortcut to one, {name:?}");
+            assert!(tried(&system.join("cmd.exe"), &["/c", "type"], name).is_err(), "cmd, {name:?}");
+            // a program that reads its arguments itself gets the name as it is
+            assert_eq!(tried(&system.join("notepad.exe"), &[], name).unwrap(), [name]);
+        }
+        assert_eq!(tried(&batch, &["/x"], r"C:\my files, all (1).txt").unwrap(), ["/x", r"C:\my files, all (1).txt"]);
+        assert!(tried(&powershell, &["-Command"], r"C:\$(calc).txt").is_err());
+        assert!(tried(&powershell, &["-NoProfile", "-File", r"C:\tool.ps1"], r"C:\$(calc).txt").is_ok());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Issue 1290: `cmd /c ... {selection}` with "a(bc).txt" was refused. The path goes to cmd in quotes now, where the parentheses

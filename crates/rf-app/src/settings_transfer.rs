@@ -28,6 +28,7 @@ pub const PROGRAM_KEYS: &[&str] = &[
     "quicklook_path",
     "open_rules",
     "toolbar_commands",
+    "quick_search_own_words",
     "app_icon",
     "theme_folder",
     "background_image",
@@ -251,6 +252,7 @@ s.recent_hidden = old.recent_hidden.clone();
                     s.quicklook_path = old.quicklook_path.clone();
                     s.open_rules = old.open_rules.clone();
                     s.toolbar_commands = old.toolbar_commands.clone();
+                    s.quick_search_own_words = old.quick_search_own_words.clone();
                     s.app_icon = old.app_icon.clone();
                     s.theme_folder = old.theme_folder.clone();
                     s.before_bundle = old.before_bundle.clone();

@@ -67,6 +67,7 @@ pub enum Sub {
     Scrolling,
     HyperMouse,
     HyperSearch,
+    SearchWords,
     FileSearch,
     DockGeneral,
     DockLook,
@@ -154,7 +155,7 @@ const fn s(sub: Sub, cat: Cat, icon: L, name: &'static str, blurb: &'static str,
 }
 
 /// Every sub-page, in the order its category lists them.
-pub static SUBS: [SubInfo; 60] = [
+pub static SUBS: [SubInfo; 61] = [
     s(Sub::Overview, Cat::Overview, L::Grid2x2, "Genel bakış", "En çok sorulan ayarlar, son değişiklikler ve özellikler", true),
     s(Sub::WindowsExplorer, Cat::Windows, L::FolderOpen, "Dosya Gezgini'nin yerine", "Klasörler, Win+E ve Dosya Gezgini rustyfiles'ta açılsın ya da Explorer kalsın", true),
     s(Sub::WindowsStartup, Cat::Windows, L::Power, "Açılış ve arka plan", "Windows ile başlatma, pencere kapanınca arka planda çalışma", true),
@@ -199,6 +200,7 @@ pub static SUBS: [SubInfo; 60] = [
     // own page, as the user and the main session agreed on 2026-12-13
     s(Sub::HyperMouse, Cat::Input, L::MousePointer, "HyperMouse", "İmleç hareket bulanıklığı, sallayınca büyüyen imleç", true),
     s(Sub::HyperSearch, Cat::Search, L::Search, "HyperSearch", "Her yerden arama: kısayolu, web araması, yer imleri", true),
+    s(Sub::SearchWords, Cat::Search, L::Zap, "Kelimeler ve komutlar", "Kendi sözcükleriniz, sık kullanılan klasörler, açık klasör için komutlar", true),
     s(Sub::FileSearch, Cat::Search, L::FileSearch, "Klasörlerde arama", "Windows Arama dizini, rustyfiles'ın ad dizini, dizine alınan diskler ve klasörler", true),
     s(Sub::DockGeneral, Cat::Shell, L::PanelBottom, "Dock", "Dock'u açma, neleri üstlendiği, boyutu, yeri, gizlenmesi", true),
     // (the 48-row Dock page split in two, design 1.3.2: its look and its behaviour)
@@ -438,6 +440,7 @@ pub fn drawn_on(page: crate::settings_spec::Page) -> Sub {
         P::DirectLook => Sub::LookWindow,
         P::DirectLookContent => Sub::LookContent,
         P::HyperSearch => Sub::HyperSearch,
+        P::SearchWords => Sub::SearchWords,
         P::SearchFiles => Sub::FileSearch,
         P::Shortcuts => Sub::Shortcuts,
         P::ShortcutsGlobal => Sub::ShortcutsGlobal,
@@ -519,6 +522,7 @@ pub fn arg_of(sub: Sub) -> &'static str {
         Sub::Scrolling => "scrolling",
         Sub::HyperMouse => "hypermouse",
         Sub::HyperSearch => "hypersearch",
+        Sub::SearchWords => "words",
         Sub::FileSearch => "files",
         Sub::DockGeneral => "dock",
         Sub::DockLook => "look",
@@ -729,6 +733,7 @@ mod tests {
         ("input/hypermouse", "input/hypermouse", Sub::HyperMouse, false),
         ("search", "search/hypersearch", Sub::HyperSearch, true),
         ("search/hypersearch", "search/hypersearch", Sub::HyperSearch, false),
+        ("search/words", "search/words", Sub::SearchWords, false),
         ("search/files", "search/files", Sub::FileSearch, false),
         ("hypersearch", "search/hypersearch", Sub::HyperSearch, false),
         ("shell", "dock/dock", Sub::DockGeneral, true),
