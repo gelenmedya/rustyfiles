@@ -320,13 +320,19 @@ pub fn read_table(source: &Path) -> Result<Workbook> {
     }
 }
 
-/// An Excel or OpenDocument workbook, every sheet that holds cells (a chart sheet has none and is left out).
+/// An Excel or OpenDocument workbook, every sheet that holds cells (a chart sheet has none and is left out). A worksheet that cannot be
+/// read is an error that names it: it was left out like a chart, and the converted file said nothing of what it lacked.
 fn read_workbook(source: &Path) -> Result<Workbook> {
     use calamine::{Data, Reader};
     let mut wb = calamine::open_workbook_auto(source).map_err(|e| anyhow::anyhow!("not a workbook rustyfiles can read: {e}"))?;
     let mut sheets = Vec::new();
-    for name in wb.sheet_names() {
-        let Ok(range) = wb.worksheet_range(&name) else { continue };
+    let all: Vec<_> = wb.sheets_metadata().iter().map(|s| (s.name.clone(), s.typ == calamine::SheetType::WorkSheet)).collect();
+    for (name, holds_cells) in all {
+        let range = match wb.worksheet_range(&name) {
+            Ok(range) => range,
+            Err(_) if !holds_cells => continue,
+            Err(e) => bail!("the sheet \"{name}\" cannot be read: {e}"),
+        };
         let rows = range
             .rows()
             .map(|row| {
@@ -341,7 +347,8 @@ fn read_workbook(source: &Path) -> Result<Workbook> {
                         Data::Float(f) => Cell::Text(f.to_string()),
                         Data::Bool(b) => Cell::Bool(*b),
                         Data::DateTime(dt) => excel_date(dt),
-                        Data::DateTimeIso(s) => Stamp::parse(s.trim_end_matches('Z')).map(Cell::Date).unwrap_or_else(|| Cell::Text(s.clone())),
+                        // (`=NOW()` in LibreOffice has the parts of a second too, `2024-05-01T13:30:15.26`: left out, as for Excel: issue #8667)
+                        Data::DateTimeIso(s) => Stamp::parse(s.split('.').next().unwrap_or(s).trim_end_matches('Z')).map(Cell::Date).unwrap_or_else(|| Cell::Text(s.clone())),
                         Data::DurationIso(s) => Cell::Text(iso_duration(s).unwrap_or_else(|| s.clone())),
                         Data::Error(e) => Cell::Text(e.to_string()),
                     })
@@ -817,6 +824,34 @@ mod tests {
     }
 
     #[test]
+    fn a_worksheet_that_cannot_be_read_is_named_and_not_left_out() {
+        use std::io::{Read as _, Write as _};
+        let dir = tmp("badsheet");
+        let sheet = |name: &str| Sheet { name: name.into(), rows: vec![vec![Cell::Text("x".into())]] };
+        let whole = table_out::xlsx(&vec![sheet("Good"), sheet("Lost")]).unwrap();
+        std::fs::write(dir.join("whole.xlsx"), &whole).unwrap();
+        assert_eq!(read_table(&dir.join("whole.xlsx")).unwrap().len(), 2);
+        // the same workbook without the second sheet's own file
+        let mut from = zip::ZipArchive::new(std::io::Cursor::new(whole)).unwrap();
+        let mut to = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for i in 0..from.len() {
+            let mut member = from.by_index(i).unwrap();
+            let name = member.name().unwrap().into_owned();
+            if name.ends_with("sheet2.xml") {
+                continue;
+            }
+            let mut data = Vec::new();
+            member.read_to_end(&mut data).unwrap();
+            to.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            to.write_all(&data).unwrap();
+        }
+        std::fs::write(dir.join("broken.xlsx"), to.finish().unwrap().into_inner()).unwrap();
+        let read = read_table(&dir.join("broken.xlsx"));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(read.unwrap_err().to_string().contains("Lost"));
+    }
+
+    #[test]
     fn a_time_below_zero_in_an_excel_file_keeps_one_minus() {
         use rust_xlsxwriter::{Format, Workbook as Book};
         let dir = tmp("minus");
@@ -875,6 +910,29 @@ mod tests {
         assert_eq!(parse_csv(b"1,5;2,5\n3,5;-4,25\n", None).unwrap(), [[Cell::Number(1.5), Cell::Number(2.5)], [Cell::Number(3.5), Cell::Number(-4.25)]]);
         assert_eq!(guess_separator("a,b\n1,x;y\n"), ',');
         assert_eq!(guess_separator("1,2\n3,4\n"), ',');
+    }
+
+    /// The dates are as LibreOffice writes them, the first and the last from `=NOW()`.
+    #[test]
+    fn a_date_of_an_ods_file_with_parts_of_a_second_stays_a_date() {
+        use std::io::Write as _;
+        let cells = ["2026-12-31T16:06:26.26065", "2026-05-01T13:30:15", "2026-05-01", "2026-12-31T00:00:00.5"].map(|d| format!("<table:table-cell office:value-type=\"date\" office:date-value=\"{d}\"><text:p>x</text:p></table:table-cell>")).concat();
+        let ns = ["office", "text", "table"].map(|n| format!("xmlns:{n}=\"urn:oasis:names:tc:opendocument:xmlns:{n}:1.0\"")).join(" ");
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, text) in [
+            ("mimetype", "application/vnd.oasis.opendocument.spreadsheet".to_string()),
+            ("META-INF/manifest.xml", "<m:manifest xmlns:m=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\"/>".to_string()),
+            ("content.xml", format!("<office:document-content {ns}><office:body><office:spreadsheet><table:table table:name=\"S\"><table:table-row>{cells}</table:table-row></table:table></office:spreadsheet></office:body></office:document-content>")),
+        ] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        let dir = tmp("odsnow");
+        std::fs::write(dir.join("a.ods"), zip.finish().unwrap().into_inner()).unwrap();
+        let read = read_table(&dir.join("a.ods")).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(read[0].rows[0].iter().all(|c| matches!(c, Cell::Date(_))), "{:?}", read[0].rows);
+        assert_eq!(text_rows(&read[0].rows), [["2026-12-31 16:06:26", "2026-05-01 13:30:15", "2026-05-01", "2026-12-31 00:00:00"]]);
     }
 
     #[test]

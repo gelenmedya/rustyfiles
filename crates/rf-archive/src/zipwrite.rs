@@ -69,7 +69,9 @@ fn unix_secs(t: Option<SystemTime>) -> Option<u32> {
 
 /// Reads and compresses one file in memory (stored when Deflate doesn't help, and for a link).
 fn pack(item: &Item, level: u32) -> Result<Packed> {
-    let mut raw = Vec::new();
+    // the listed size sizes the buffer, so reading does not copy the file through doublings;
+    // capacity only, so a file that grew or shrank since it was listed still reads as it is
+    let mut raw = Vec::with_capacity(item.size.min(IN_MEMORY) as usize);
     item.open()
         .and_then(|mut f| f.read_to_end(&mut raw))
         .with_context(|| crate::tr::tr("Dosya okunamadı: {path}").replace("{path}", &item.path.display().to_string()))?;
@@ -160,6 +162,15 @@ impl<'a, T> Pool<'a, T> {
         let need = self.items[i].size.max(1) * 2;
         let mut d = self.dispatch.lock().unwrap();
         d.reserved = d.reserved.saturating_sub(need);
+        drop(d);
+        self.room.notify_all();
+    }
+
+    /// Sends the workers home. Under the lock: a worker that had just looked at the flag, and not begun to wait for room yet, missed the
+    /// call, and a cancelled ZIP then waited for that worker for ever.
+    fn stop(&self) {
+        let d = self.dispatch.lock().unwrap_or_else(|e| e.into_inner());
+        self.stop.store(true, Ordering::Relaxed);
         drop(d);
         self.room.notify_all();
     }
@@ -365,8 +376,7 @@ pub(crate) fn write(items: &[Item], part: &mut crate::Part, level: u32, ctx: &mu
             Ok(())
         })();
         // workers stop at their next file (after an error / cancel), or ran out of work
-        pool.stop.store(true, Ordering::Relaxed);
-        pool.room.notify_all();
+        pool.stop();
         r
     });
     res?;
@@ -588,8 +598,7 @@ pub(crate) fn write_aes(items: &[Item], part: &mut crate::Part, level: u32, pass
             }
             Ok(())
         })();
-        pool.stop.store(true, Ordering::Relaxed);
-        pool.room.notify_all();
+        pool.stop();
         r
     })?;
     zw.finish()?.flush()?;
@@ -676,6 +685,21 @@ mod tests {
     }
 
     #[test]
+    fn the_workers_are_not_sent_home_while_one_is_about_to_wait() {
+        let nothing = |_: &Item| Ok(());
+        let pool = Pool::new(&[], &nothing);
+        std::thread::scope(|s| {
+            let about_to_wait = pool.dispatch.lock().unwrap();
+            let stopping = s.spawn(|| pool.stop());
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            assert!(!pool.stop.load(Ordering::Relaxed));
+            drop(about_to_wait);
+            stopping.join().unwrap();
+            assert!(pool.stop.load(Ordering::Relaxed));
+        });
+    }
+
+    #[test]
     fn writes_a_zip_both_readers_accept() {
         let b = base("plain");
         let root = b.join("kaynak");
@@ -715,6 +739,46 @@ mod tests {
         let mut cx = ctx(&mut p, &c);
         assert!(write_at(&items(&root), &arch, 6, &mut cx, false).is_err());
         assert!(cx.was_cancelled);
+        let _ = fs::remove_dir_all(&b);
+    }
+
+    /// The listed size only sizes the read buffer: a file that grew, shrank or emptied
+    /// since it was listed, and one exactly at the in-memory limit, write the same zip
+    /// as they do with their true sizes listed.
+    #[test]
+    fn the_zip_is_the_same_when_a_listed_size_is_stale() {
+        let b = base("stale-size");
+        let root = b.join("kaynak");
+        fs::create_dir_all(&root).unwrap();
+        let pattern = |n: usize| -> Vec<u8> { (0..n).map(|i| (i % 251) as u8).collect() };
+        // (file, bytes on disk, size as listed)
+        let files: [(&str, Vec<u8>, u64); 4] = [
+            ("grew.bin", pattern(50_000), 4),
+            ("shrank.bin", pattern(10), 60_000),
+            ("empty.bin", Vec::new(), 100),
+            ("at-limit.bin", pattern(IN_MEMORY as usize), IN_MEMORY),
+        ];
+        for (name, bytes, _) in &files {
+            fs::write(root.join(name), bytes).unwrap();
+        }
+        let listed = |stale: bool| -> Vec<Item> {
+            files
+                .iter()
+                .map(|(name, bytes, size)| Item {
+                    path: root.join(name),
+                    name: format!("kaynak/{name}"),
+                    is_dir: false,
+                    size: if stale { *size } else { bytes.len() as u64 },
+                    mtime: None,
+                    mode: 0,
+                })
+                .collect()
+        };
+        let (stale_arch, true_arch) = (b.join("stale.zip"), b.join("true.zip"));
+        let (mut p, c) = (|_| {}, || false);
+        write_at(&listed(true), &stale_arch, 6, &mut ctx(&mut p, &c), false).unwrap();
+        write_at(&listed(false), &true_arch, 6, &mut ctx(&mut p, &c), false).unwrap();
+        assert_eq!(fs::read(&stale_arch).unwrap(), fs::read(&true_arch).unwrap(), "a stale listed size changed the zip");
         let _ = fs::remove_dir_all(&b);
     }
 

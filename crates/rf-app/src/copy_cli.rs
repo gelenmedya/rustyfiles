@@ -3,6 +3,7 @@
 //! caller reads (`state_api::write_out`), and exits 0 when everything was copied (or skipped as asked), 1 when something was not (a path
 //! that is not there, or a copy cut short: the line names what is missing), 2 for a command it cannot read (with the usage).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -116,12 +117,20 @@ fn copy(job: &Job) -> anyhow::Result<String> {
         NoRoom::Cancel
     }));
 
-    let done = rf_win::fastcopy::transfer(Transfer::Copy, &items, &to, Arc::new(tracker));
+    let tracker = Arc::new(tracker);
+    let done = rf_win::fastcopy::transfer(Transfer::Copy, &items, &to, tracker.clone());
     anyhow::ensure!(!full.load(Ordering::Relaxed), "{}: not enough free space, nothing was copied", to.display());
     // What arrived is looked at, not only what the engine says: a file it hands to Windows' engine can fail there without a word
+    // Two folders can have the same name (#2212). Keep both can also choose a new name inside a merged folder.
+    let mut renamed = HashMap::<PathBuf, Vec<PathBuf>>::new();
+    for (from, made) in std::mem::take(&mut *tracker.results.lock().unwrap()) {
+        if from.file_name() != made.file_name() {
+            renamed.entry(from).or_default().push(made);
+        }
+    }
     let mut lost = Vec::new();
     for from in &items {
-        missing(from, &to.join(from.file_name().unwrap_or_default()), &mut lost);
+        missing(from, &to.join(from.file_name().unwrap_or_default()), &mut renamed, &mut lost);
     }
     let names = if lost.is_empty() { String::new() } else { format!(", not copied: {}", listed(&lost)) };
     match done {
@@ -153,18 +162,22 @@ fn whole_paths(items: &[PathBuf]) -> anyhow::Result<Vec<PathBuf>> {
     Ok(found)
 }
 
-/// Collects what lies at `from` and has nothing under its name at `to`: the outermost folder, not all that is in it. Links are not
-/// followed.
-fn missing(from: &Path, to: &Path, lost: &mut Vec<PathBuf>) {
+/// Check the name actually chosen when one was reported. A folder merge can report only its children.
+fn missing(from: &Path, to: &Path, renamed: &mut HashMap<PathBuf, Vec<PathBuf>>, lost: &mut Vec<PathBuf>) {
+    // A source can be selected twice, or on its own and inside a selected folder. Match one copy under this parent.
+    let made = renamed.get_mut(from).and_then(|copies| {
+        let i = copies.iter().position(|p| p.parent() == to.parent())?;
+        Some(copies.swap_remove(i))
+    });
+    let to = made.as_deref().unwrap_or(to);
     let Ok(there) = std::fs::symlink_metadata(from) else { return lost.push(from.to_path_buf()) };
     if std::fs::symlink_metadata(to).is_err() {
         return lost.push(from.to_path_buf());
     }
-    // (a folder kept beside a file of its name arrived under another one)
     if there.is_dir() && to.is_dir() {
         let Ok(inside) = std::fs::read_dir(from) else { return lost.push(from.to_path_buf()) };
         for entry in inside.flatten() {
-            missing(&entry.path(), &to.join(entry.file_name()), lost);
+            missing(&entry.path(), &to.join(entry.file_name()), renamed, lost);
         }
     }
 }
@@ -209,11 +222,44 @@ mod tests {
             std::fs::write(file, "x").unwrap();
         }
         let mut lost = Vec::new();
-        missing(&from, &to, &mut lost);
+        missing(&from, &to, &mut Default::default(), &mut lost);
         lost.sort();
         assert_eq!(lost, [from.join("sub").join("b"), from.join("whole")]);
         assert_eq!(listed(&vec![PathBuf::from("x"); 7]), "x, x, x, x, x and 2 more");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn two_folders_named_alike_are_checked_under_the_names_they_received() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("rf-copy-two-folders-{}", std::process::id()));
+        let (left, right, to) = (root.join("left/data"), root.join("right/data"), root.join("out"));
+        for folder in [&left, &right] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        fs::write(left.join("first"), "one").unwrap();
+        fs::write(right.join("second"), "two").unwrap();
+        let job = parse(&words(&[left.to_str().unwrap(), right.to_str().unwrap(), "--to", to.to_str().unwrap()])).unwrap();
+        copy(&job).unwrap();
+        let other = to.join("data (2)");
+        assert_eq!(fs::read_to_string(to.join("data/first")).unwrap(), "one");
+        assert_eq!(fs::read_to_string(other.join("second")).unwrap(), "two");
+
+        // Even a file matching the original name is no substitute for the one missing under the new name.
+        fs::write(to.join("data/second"), "old").unwrap();
+        fs::remove_file(other.join("second")).unwrap();
+        let separate = to.join("nested/data (2)");
+        fs::create_dir_all(&separate).unwrap();
+        fs::write(separate.join("second"), "two").unwrap();
+        let mut renamed = [(right.clone(), vec![separate, other])].into_iter().collect();
+        let mut lost = Vec::new();
+        missing(&right, &to.join("data"), &mut renamed, &mut lost);
+        assert_eq!(lost, vec![right.join("second")]);
+        lost.clear();
+        missing(&right, &to.join("nested/data"), &mut renamed, &mut lost);
+        assert!(lost.is_empty(), "the other parent keeps its own copy");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

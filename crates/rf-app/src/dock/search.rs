@@ -5,7 +5,7 @@
 //! rustyfiles over a pipe (`search_pipe`) and arrive after the rest. This module is the pure part: the rows for a state of the
 //! answers, which row is selected when the rows change under it, and whether Enter has to wait.
 
-use crate::quick_search::{Item, Section, Target, merge};
+use crate::quick_search::{Item, Ranking, Section, Target, merge_with};
 use crate::search_pipe::Index;
 
 /// What is known about the files for the current query.
@@ -23,6 +23,14 @@ pub enum Files {
     Starting,
     /// The main app did not answer in time (busy or hung): the rows are shown without files.
     Silent,
+}
+
+impl Files {
+    /// Whether the files of the query before this one may stay on screen: only while this query's own answer is still to come. Once it
+    /// is known that none will come, an Enter would open a file of another search (issue 9430).
+    pub fn keeps_earlier_rows(self) -> bool {
+        matches!(self, Files::Pending | Files::Done(_))
+    }
 }
 
 /// A row of the result list.
@@ -54,13 +62,15 @@ impl Entry {
 /// The rows for the answers so far to the typed `query`: the best match if the user's earlier choices know one, then the quick
 /// search's sections in its order (apps, settings, files, bookmarks, web); where there is no main app a row that offers to start it
 /// stands where the files would be. The answer to a typed calculation is above them all, as in the quick search.
-pub fn entries(query: &str, local: &[Item], files: &[Item], state: Files) -> Vec<Entry> {
+pub fn entries(query: &str, ranking: &Ranking, local: &[Item], files: &[Item], state: Files) -> Vec<Entry> {
     let answer = crate::calc::answer(query);
     // (the "*" of a multiplication is not a wildcard: what the index matched with it is noise)
     let files = if answer.is_some() && query.contains('*') { &[] } else { files };
     // (a typed path is among the local rows, and the index may know the same place)
-    let files = files.iter().filter(|f| !local.iter().any(|l| l.target.key() == f.target.key())).cloned().collect();
-    let merged = merge(query, local.to_vec(), files);
+    // (each local key made once, not once per pair: a key formats and lowercases its path)
+    let local_keys: std::collections::HashSet<String> = local.iter().map(|l| l.target.key()).collect();
+    let files = files.iter().filter(|f| !local_keys.contains(&f.target.key())).cloned().collect();
+    let merged = merge_with(ranking.weights(), local.to_vec(), files);
     let mut out: Vec<Entry> = answer.map(crate::quick_search::calc_item).into_iter().chain(merged).map(Entry::Item).collect();
     if state == Files::NoMain {
         let at = out.iter().position(|e| matches!(e, Entry::Item(i) if i.section > Section::Files)).unwrap_or(out.len());
@@ -163,6 +173,11 @@ mod tests {
         item(Section::Bookmarks, Target::Url { url: url.into() }, url)
     }
 
+    /// The rows with nothing lifted: no use counts and no picks, as a fresh store would rank them.
+    fn entries(query: &str, local: &[Item], files: &[Item], state: Files) -> Vec<Entry> {
+        super::entries(query, &Ranking::default(), local, files, state)
+    }
+
     fn titles(rows: &[Entry]) -> Vec<String> {
         rows.iter().map(|e| match e {
             Entry::Item(i) => i.title.clone(),
@@ -258,6 +273,15 @@ mod tests {
         let chosen = Selection::at(&first, 0);
         let second = entries("", &local, &[file("C:\\a.txt"), file("C:\\b.txt")], Files::Done(Index::Ready));
         assert_eq!(titles(&second)[chosen.index(&second)], "C:\\b.txt");
+    }
+
+    #[test]
+    fn files_of_an_earlier_query_go_when_no_answer_will_come() {
+        assert!(Files::Pending.keeps_earlier_rows());
+        assert!(Files::Done(Index::Ready).keeps_earlier_rows());
+        for s in [Files::Idle, Files::NoMain, Files::Starting, Files::Silent] {
+            assert!(!s.keeps_earlier_rows(), "{s:?}");
+        }
     }
 
     #[test]
