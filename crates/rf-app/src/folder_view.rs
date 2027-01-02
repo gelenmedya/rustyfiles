@@ -4422,16 +4422,16 @@ impl FolderView {
                     // the "Recent changes heatmap" (Sort and group menu), as in Details
                     .when_some(heat.filter(|_| !selected), |d, h| d.bg(h))
                     .when(!selected, |d| d.hover(|s| s.bg(if alternating { p.stripe_hover() } else { p.hover })))
-                    .child(div().flex_shrink_0().relative().on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.icon_hit = true)).child(download_marked(link_marked(
+                    .child(rf_ui::beside_text::picture(div().flex_shrink_0().relative().on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.icon_hit = true)).child(download_marked(link_marked(
                         faded(picture, dim, row_icons.side),
                         row_icons.side,
                         e.link,
                         overlay,
-                    ), self.part_frac(ei))).when_some(self.path_of(ei).and_then(|p| crate::tags::first_color(&p, cx)), |d, c| d.child(crate::tags::corner_dot(c, p.card_bg))))
-                    .children(sync_mark)
+                    ), self.part_frac(ei))).when_some(self.path_of(ei).and_then(|p| crate::tags::first_color(&p, cx)), |d, c| d.child(crate::tags::corner_dot(c, p.card_bg)))))
+                    .children(sync_mark.map(rf_ui::beside_text::picture))
                     .child(name_el)
-                    .children(compare_marks.as_ref().and_then(|m| self.compare_mark_of(m, ei)).map(|m| compare::badge(m, vi)))
-                    .when(is_dir, |d| d.child(Icon::new(L::ChevronRight).size(icon::XS).text_color(p.text_tertiary)))
+                    .children(compare_marks.as_ref().and_then(|m| self.compare_mark_of(m, ei)).map(|m| rf_ui::beside_text::picture(compare::badge(m, vi))))
+                    .when(is_dir, |d| d.child(rf_ui::beside_text::picture(Icon::new(L::ChevronRight).size(icon::XS).text_color(p.text_tertiary))))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.on_row_mouse_down(vi, ev, window, cx)),
@@ -9578,7 +9578,7 @@ impl FolderView {
         let show_checkboxes = cx.global::<crate::settings::Settings>().show_checkboxes;
         // (in the List the checkbox sits in the row ahead of the icon, as in Details: dropping it while renaming moved
         // the icon and the edit box to the left, issue 831)
-        let list_check = (show_checkboxes && style == GridStyle::List).then(|| self.selection_check(vi, selected, "cellgrp", &p, cx));
+        let list_check = (show_checkboxes && style == GridStyle::List).then(|| rf_ui::beside_text::picture(self.selection_check(vi, selected, "cellgrp", &p, cx)).text_size(list_text));
         let corner_check = (show_checkboxes && !renaming_here && style != GridStyle::List).then(|| self.selection_check(vi, selected, "cellgrp", &p, cx));
         // (the rename box replaces the name line; the picture stays where it was: it was an empty box, discussion 610)
         let base = if style != GridStyle::Tiles && renaming_here {
@@ -9590,7 +9590,9 @@ impl FolderView {
                 .map(|d| if style == GridStyle::Cards { d.gap_3() } else { d.gap_2() })
                 .items_center()
                 .children(list_check)
-                .child(div().size(icon_box).flex_shrink_0().relative().flex().items_center().justify_center().child(visual).when_some(tag_dot, |d, c| d.child(crate::tags::corner_dot(c, p.card_bg))))
+                .child(div().size(icon_box).flex_shrink_0().relative().flex().items_center().justify_center().child(visual).when_some(tag_dot, |d, c| d.child(crate::tags::corner_dot(c, p.card_bg))).map(|d| if style == GridStyle::List {
+                    rf_ui::beside_text::picture(d).text_size(list_text).into_any_element()
+                } else { d.into_any_element() }))
                 .child({
                 let cards = style == GridStyle::Cards;
                 // the box grows both ways, by its border and padding, so the text keeps the name's place and the name's width
@@ -9661,8 +9663,8 @@ impl FolderView {
                 .gap_2()
                 .items_center()
                 .children(list_check)
-                .child(div().size(visual_px).flex_shrink_0().relative().flex().items_center().justify_center().child(visual).when_some(tag_dot, |d, c| d.child(crate::tags::corner_dot(c, p.card_bg))))
-                .children(sync_mark)
+                .child(rf_ui::beside_text::picture(div().size(visual_px).flex_shrink_0().relative().flex().items_center().justify_center().child(visual).when_some(tag_dot, |d, c| d.child(crate::tags::corner_dot(c, p.card_bg)))).text_size(list_text))
+                .children(sync_mark.map(|m| rf_ui::beside_text::picture(m).text_size(list_text)))
                 .child({
                     // a name too long for the tile is cut before its extension, which stays in view (issue 170: "some names are cut
                     // off before I can see the .safetensors extension")
@@ -9679,7 +9681,7 @@ impl FolderView {
                         .child(crate::rtl::cut_name(div().min_w_0().overflow_hidden(), crate::rtl::display_text(stem)))
                         .when(!ext.is_empty(), |d| d.child(div().flex_shrink_0().child(ext.to_string())))
                 })
-                .children(mark),
+                .children(mark.map(|m| rf_ui::beside_text::picture(m).text_size(list_text))),
         }
         };
         let a11y = (name_text.to_string(), g.a11y.then(|| a11y_item_description(e, card_dir_size.as_deref())));
@@ -13996,7 +13998,7 @@ impl FolderView {
             // OneDrive & co.: icons only, as in Explorer's Status column, their text in the tooltip. A plain local item beside a sync
             // folder has no sync state and the cell stays blank (issue 2613).
             let sync_cell = col_sync.then(|| {
-                h_flex().w(px(cw[6])).flex_shrink_0().px_2().gap_1p5().items_center().overflow_hidden().children(std::mem::take(&mut sync_icons))
+                h_flex().w(px(cw[6])).flex_shrink_0().px_2().gap_1p5().items_center().overflow_hidden().children(std::mem::take(&mut sync_icons).into_iter().map(rf_ui::beside_text::picture))
             });
             let cloud_badge = (!sync_icons.is_empty()).then(|| h_flex().flex_shrink_0().px_1().children(sync_icons));
             let rename_input = self.renaming.as_ref().filter(|(i, _)| *i == ei).map(|(_, inp)| inp.clone());
@@ -14161,22 +14163,22 @@ impl FolderView {
                         .overflow_hidden()
                         .when(grid_lines.columns(), |d| d.relative().child(column_line(&p)))
                         // Settings → "Show checkboxes when selecting items"
-                        .when(checkboxes, |d| d.child(self.selection_check(vi, selected, "rowgrp", &p, cx)))
-                        .child(div().flex_shrink_0().on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.icon_hit = true)).child(download_marked(link_marked(
+                        .when(checkboxes, |d| d.child(rf_ui::beside_text::picture(self.selection_check(vi, selected, "rowgrp", &p, cx))))
+                        .child(rf_ui::beside_text::picture(div().flex_shrink_0().on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.icon_hit = true)).child(download_marked(link_marked(
                             faded(picture, dim, row_icons.side),
                             row_icons.side,
                             e.link,
                             overlay,
                         ), self.part_frac(ei))).map(|d| if names_only {
                             Self::name_target(d, vi, ei, true, hover_select, hand, cx)
-                        } else { d.into_any_element() }))
+                        } else { d.into_any_element() })))
                         .child(name_el)
                         // (the badges leave their room to a rename box that has outgrown the column)
                         // encrypted: an archive member that needs a password, or an EFS file
-                        .children((grow == 0. && e.attrs & rf_core::attrs::ENCRYPTED != 0).then(|| Icon::new(L::Lock).size(icon::XS).text_color(p.text_secondary)))
-                        .children(tag_dots.filter(|_| grow == 0.))
+                        .children((grow == 0. && e.attrs & rf_core::attrs::ENCRYPTED != 0).then(|| rf_ui::beside_text::picture(Icon::new(L::Lock).size(icon::XS).text_color(p.text_secondary))))
+                        .children(tag_dots.filter(|_| grow == 0.).map(rf_ui::beside_text::picture))
                         .children(git_badge.filter(|_| grow == 0.))
-                        .children(compare_marks.as_ref().filter(|_| grow == 0.).and_then(|m| self.compare_mark_of(m, ei)).map(|m| compare::badge(m, vi)))
+                        .children(compare_marks.as_ref().filter(|_| grow == 0.).and_then(|m| self.compare_mark_of(m, ei)).map(|m| rf_ui::beside_text::picture(compare::badge(m, vi))))
                         // (not while the rename box is there: it took half the column with the box, which then showed only part
                         // of the name and scrolled it, issue 449)
                         // Right-clicking the blank space to the right of the name opens the folder's background menu only when
@@ -14195,7 +14197,7 @@ impl FolderView {
                                     }),
                             )
                         })
-                        .children(cloud_badge.filter(|_| grow == 0.)),
+                        .children(cloud_badge.filter(|_| grow == 0.).map(rf_ui::beside_text::picture)),
                 )
                 // the columns after Name: clipped to what the pane shows and scrolled sideways together (issues 342, 372)
                 .child(div().h_full().flex().items_center().flex_shrink(1.).min_w_0().mr(px(-grow)).overflow_hidden().child(h_flex().h_full().items_center().flex_shrink_0().relative().left(px(-h_off - grow))
@@ -17845,10 +17847,10 @@ fn static_column(
                             .when(!on && alternating && i % 2 == 1, |d| d.bg(pal.stripe()))
                             .when(go_on && i + 1 == n, |d| d.relative().child(stripes_below(&pal, i % 2 == 1, 0.)))
                             .when(!on, |d| d.hover(|s| s.bg(hover)).text_color(pal.text_secondary))
-                            .child(row_icons.render(&images, Some(&dir), e, None, cx))
-                            .children(view.update(cx, |v, cx| v.side_sync_icon(&dir, e, &pal, cx)))
+                            .child(rf_ui::beside_text::picture(row_icons.render(&images, Some(&dir), e, None, cx)))
+                            .children(view.update(cx, |v, cx| v.side_sync_icon(&dir, e, &pal, cx)).map(rf_ui::beside_text::picture))
                             .child(crate::rtl::cut_name(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().when_some(name_colors.as_ref().and_then(|c| c.of(e)), |d, c| d.text_color(c)), row_label))
-                            .when(is_dir, |d| d.child(Icon::new(L::ChevronRight).size(icon::XS).text_color(pal.text_tertiary)))
+                            .when(is_dir, |d| d.child(rf_ui::beside_text::picture(Icon::new(L::ChevronRight).size(icon::XS).text_color(pal.text_tertiary))))
                             // the press is the row's: the list's background under the columns took it as a click on nothing and
                             // cleared the selection, which took this column away before the button came up, and the click was lost
                             // (issue 57: "If I click on one of the folders in the second column, it disappears")

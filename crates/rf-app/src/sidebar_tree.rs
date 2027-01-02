@@ -1491,6 +1491,8 @@ impl SidebarTree {
         let eject_hover = p.pressed;
         let row_h = row_height(ix, self.row_h, &self.taller);
         let space = root.and_then(|_| self.drive_at(info.path, cx)).and_then(|d| DriveSpace::of(cx.global::<crate::settings::Settings>()).lines(d, p));
+        // (beside a drive's name and its space the picture stands in the middle of both lines)
+        let one_line = space.is_none();
         h_flex()
             .id(("tree-row", id as usize))
             // (a folder the screen reader reads by its name, its level and whether its branch is open)
@@ -1535,7 +1537,7 @@ impl SidebarTree {
                     .justify_center()
                     .rounded(theme::RADIUS_SM)
                     .when(can_expand, |d| d.hover(|s| s.bg(p.pressed)))
-                    .child(chevron)
+                    .map(|d| if one_line { d.child(rf_ui::beside_text::picture(chevron)) } else { d.child(chevron) })
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         // opening a branch is not navigating
                         cx.stop_propagation();
@@ -1558,7 +1560,8 @@ impl SidebarTree {
                             .text_color(icon_color)
                             .into_any_element(),
                     })
-                    .when_some(tag_dot, |d, c| d.child(crate::tags::corner_dot(c, p.card_bg))),
+                    .when_some(tag_dot, |d, c| d.child(crate::tags::corner_dot(c, p.card_bg)))
+                    .map(|d| if one_line { rf_ui::beside_text::picture(d).into_any_element() } else { d.into_any_element() }),
             )
             .child(
                 div()
@@ -1585,7 +1588,7 @@ impl SidebarTree {
                             cx.stop_propagation();
                             cx.emit(TreeEvent::Eject(letter));
                         }))
-                        .child(Icon::new(L::Eject).size(icon::SM).text_color(p.text_tertiary)),
+                        .child(Icon::new(L::Eject).size(icon::SM).text_color(p.text_tertiary).map(|icon| if one_line { rf_ui::beside_text::picture(icon).into_any_element() } else { icon.into_any_element() })),
                 )
             })
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {

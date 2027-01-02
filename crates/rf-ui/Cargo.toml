@@ -11,3 +11,7 @@ gpui.workspace = true
 markdown = "1.0.0"
 unicode-bidi = "0.3"
 unicode-segmentation = "1"
+
+# (the real text system, for the test that a name and its icon stand level)
+[target.'cfg(windows)'.dev-dependencies]
+gpui_platform_windows = "=0.3.0"

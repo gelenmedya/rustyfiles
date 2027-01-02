@@ -29,6 +29,7 @@ pub struct Input {
     frame: bool,
     button: Option<Button>,
     menu: Menu,
+    level: bool,
 }
 
 impl Styled for Input {
@@ -39,12 +40,18 @@ impl Input {
     pub fn new(state: &Entity<InputState>, menu: Menu) -> Self {
         Self {
             state: state.clone(), style: StyleRefinement::default(), prefix: None, suffix: None,
-            frame: true, button: None, menu,
+            frame: true, button: None, menu, level: false,
         }
     }
 
     pub fn appearance(mut self, frame: bool) -> Self {
         self.frame = frame;
+        self
+    }
+
+    /// The text's capitals stand in the middle of the box, level with the icons around it; the box's own button is there already.
+    pub fn level_text(mut self) -> Self {
+        self.level = true;
         self
     }
 
@@ -96,7 +103,7 @@ impl RenderOnce for Input {
                 .border_color(if focused { theme.accent } else { theme.border })
                 .when(!focused, |d| d.hover(|d| d.border_color(theme.text_secondary))))
             .children(self.prefix)
-            .child(state.clone());
+            .map(|d| if self.level { d.child(crate::beside_text::typed(state.clone())) } else { d.child(state.clone()) });
         frame.style().refine(&self.style);
 
         if let Some(button) = self.button

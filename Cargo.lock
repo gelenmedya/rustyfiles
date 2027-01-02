@@ -6847,6 +6847,7 @@ version = "1.3.6-beta.4"
 dependencies = [
  "data-url",
  "gpui",
+ "gpui_platform_windows",
  "markdown",
  "unicode-bidi",
  "unicode-segmentation",

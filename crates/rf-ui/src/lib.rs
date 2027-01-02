@@ -2,6 +2,7 @@
 
 pub mod a11y;
 mod assets;
+pub mod beside_text;
 pub mod dialog;
 pub mod glass;
 mod icon_set;
