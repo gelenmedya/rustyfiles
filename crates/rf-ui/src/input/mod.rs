@@ -47,6 +47,10 @@ impl InputEvent {
 #[derive(Clone, Default)]
 struct Value {
     text: SharedString,
+    /// The text's length in UTF-16 units, worked out on first ask and kept until the text is replaced
+    /// through `set_text` (the only way it changes). Equal to the byte length exactly when the text is
+    /// ASCII, so this one number answers both IME questions without rescanning the text.
+    units: std::cell::Cell<Option<usize>>,
     anchor: usize,
     head: usize,
     extra: Option<Box<[(usize, usize)]>>,
@@ -55,6 +59,13 @@ struct Value {
 struct Composition {
     before: Value,
     marked: Range<usize>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct ImeTarget {
+    anchor: gpui::Bounds<Pixels>,
+    caret: gpui::Bounds<Pixels>,
+    scale: u32,
 }
 
 pub struct InputState {
@@ -76,6 +87,7 @@ pub struct InputState {
     replaced: Option<SharedString>,
     typing: Option<Instant>,
     layout: Option<layout::Layout>,
+    ime_target: Option<ImeTarget>,
     visual_path: std::cell::OnceCell<Vec<usize>>,
     scroll: gpui::Point<Pixels>,
     reveal: bool,
