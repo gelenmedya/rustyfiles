@@ -1165,6 +1165,8 @@ pub struct Workspace {
     last_title: String,
     /// Tab strip scrolling (many tabs): keeps the active tab in view.
     tab_scroll: ScrollHandle,
+    /// Separate scroll handle for pinned folders above the folder tree (non-Explorer look).
+    sidebar_pins_scroll: ScrollHandle,
     sidebar_scroll_hovered: bool,
     /// A file drag rests near the top (-1) or the bottom (1) edge of the sidebar's list, which then scrolls by itself (issue 301).
     sidebar_edge: i8,
@@ -4033,6 +4035,7 @@ impl Workspace {
             bulk_window: None,
             last_title: String::new(),
             tab_scroll: ScrollHandle::new(),
+            sidebar_pins_scroll: ScrollHandle::new(),
             sidebar_scroll_hovered: false,
             sidebar_edge: 0,
             _sidebar_edge_task: None,
@@ -12763,15 +12766,31 @@ impl Workspace {
             head = head.child(div().mx_2().mt(px(if extra_compact { 4. } else { 8. })).mb(below_divider).h(px(1.)).flex_shrink_0().bg(section_divider));
         }
         let pins_top = if pins_apart {
+            let pins_scrollable = self.sidebar_pins_scroll.max_offset().y > px(0.);
             Some(
-                head.px_2()
-                    .pt_1()
-                    .pb_1()
+                v_flex()
+                    .relative()
                     .flex_shrink_0()
                     .max_h(relative(0.45))
-                    .overflow_y_scroll()
+                    .min_h_0()
                     .border_b_1()
-                    .border_color(if explorer_look { section_divider } else { p.divider }),
+                    .border_color(if explorer_look { section_divider } else { p.divider })
+                    .child(
+                        head.px_2()
+                            .pt_1()
+                            .pb_1()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.sidebar_pins_scroll),
+                    )
+                    // Many pinned folders clip above the folder tree without a bar; show the sidebar's thin scrollbar.
+                    .when(pins_scrollable, |d| {
+                        d.child(Scrollbar::vertical("sidebar-pins-scrollbar", &self.sidebar_pins_scroll, match crate::folder_view::scrollbar_mode() {
+                            ScrollbarMode::Always => ScrollbarMode::Always,
+                            _ => ScrollbarMode::Hover,
+                        }))
+                    }),
             )
         } else {
             col = col.child(head);
@@ -13281,7 +13300,16 @@ impl Workspace {
                                     cx.notify();
                                 }
                             }))
-                            .child(Scrollbar::vertical(bar_id, &sidebar_scroll, ScrollbarMode::Always).in_layout().classic(colors))
+                            // 10 px + CLASSIC_INSET (6 px) keeps the thumb clear of the 14 px hover chevron boxes at each end.
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top(px(10.))
+                                    .bottom(px(10.))
+                                    .left_0()
+                                    .right_0()
+                                    .child(Scrollbar::vertical(bar_id, &sidebar_scroll, ScrollbarMode::Always).in_layout().classic(colors)),
+                            )
                             .when(self.sidebar_scroll_hovered, |d| {
                                 d.child(
                                     div()
