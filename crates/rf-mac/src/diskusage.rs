@@ -18,6 +18,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use rayon::prelude::*;
 use rf_core::treemap::{self, Rect};
 
+use crate::clones::{CMNEXT_CLONE_REFCNT, CMNEXT_CLONEID};
+
 /// Files kept by name per folder; the smaller rest of a folder's files become one item.
 const FILES_KEPT: usize = 300;
 
@@ -306,7 +308,7 @@ struct Walk {
 
 /// A file or folder whose contents are still in the cloud (iCloud Drive, Google Drive and
 /// the other File Providers): reading such a folder makes macOS download it.
-const SF_DATALESS: u32 = 0x4000_0000;
+pub(crate) const SF_DATALESS: u32 = 0x4000_0000;
 
 /// A folder and the ones above it, so that what is counted in it shows in them at once.
 struct Chain<'a> {
@@ -405,10 +407,6 @@ impl Walk {
     }
 
     fn list_bulk(&self, path: &Path) -> std::io::Result<Listing> {
-        thread_local! {
-            // u64s: the records are 8-byte aligned
-            static BUF: RefCell<Vec<u64>> = RefCell::new(vec![0; 16 * 1024]);
-        }
         let folder = std::fs::File::open(path)?;
         let mut want = AttrList {
             bitmapcount: 5,
@@ -420,27 +418,7 @@ impl Walk {
             forkattr: 0,
         };
         let mut out = Listing::default();
-        BUF.with_borrow_mut(|buf| {
-            while !self.cancelled.load(Ordering::Relaxed) {
-                let len = std::mem::size_of_val(buf.as_slice());
-                // SAFETY: `want` and `buf` are valid for the sizes given, `folder` is open
-                let n = unsafe { getattrlistbulk(folder.as_raw_fd(), (&raw mut want).cast(), buf.as_mut_ptr().cast(), len, 0) };
-                if n < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                if n == 0 {
-                    break;
-                }
-                // SAFETY: the same memory, read as bytes
-                let mut bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), len) };
-                for _ in 0..n {
-                    let Some(entry) = parse(bytes) else { break };
-                    bytes = &bytes[entry.length..];
-                    self.take(path, entry, &mut out);
-                }
-            }
-            Ok(())
-        })?;
+        while !self.cancelled.load(Ordering::Relaxed) && next_batch(&folder, &mut want, 0, |entry| self.take(path, entry, &mut out))? {}
         Ok(out)
     }
 
@@ -478,32 +456,64 @@ unsafe extern "C" {
     fn getattrlistbulk(dirfd: c_int, list: *mut c_void, buf: *mut c_void, size: usize, options: u64) -> c_int;
 }
 
-const CMN_NAME: u32 = 0x0000_0001;
-const CMN_OBJTYPE: u32 = 0x0000_0008;
-const CMN_FLAGS: u32 = 0x0004_0000;
-const CMN_FILEID: u32 = 0x0200_0000;
-const CMN_ERROR: u32 = 0x2000_0000;
+/// Hands the next few hundred items of `folder` to `each`; false when there are no more.
+pub(crate) fn next_batch(
+    folder: &std::fs::File, want: &mut AttrList, options: u64, mut each: impl FnMut(Entry),
+) -> std::io::Result<bool> {
+    thread_local! {
+        // u64s: the records are 8-byte aligned
+        static BUF: RefCell<Vec<u64>> = RefCell::new(vec![0; 16 * 1024]);
+    }
+    BUF.with_borrow_mut(|buf| {
+        let len = std::mem::size_of_val(buf.as_slice());
+        // SAFETY: `want` and `buf` are valid for the sizes given, `folder` is open
+        let n = unsafe { getattrlistbulk(folder.as_raw_fd(), (&raw mut *want).cast(), buf.as_mut_ptr().cast(), len, options) };
+        if n < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: the same memory, read as bytes
+        let mut bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), len) };
+        for _ in 0..n {
+            let Some(entry) = parse(bytes) else { break };
+            bytes = &bytes[entry.length..];
+            each(entry);
+        }
+        Ok(n > 0)
+    })
+}
+
+pub(crate) const CMN_NAME: u32 = 0x0000_0001;
+pub(crate) const CMN_OBJTYPE: u32 = 0x0000_0008;
+pub(crate) const CMN_FLAGS: u32 = 0x0004_0000;
+pub(crate) const CMN_FILEID: u32 = 0x0200_0000;
+pub(crate) const CMN_ERROR: u32 = 0x2000_0000;
 pub(crate) const CMN_RETURNED_ATTRS: u32 = 0x8000_0000;
-const DIR_MOUNTSTATUS: u32 = 0x0000_0004;
-const FILE_LINKCOUNT: u32 = 0x0000_0001;
-const FILE_ALLOCSIZE: u32 = 0x0000_0004;
+pub(crate) const DIR_MOUNTSTATUS: u32 = 0x0000_0004;
+pub(crate) const FILE_LINKCOUNT: u32 = 0x0000_0001;
+pub(crate) const FILE_ALLOCSIZE: u32 = 0x0000_0004;
+pub(crate) const FILE_DATALENGTH: u32 = 0x0000_0200;
 const MNTSTATUS_MNTPOINT: u32 = 0x0000_0001;
-const VDIR: u32 = 2;
+pub(crate) const VREG: u32 = 1;
+pub(crate) const VDIR: u32 = 2;
 pub(crate) const EINVAL: i32 = 22;
 pub(crate) const ENOTSUP: i32 = 45;
 
 /// One record of a bulk listing.
 #[derive(Default)]
-struct Entry<'a> {
+pub(crate) struct Entry<'a> {
     length: usize,
-    error: u32,
-    name: &'a [u8],
-    kind: u32,
-    flags: u32,
-    inode: u64,
-    mount_status: u32,
-    links: u32,
-    allocated: u64,
+    pub(crate) error: u32,
+    pub(crate) name: &'a [u8],
+    pub(crate) kind: u32,
+    pub(crate) flags: u32,
+    pub(crate) inode: u64,
+    pub(crate) mount_status: u32,
+    pub(crate) links: u32,
+    pub(crate) allocated: u64,
+    pub(crate) bytes: u64,
+    /// What a file shares with its clones, and how many they are (0 on a disk without clones).
+    pub(crate) clone_id: u64,
+    pub(crate) clones: u32,
 }
 
 /// Reads the record at the start of `b`: its length, the bits of what it holds, then those
@@ -515,7 +525,7 @@ fn parse(b: &[u8]) -> Option<Entry<'_>> {
     if e.length < 24 || e.length > b.len() {
         return None;
     }
-    let (common, dir, file) = (u32_at(4)?, u32_at(12)?, u32_at(16)?);
+    let (common, dir, file, extended) = (u32_at(4)?, u32_at(12)?, u32_at(16)?, u32_at(20)?);
     let mut at = 24;
     let mut next = |size: usize| {
         let here = at;
@@ -549,6 +559,15 @@ fn parse(b: &[u8]) -> Option<Entry<'_>> {
     }
     if file & FILE_ALLOCSIZE != 0 {
         e.allocated = u64_at(next(8))?;
+    }
+    if file & FILE_DATALENGTH != 0 {
+        e.bytes = u64_at(next(8))?;
+    }
+    if extended & CMNEXT_CLONEID != 0 {
+        e.clone_id = u64_at(next(8))?;
+    }
+    if extended & CMNEXT_CLONE_REFCNT != 0 {
+        e.clones = u32_at(next(4))?;
     }
     Some(e)
 }

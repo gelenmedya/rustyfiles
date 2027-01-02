@@ -3,7 +3,7 @@
 //! what it takes (issue 7187).
 
 use std::collections::HashSet;
-use std::ffi::{c_char, c_int, c_void, CString};
+use std::ffi::{c_char, c_int, c_void, CString, OsStr};
 use std::fs::Metadata;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use crate::diskusage::{AttrList, CMN_RETURNED_ATTRS, EINVAL, ENOTSUP};
+use crate::diskusage::{AttrList, CMN_RETURNED_ATTRS, EINVAL, ENOTSUP, Entry};
 
 /// The shared files one walk has counted. The walk stays on one disk, so the numbers are enough.
 #[derive(Default)]
@@ -48,6 +48,22 @@ impl Seen {
             }
         }
     }
+
+    /// `size_on_disk` for a file from a bulk listing of `dir`, which already tells the clones.
+    /// The bytes no other file shares are the slow part of the answer, so they are asked for
+    /// only where they count: for a clone of a file counted before.
+    pub fn listed_size_on_disk(&self, dir: &Path, e: &Entry) -> u64 {
+        if e.allocated == 0 || e.links > 1 && !first(&self.links, e.inode) {
+            return 0;
+        }
+        if e.clones < 2 || first(&self.clones, e.clone_id) {
+            return e.allocated;
+        }
+        match clone_of(&dir.join(OsStr::from_bytes(e.name))) {
+            Ok(Some(c)) => c.private.min(e.allocated),
+            _ => e.allocated,
+        }
+    }
 }
 
 fn first(seen: &Mutex<HashSet<u64>>, id: u64) -> bool {
@@ -67,10 +83,10 @@ unsafe extern "C" {
     fn getattrlist(path: *const c_char, list: *mut c_void, buf: *mut c_void, size: usize, options: u32) -> c_int;
 }
 const CMNEXT_PRIVATESIZE: u32 = 0x0000_0008;
-const CMNEXT_CLONEID: u32 = 0x0000_0100;
-const CMNEXT_CLONE_REFCNT: u32 = 0x0000_1000;
+pub(crate) const CMNEXT_CLONEID: u32 = 0x0000_0100;
+pub(crate) const CMNEXT_CLONE_REFCNT: u32 = 0x0000_1000;
 const FSOPT_NOFOLLOW: u32 = 0x0000_0001;
-const FSOPT_ATTR_CMN_EXTENDED: u32 = 0x0000_0020;
+pub(crate) const FSOPT_ATTR_CMN_EXTENDED: u32 = 0x0000_0020;
 
 /// None on a disk that answers without clones.
 fn clone_of(path: &Path) -> std::io::Result<Option<Sharing>> {

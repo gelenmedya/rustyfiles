@@ -487,9 +487,20 @@ pub fn folder_size_with(path: String, on_disk: bool) -> u64 {
         .clone();
     let on_disk = on_disk.then(clones::Seen::default);
     let on_disk = on_disk.as_ref();
-    // the folder's own files here; its folders on the pool, each walked by size_walk
+    // the folder's own files here; its folders on the pool, each walked by size_walk_bulk
     let mut total = 0u64;
     let mut dirs = Vec::new();
+    let listed = fs::File::open(root).and_then(|folder| {
+        while let Some(n) = size_batch(root, &folder, dev, on_disk, &mut dirs)? {
+            total += n;
+        }
+        Ok(())
+    });
+    if !matches!(&listed, Err(e) if matches!(e.raw_os_error(), Some(diskusage::ENOTSUP | diskusage::EINVAL))) {
+        return total + pool.install(|| dirs.par_iter().map(|d| size_walk_bulk(d, dev, on_disk)).sum::<u64>());
+    }
+    // a disk without bulk listings: from the start, a call for each item
+    (total, dirs) = (0, Vec::new());
     for entry in fs::read_dir(root).into_iter().flatten().flatten() {
         match size_entry(&entry, dev, on_disk) {
             SizeEntry::File(n) => total += n,
@@ -498,6 +509,72 @@ pub fn folder_size_with(path: String, on_disk: bool) -> u64 {
         }
     }
     total + pool.install(|| dirs.par_iter().map(|d| size_walk(d, dev, on_disk)).sum::<u64>())
+}
+
+/// The size of the next few hundred items of `folder`, its folders to go into added to `dirs`;
+/// None when there are no more. One call reads them all, where `size_entry` needs one or two
+/// for each file.
+fn size_batch(
+    path: &Path, folder: &fs::File, dev: u64, on_disk: Option<&clones::Seen>, dirs: &mut Vec<PathBuf>,
+) -> std::io::Result<Option<u64>> {
+    use diskusage::*;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+    /// From `<sys/stat.h>`: a folder of the system disk that is one of the Data volume (/Users).
+    const SF_FIRMLINK: u32 = 0x0080_0000;
+    let mut want = AttrList {
+        bitmapcount: 5,
+        reserved: 0,
+        commonattr: CMN_RETURNED_ATTRS | CMN_ERROR | CMN_NAME | CMN_OBJTYPE | CMN_FLAGS | CMN_FILEID,
+        volattr: 0,
+        dirattr: DIR_MOUNTSTATUS,
+        fileattr: FILE_LINKCOUNT | FILE_ALLOCSIZE | FILE_DATALENGTH,
+        forkattr: if on_disk.is_some() { clones::CMNEXT_CLONEID | clones::CMNEXT_CLONE_REFCNT } else { 0 },
+    };
+    let mut total = 0u64;
+    let more = next_batch(folder, &mut want, clones::FSOPT_ATTR_CMN_EXTENDED.into(), |e| {
+        if e.error != 0 {
+            return;
+        }
+        if e.kind == VREG {
+            total += on_disk.map_or(e.bytes, |seen| seen.listed_size_on_disk(path, &e));
+        } else if e.kind == VDIR && e.flags & SF_DATALESS == 0 {
+            let dir = path.join(std::ffi::OsStr::from_bytes(e.name));
+            // the attributes of a mount point are those of the folder under it: ask for its disk
+            let same_disk = e.mount_status == 0 && e.flags & SF_FIRMLINK == 0;
+            if same_disk || fs::symlink_metadata(&dir).is_ok_and(|m| m.dev() == dev) {
+                dirs.push(dir);
+            }
+        }
+    })?;
+    Ok(more.then_some(total))
+}
+
+/// `size_walk` with bulk listings. A level keeps only the folders of its last batch, so the
+/// memory stays small here too, whatever a folder holds.
+fn size_walk_bulk(dir: &Path, dev: u64, on_disk: Option<&clones::Seen>) -> u64 {
+    struct Level {
+        path: PathBuf,
+        folder: fs::File,
+        dirs: Vec<PathBuf>,
+    }
+    let open = |path: PathBuf| fs::File::open(&path).ok().map(|folder| Level { path, folder, dirs: Vec::new() });
+    let mut total = 0u64;
+    let mut stack: Vec<Level> = open(dir.to_path_buf()).into_iter().collect();
+    while let Some(top) = stack.last_mut() {
+        if let Some(below) = top.dirs.pop() {
+            stack.extend(open(below));
+            continue;
+        }
+        match size_batch(&top.path, &top.folder, dev, on_disk, &mut top.dirs) {
+            Ok(Some(n)) => total += n,
+            // the end, or a folder that can't be read
+            _ => {
+                stack.pop();
+            }
+        }
+    }
+    total
 }
 
 enum SizeEntry {
@@ -598,6 +675,32 @@ mod folder_size_tests {
         std::os::unix::fs::symlink(&d, d.join("a/b/loop")).unwrap();
         assert_eq!(super::folder_size(d.display().to_string()), 1500);
         assert!(super::folder_size_with(d.display().to_string(), true) >= 1500);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn bulk_listings_count_what_lstat_counts() {
+        use std::os::unix::fs::MetadataExt;
+        let d = std::env::temp_dir().join(format!("rf-mac-size-bulk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        // enough folders and files for more than one call, folders below among them
+        for n in 0..1_500 {
+            std::fs::create_dir_all(d.join(format!("wide/a rather long folder name, number {n}"))).unwrap();
+            std::fs::write(d.join(format!("wide/a rather long folder name, number {n}/file")), vec![1u8; n]).unwrap();
+            std::fs::write(d.join(format!("wide/a rather long file name, number {n}")), vec![1u8; n % 7 * 1000]).unwrap();
+        }
+        let file = |name: &str, bytes: usize| std::fs::write(d.join("wide").join(name), vec![1u8; bytes]).unwrap();
+        file("forked", 1);
+        file("forked/..namedfork/rsrc", 100_000);
+        file("plain", 200_000);
+        // a hole, and a file macOS keeps compressed
+        std::fs::File::create(d.join("wide/hole")).unwrap().set_len(5_000_000).unwrap();
+        assert!(std::process::Command::new("/usr/bin/ditto").arg("--hfsCompression").arg(d.join("wide/plain")).arg(d.join("wide/packed")).status().unwrap().success());
+        std::os::unix::fs::symlink("/usr", d.join("wide/link")).unwrap();
+        let dev = std::fs::metadata(&d).unwrap().dev();
+        assert_eq!(super::size_walk_bulk(&d, dev, None), super::size_walk(&d, dev, None));
+        let seen = || super::clones::Seen::default();
+        assert_eq!(super::size_walk_bulk(&d, dev, Some(&seen())), super::size_walk(&d, dev, Some(&seen())));
         let _ = std::fs::remove_dir_all(&d);
     }
 
