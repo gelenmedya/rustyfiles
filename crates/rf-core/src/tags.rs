@@ -68,7 +68,24 @@ impl Default for TagStore {
 /// (lower case, backslashes, no verbatim prefix, no trailing separator), so one file reached by
 /// two spellings is one item and a delete takes it off every tag it has (issue 2187).
 fn key(p: &Path) -> String {
+    #[cfg(target_os = "linux")]
+    {
+        let s = p.to_string_lossy();
+        if s.starts_with('/') {
+            let keep = s.trim_end_matches('/').len();
+            return if keep == 0 { "/".to_string() } else { s[..keep].to_string() };
+        }
+    }
     crate::navtree::norm(p)
+}
+
+fn child_prefix(k: &str) -> String {
+    let sep = if cfg!(target_os = "linux") && k.starts_with('/') { '/' } else { '\\' };
+    let mut under = k.to_string();
+    if !under.ends_with(sep) {
+        under.push(sep);
+    }
+    under
 }
 
 impl TagStore {
@@ -201,12 +218,10 @@ impl TagStore {
     /// The tagged items that lie directly in `dir` (not deeper), without looking at the others: for a list that wants to know what
     /// its tag column will show. `dir` in any letter case, with or without a trailing separator.
     pub fn tagged_in(&self, dir: &Path) -> impl Iterator<Item = &Tagged> + '_ {
-        let mut prefix = key(dir);
-        if !prefix.ends_with('\\') {
-            prefix.push('\\');
-        }
+        let prefix = child_prefix(&key(dir));
+        let sep = if cfg!(target_os = "linux") && prefix.starts_with('/') { '/' } else { '\\' };
         let n = prefix.len();
-        self.items.range(prefix.clone()..).take_while(move |(k, _)| k.starts_with(&prefix)).filter(move |(k, _)| !k[n..].contains('\\')).map(|(_, v)| v)
+        self.items.range(prefix.clone()..).take_while(move |(k, _)| k.starts_with(&prefix)).filter(move |(k, _)| !k[n..].contains(sep)).map(|(_, v)| v)
     }
 
     /// Every tagged path.
@@ -221,10 +236,7 @@ impl TagStore {
     /// Whether `p` itself or anything under it carries a tag (any letter case).
     pub fn holds(&self, p: &Path) -> bool {
         let k = key(p);
-        let mut under = k.clone();
-        if !under.ends_with('\\') {
-            under.push('\\');
-        }
+        let under = child_prefix(&k);
         self.items.contains_key(&k) || self.items.range(under.clone()..).next().is_some_and(|(key, _)| key.starts_with(&under))
     }
 
@@ -233,10 +245,7 @@ impl TagStore {
     pub fn forget(&mut self, paths: &[PathBuf]) {
         for p in paths {
             let k = key(p);
-            let mut under = k.clone();
-            if !under.ends_with('\\') {
-                under.push('\\');
-            }
+            let under = child_prefix(&k);
             self.items.remove(&k);
             let inside: Vec<String> = self.items.range(under.clone()..).take_while(|(key, _)| key.starts_with(&under)).map(|(key, _)| key.clone()).collect();
             for key in inside {
