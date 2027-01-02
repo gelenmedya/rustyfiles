@@ -1,0 +1,668 @@
+## 8BitDo
+8BitDo Pro 2 | gamepad | 2dc8:6003 | gamepad | 8bitdo
+8BitDo Pro 3 | gamepad | 2dc8:6009 | gamepad | 8bitdo
+8BitDo Ultimate 2 Wireless | gamepad | 2dc8:6012 | gamepad | 8bitdo
+
+## AJAZZ
+AJAZZ AJ159 NearLink | mouse | 7768:6425,6426,642e,6d25,6d26,6d2e | page:0xffb2 | query via=output rid=00 send=060501 level=13x1 expect=0:06,1:05
+AJAZZ AJ179 V2 | mouse | 248a:5c2e,5d2e,5e2e | vendor | query via=output rid=00 send=0010 level=13x1 expect=0:10
+AJAZZ AJ179 V2 | mouse | 249a:5c2f | vendor | query via=output rid=00 send=0010 level=13x1 expect=0:10
+AJAZZ AJ200 (NL AI) | mouse | 363c:ed00,ed05,ed08,ed0a,ed0c,ed1c,ed1e,ed26,fc08,fc0a,fc0c,fc1c,fc1e,fc26 | page:0xffa0/0x2 | query via=output rid=00 send=0b13 level=18x1 expect=0:0b,1:13,3:00
+AJAZZ AK108 V2 | keyboard | 1a2c:a143 | page:0xff02/0x2 | query via=output rid=00 send=00aa55cc330e level=5x1 expect=0:aa,1:55,2:cc,3:33,4:0e
+AJAZZ AK820 | keyboard | 1a2c:a128 | page:0xff02/0x2 | query via=output rid=00 send=00aa55cc330e level=5x1 expect=0:aa,1:55,2:cc,3:33,4:0e
+AJAZZ AK820 MAX | keyboard | 1a2c:a036,a206,a207,a208 | page:0xff02/0x2 | query via=output rid=00 send=00aa55cc330e level=5x1 expect=0:aa,1:55,2:cc,3:33,4:0e
+AJAZZ AK820 MAX, AULA F87 Pro (SONiX 2.4G receiver) | keyboard | 0c45:fefc,fefd | page:0xff80/0x1 | query via=output rid=00 send=00aa1018 level=25x1 expect=0:55,1:10,3:00,4:00
+AJAZZ mouse (SONiX receiver) | mouse | 0c45:fef8 | page:0xff68 | query via=output rid=00 send=00aaa03800000001 level=25x1 expect=0:55,1:a0
+AJAZZ mouse (SONiX) | mouse | 0c45:fb00,fb01 | page:0xff68 | query via=output rid=00 send=00aaa03800000001 level=25x1 expect=0:55,1:a0
+AJAZZ, AULA, Epomaker keyboards (SONiX) | keyboard | 0c45:8009,800a,800d,800f,8029,8033,8039,8043,8044,8045,8046,8049,8050,8051,8052,8053,8054,8070,8099,809b,80a0,80b0,80b1,80b2 | page:0xff68 | query via=output rid=00 send=00aa103000000001 level=25x1 expect=0:55,1:10,3:00,4:00
+AJAZZ, Epomaker, GANSS keyboards (SONiX 2.4G receiver) | keyboard | 0c45:fefa | page:0xff68/0x61 | query via=output rid=00 send=00aa1018 level=25x1 expect=0:55,1:10,3:00,4:00 first=00aa103000000001
+
+## Akko
+Akko 2.4G receiver | keyboard | 25a7:2420 | page:0x0001/0x6 | query via=feature rid=00 send=00fb level=1x1 expect=0:01,2:00 first=00fd
+Akko Verge S9 Ultra | headset | 36eb:1087 | vendor | query via=output rid=00 send=02120100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007112 level=4x1 expect=0:02,1:12,2:01,3:00 first=02100100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000004b43
+
+## Alienware
+Alienware AW610M | mouse | 0461:4e9d,4ec0 | page:0xff00/0x1 | query via=output rid=00 send=00c00a level=10x1 expect=0:c0,1:0a
+Alienware AW620M | mouse | 413c:302d,302e | page:0xff00/0x1 | query via=output rid=00 send=00c00a level=10x1 expect=0:c0,1:0a
+Alienware AW720M | mouse | 413c:3029 | page:0xff00/0x1 | query via=output rid=00 send=00c00a level=5x1 expect=0:c0,1:0a
+Alienware Pro Wireless Keyboard | keyboard | 413c:211d | page:0xff00/0x1 | query via=feature-input rid=00 send=000ea1 level=3x1 expect=0:00,1:0e,2:a1
+
+## Astro
+Astro A50 Gen 3 | headset | 9886:0014,0015,0018,001d,0026 | page:0xff32/0x74 | query via=output rid=00 send=02720101 level=17x1 expect=0:02,1:02,15:02,16:04 first=0254/027c
+Astro A50 Gen 4 | headset | 9886:002a,002c,002d | page:0xff32/0x74 | query via=output rid=00 send=027c level=3x1 expect=0:02,1:02 first=0254
+Astro A50 Gen 5, A50 X | headset | 046d:0b0b,0b1c | page:0xff32 | query via=output rid=00 send=020c0300060c level=6x1 expect=0:02,1:0c,4:06
+
+## ASUS
+ASUS MD200 | mouse | 0b05:1a24 | page:0xff01 | query via=output rid=00 send=001207 level=5x1 expect=0:03,1:12,2:07
+ASUS ProArt Keyboard KD300 | keyboard | 0b05:1d45 | page:0xff00/0x1 | query via=output rid=00 send=001201 level=5x1 expect=0:12,1:01
+ASUS ProArt MD301 | mouse | 0b05:1cd3,1cd5 | page:0xff01 | query via=output rid=00 send=001207 level=5x1 expect=0:03,1:12,2:07
+ASUS ROG Azoth 96 HE | keyboard | 0b05:1c10 | page:0xff00/0x1 | query via=output rid=00 send=001201 level=5x1 expect=0:12,1:01
+ASUS ROG Azoth Extreme Edition 20 | keyboard | 0b05:1da2 | page:0xff00/0x1 | query via=output rid=00 send=001201 level=5x1 expect=0:12,1:01
+ASUS ROG Azoth II | keyboard | 0b05:1d9e,1da0 | page:0xff00/0x1 | query via=output rid=00 send=001201 level=5x1 expect=0:12,1:01
+ASUS ROG Cetra Open Wireless | headset | 0b05:1cac,1d18 | page:0xff00/0x1 | query via=output rid=00 send=cc1212 level=5x1 expect=0:cc,1:12,2:12
+ASUS ROG Cetra SpeedNova | headset | 0b05:1ad3 | page:0xff00/0x1 | query via=output rid=00 send=cc1207 level=6x1 expect=0:cc,1:12,2:07
+ASUS ROG Chakram | mouse | 0b05:18e3,18e5 | page:0xff01 | query via=output rid=00 send=001207 level=5x25 expect=0:03,1:12,2:07
+ASUS ROG Chakram II | mouse | 0b05:1dc0,1dc2 | page:0xff01 | query via=output rid=00 send=001207 level=5x1 expect=0:03,1:12,2:07
+ASUS ROG Chakram X | mouse | 0b05:1a18,1a1a | page:0xff01 | query via=output rid=00 send=001207 level=5x1 expect=0:03,1:12,2:07
+ASUS ROG Claymore II, Azoth, Strix Scope | keyboard | 0b05:196b,1a07,1a83,1a85,1aae,1b3f,1b78,1c24,1c25,1cef | page:0xff00/0x1 | query via=output rid=00 send=001201 level=5x1 expect=0:12,1:01
+ASUS ROG Delta II X | headset | 0b05:1de5 | page:0xff00/0x1 | query via=output rid=00 send=cc1212 level=5x1 expect=0:cc,1:12,2:12
+ASUS ROG Delta II, Pelta | headset | 0b05:1afa,1b82,1b84,1d41,1e1b,1e1d,1e6b | page:0xff00/0x1 | query via=output rid=00 send=cc1207 level=6x1 expect=0:cc,1:12,2:07
+ASUS ROG Falcata | keyboard | 0b05:1c2f | page:0xff00/0x1 | query via=output rid=00 send=001201 level=5x1 expect=0:12,1:01
+ASUS ROG Falchion | keyboard | 0b05:193c,193e,1b04 | page:0xff00/0x1 | query via=output rid=00 send=001201 level=10x1 expect=0:12,1:01
+ASUS ROG Falchion Ace HE | keyboard | 0b05:1def,1df1,1e3b,1e3d | page:0xff00/0x1 | query via=output rid=00 send=001201 level=5x1 expect=0:12,1:01
+ASUS ROG Falchion Ace TKL HE | keyboard | 0b05:1e03,1e05,1e3f,1e41 | page:0xff00/0x1 | query via=output rid=00 send=001201 level=5x1 expect=0:12,1:01
+ASUS ROG Gladius II Wireless | mouse | 0b05:18a0 | page:0xff01 | query via=output rid=00 send=001207 level=5x25 expect=0:03,1:12,2:07
+ASUS ROG Gladius III AimPoint | mouse | 0b05:1a70,1a72 | page:0xff01 | query via=output rid=00 send=001207 level=5x1 expect=0:03,1:12,2:07
+ASUS ROG Gladius III AimPoint EVA-02 | mouse | 0b05:1b0a,1b0c | page:0xff01 | query via=output rid=00 send=001207 level=5x1 expect=0:03,1:12,2:07
+ASUS ROG Gladius III Wireless | mouse | 0b05:197d,197f | page:0xff01 | query via=output rid=00 send=001207 level=5x1 expect=0:03,1:12,2:07
+ASUS ROG Gladius IV Ace | mouse | 0b05:1db0,1dbf | page:0xff01 | query via=output rid=00 send=001207 level=5x1 expect=0:03,1:12,2:07
+ASUS ROG Gladius IV Ace Max | mouse | 0b05:1e4e,1e4f | page:0xff01 | query via=output rid=00 send=001207 level=5x1 expect=0:03,1:12,2:07
+ASUS ROG Harpe Ace Aim Lab Edition | mouse | 0b05:1a92,1a94 | page:0xff01 | query via=output rid=00 send=001207 level=5x1 expect=0:03,1:12,2:07
+ASUS ROG Harpe Ace Extreme | mouse | 0b05:1b67 | page:0xff01 | query via=output rid=00 send=001207 level=5x1 expect=0:03,1:12,2:07
+ASUS ROG Harpe Ace Mini | mouse | 0b05:1b63 | page:0xff01 | query via=output rid=00 send=001207 level=5x1 expect=0:03,1:12,2:07
+ASUS ROG Harpe II Ace | mouse | 0b05:1c69 | page:0xff01 | query via=output rid=00 send=001207 level=5x1 expect=0:03,1:12,2:07
+ASUS ROG Harpe II Ace (receiver) | mouse | 0b05:1ad0 | page:0xff01 | query via=output rid=00 send=031207 level=5x1 expect=0:03,1:12,2:07
+ASUS ROG Harpe II Ace Mini | mouse | 0b05:1e2f,1e32 | page:0xff01 | query via=output rid=00 send=001207 level=5x1 expect=0:03,1:12,2:07
+ASUS ROG Harpe II Ace Mini Demon1 Edition | mouse | 0b05:1e51,1e52 | page:0xff01 | query via=output rid=00 send=001207 level=5x1 expect=0:03,1:12,2:07
+ASUS ROG Harpe II Ace PBZ Edition | mouse | 0b05:1e4a,1e4b | page:0xff01 | query via=output rid=00 send=001207 level=5x1 expect=0:03,1:12,2:07
+ASUS ROG Harpe II Extreme Edition 20 | mouse | 0b05:1d7a | page:0xff01 | query via=output rid=00 send=001207 level=5x1 expect=0:03,1:12,2:07
+ASUS ROG Keris II Ace | mouse | 0b05:1b16 | page:0xff01 | query via=output rid=00 send=001207 level=5x1 expect=0:03,1:12,2:07
+ASUS ROG Keris II Origin | mouse | 0b05:1c0c,1d4c | page:0xff01 | query via=output rid=00 send=001207 level=5x1 expect=0:03,1:12,2:07
+ASUS ROG Keris Wireless | mouse | 0b05:195e,1960 | page:0xff01 | query via=output rid=00 send=001207 level=5x25 expect=0:03,1:12,2:07
+ASUS ROG Keris Wireless AimPoint | mouse | 0b05:1a66,1a68 | page:0xff01 | query via=output rid=00 send=001207 level=5x1 expect=0:03,1:12,2:07
+ASUS ROG Keris Wireless EVA Edition | mouse | 0b05:1a57,1a59 | page:0xff01 | query via=output rid=00 send=001207 level=5x25 expect=0:03,1:12,2:07
+ASUS ROG Pugio II | mouse | 0b05:1906,1908 | page:0xff01 | query via=output rid=00 send=001207 level=5x25 expect=0:03,1:12,2:07
+ASUS ROG Raikiri II | gamepad | 0b05:1c91,1c92 | page:0xff03/0x1 | query via=output rid=00 send=b01204 level=5x1 expect=0:b0,1:12,2:04
+ASUS ROG Spatha X | mouse | 0b05:1977,1979 | page:0xff01 | query via=output rid=00 send=001207 level=5x1 expect=0:03,1:12,2:07
+ASUS ROG Spatha X 65K | mouse | 0b05:1dde,1de0 | page:0xff01 | query via=output rid=00 send=001207 level=5x1 expect=0:03,1:12,2:07
+ASUS ROG Strix Carry | mouse | 0b05:18b4 | vendor | query via=output rid=00 send=001207 level=6x25 expect=0:12,1:07
+ASUS ROG Strix Impact II Wireless | mouse | 0b05:1949 | page:0xff01 | query via=output rid=00 send=001207 level=5x25 expect=0:03,1:12,2:07
+ASUS ROG Strix Morph 96 | keyboard | 0b05:1ce8,1e0a,1e5b | page:0xff00/0x1 | query via=output rid=00 send=001201 level=5x1 expect=0:12,1:01
+ASUS TUF Gaming M4 Wireless | mouse | 0b05:19f4 | page:0xff01 | query via=output rid=00 send=001207 level=5x1 expect=0:03,1:12,2:07
+ASUS TUF Gaming Mini Miku Edition | mouse | 0b05:1c56,1c57 | page:0xff01 | query via=output rid=00 send=001207 level=5x1 expect=0:03,1:12,2:07
+ASUS TX Gaming Mouse | mouse | 0b05:1a8d | page:0xff01 | query via=output rid=00 send=001207 level=5x1 expect=0:03,1:12,2:07
+ASUS TX Gaming Mouse Mini | mouse | 0b05:1af3,1af5 | page:0xff01 | query via=output rid=00 send=001207 level=5x1 expect=0:03,1:12,2:07
+ASUS TX75 Analog | keyboard | 0b05:1d68,1d6a | page:0xff00/0x1 | query via=output rid=00 send=001201 level=5x1 expect=0:12,1:01
+
+## ATK
+ATK A87 PRO, A98, A98 Pro | keyboard | 373b:111e,114d,1151 | page:0xff60/0x61 | query via=output rid=00 send=00029624 level=3x1 expect=0:02,1:96,2:24
+ATK A87 PRO, A98, A98 Pro | keyboard | 373b:111f,114e,1152 | page:0xff60/0x61 | query via=output rid=00 send=00029624 level=3x1 expect=0:02,1:96,2:24 first=00aafd
+ATK A9 PRO MAX (Hechi) | mouse | 373b:1147,1148,1196 | page:0xffa0/0x2 | query via=output rid=00 send=0b13 level=18x1 expect=0:0b,1:13 first=0b14
+ATK Duckbill ELITE (Waizowl) | mouse | 373b:1282,1283 | page:0xff02/0x2 | query via=feature rid=02 send=020e8101 level=5x1 expect=0:02,3:01
+ATK Neptune N9 V2 | headset | 373b:1261,1262,12d3,12d4,12d5,12d6 | page:0xff90/0x1 | query via=output rid=00 send=556501 level=2x1 expect=0:55,1:65
+ATK V75X Ultra | keyboard | 373b:1247,124b | page:0xff60/0x61 | query via=output rid=00 send=0987000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000006e level=7x1 expect=0:09,1:87,2:00,4:01,5:00
+ATK X1 NearLink | mouse | 373b:108b,1156,1179,11b5 | page:0xffb2 | query via=output rid=00 send=0401001a level=8x1 expect=1:01,2:00
+ATK X1 NearLink | mouse | 373b:108c | page:0xffb2 | query via=output rid=00 send=0501001a level=8x1 expect=1:01,2:00
+ATK YOGO 75 | keyboard | 373b:119b,119c | page:0xff60/0x61 | query via=output rid=00 send=00aa3000000002 level=8x1 expect=0:aa,5:02,6:00 first=00aa1000000001
+ATK YOGO 75 PRO (dongle) | keyboard | 373b:11ff,1200 | page:0xff60/0x61 | query via=output rid=00 send=00aa3000000002 level=8x1 expect=0:aa,5:02,6:00 first=00aa1000000001
+
+## Attack
+Attack Shark X3 Air, R1 PRO | mouse | 1a86:fa60,fab1,fab2 | vendor | query via=listen rid=00 send=- level=4x1 expect=0:03,1:51
+Attack Shark X98 | keyboard | 1a2c:a034 | page:0xff02/0x2 | query via=output rid=00 send=00aa55cc330e level=5x1 expect=0:aa,1:55,2:cc,3:33,4:0e
+
+## Audeze
+Audeze Maxwell | headset | 3329:4b18,4b19 | page:ff13 | maxwell
+Audeze Maxwell 2 | headset | 3329:4b28,4b29,4ba9 | page:ff13 | maxwell
+
+## AULA
+AULA A700 | headset | 38a6:0001,001f | page:0xff90/0x1 | query via=output rid=00 send=556501 level=2x1 expect=0:55,1:65
+AULA A9 | headset | 38a6:001d | page:0xff90/0x1 | query via=output rid=00 send=5565 level=2x1 expect=0:55,1:65
+AULA Era75 | keyboard | 6d67:0784 | page:0xff60/0x61 | query via=output rid=00 send=00511600000000b538 level=8x1 expect=0:51,1:16,2:00
+AULA Era75 (dongle) | keyboard | 6d66:0784 | page:0xff60/0x61 | query via=output rid=00 send=00511600000000b538 level=8x1 expect=0:51,1:16,2:00
+AULA F68 | keyboard | 258a:019d | page:0xff00/0x1 | query via=feature rid=06 send=06870000010002 level=8x1 expect=0:06
+AULA keyboards | keyboard | 38a6:2710,2711,2712,271a,2729,2736,2737,2738,2739,273a,273b,273f,2742,2746,2747,2748,2749,2758,275a,275c,275d,275e,2768,276d,2908 | page:0xff68/0x61 | query via=output rid=00 send=00aa103000000001 level=25x1 expect=0:55,1:10,3:00,4:00
+AULA mice | mouse | 38a6:28e7,28e8,28f7,28fb,28ff,2ee0,2ee2,2ee6,2eee,2ef2,2ef4,2ef6,2ef8,2efa,2efc,2efe,2f08,2f0a,2f0c,2f0e,2f10,2f14,2f18,2f1e,2f20,2f22 | page:0xffa8/0x2 | query via=output rid=00 send=0b81 level=18x1 expect=0:0b,1:81
+AULA mice (AULA Receiver) | mouse | 38a6:28e9,28f9,28fd,2ee4,2ee8,2f04,2f1a | page:0xffa8/0x2 | query via=output rid=00 send=0b81 level=18x1 expect=0:0b,1:81
+AULA MINI60 HE | keyboard | 0c45:8032 | page:0xff68 | query via=output rid=00 send=00aa103000000001 level=25x1 expect=0:55,1:10,3:00,4:00
+AULA SC580SE | mouse | 248d:5b5e,5b5f | page:0xff00/0x1 | query via=feature rid=0c send=0c01200001 level=18x1 expect=0:0c,2:20,3:00
+AULA V3 Ultra B | mouse | 384c:1258,2262 | page:0xffa8/0x2 | query via=output rid=00 send=0b81 level=18x1 expect=0:0b,1:81
+
+## BEITONG
+BEITONG BTP-KP70A | gamepad | 20bc:5130 | page:0x00ff/0x3 | query via=output rid=00 send=0215 level=2x1 expect=0:02,1:15
+BEITONG KP and C controllers | gamepad | 20bc:512f,5133,5134,5149,514a,5150,5151,5152,5153,5158,5159,515b,515c,515f,5160,5163,5164,5165,5166,516d,516e,516f,5170,5173,5174,518a,518b,518c,518d,5190,5191,5194,5195,519b,519c,519d,519e,5350 | page:0x00ff/0x3 | query via=output rid=00 send=0215 level=2x1 expect=0:02,1:15
+BEITONG KP20A, KP40 | gamepad | 20bc:5125,5126,5127,5128,5145,5146,5154,5155,515d,515e,5169,516a | page:0x00ff/0x3 | query via=output rid=00 send=02ad level=2x1 expect=0:02,1:15
+BEITONG Pangu | gamepad | 20bc:5161,5162 | page:0x00ff | query via=output rid=00 send=0215 level=2x1 expect=0:02,1:15
+
+## BenQ
+BenQ ZOWIE EC-CW | mouse | 04a5:8005,8006 | page:0x00ff | query via=output rid=00 send=00a503 level=2x1 expect=3:ec
+
+## Cooler
+Cooler Master MM712, MM731 | mouse | 2516:0167,0169,01b7 | page:0xff0a | query via=output rid=00 send=004681 level=10x1 expect=0:47,1:81
+
+## Corsair
+Corsair Void | headset | 1b1c:0a14,0a16,0a17,0a1a,0a1d,0a2b,0a38,0a4f,0a51,0a52,0a55,0a56,0a75,1b23,1b27,1b29,1b2a | vendor | corsair-void
+Corsair Void and Virtuoso | headset | 1b1c:1b1c | page:0xffc5/0x1 | query via=output rid=00 send=c964 level=2x1 expect=0:64
+
+## CROCIRIS
+CROCIRIS X7 | mouse | 36f9:aa20 | page:0xff0a/0x1 | query via=output rid=00 send=00aa12 level=5x1 expect=0:55,1:12,7:01
+
+## Dark
+Dark Project HS5 V2 | headset | 10d6:b011 | page:0xff90/0x1 | query via=output rid=00 send=556501 level=3x1 expect=0:55,1:65,2:01
+
+## DARKRIM
+DARKRIM SHADOW | headset | 3654:6901 | page:0xff02/0x2 | query via=output rid=00 send=00fe031000010001020001009b15 level=11x1 expect=0:fe,1:03,2:10,4:02
+
+## Darmoshark
+Darmoshark 8K receiver | mouse | 1915:0801,0805 | page:0xff0a/0x1 | query via=output rid=00 send=000100810100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001e level=6x1 expect=0:01,3:01
+Darmoshark M3 XS Pro | mouse | 1915:073c | page:0xff0a/0x1 | query via=output rid=00 send=000100810100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001e level=6x1 expect=0:01,3:01
+Darmoshark mice | mouse | 1915:0722,072d,0733,0735,0736,0737,0738,073a,073d,073e,073f,0740,0744,0745,0749,0802,0803,0806,0807,0808,0809,080a,0811,0812,0814,0815,0816,0817,0818,0819 | page:0xff0a/0x1 | query via=output rid=00 send=000100810100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001e level=6x1 expect=0:01,3:01
+Darmoshark receiver | mouse | 1915:0723,0725,0734 | page:0xff0a/0x1 | query via=output rid=00 send=00410081010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000de level=6x1 expect=0:01,3:01
+
+## Delux
+Delux M800 Pro | mouse | 248a:5b2e,5b2f | page:0xff00/0x1 | query via=feature rid=0c send=0c01200001 level=18x1 expect=0:0c,2:20
+
+## ENDORFY
+ENDORFY Viro Wireless | headset | 3738:0072,00ee,00f0 | page:0xff13/0x1 | query via=output rid=00 send=556501 level=2x1 expect=0:55,1:65
+
+## EVGA
+EVGA X20 | mouse | 3842:2402 | page:0xffff | query via=feature rid=00 send=00000002020083 level=8x1 expect=1:a1
+EVGA X20 | mouse | 3842:2420 | page:0xffff | query via=feature rid=00 send=00000000020083 level=8x1 expect=1:a1
+
+## EWEADN
+EWEADN DK87 / DK68 / DK75 / T75 (2.4 GHz receiver) | keyboard | 056d:c077 | page:0xff87 | query via=output rid=00 send=061f00001938 level=8x1 expect=0:06,1:1f,2:00
+
+## Fantech
+Fantech KANATA WIRELESS WG9RD | mouse | b6a4:40a0 | page:0xff01/0x1 | query via=feature rid=06 send=060000810200000003 level=10x1 expect=0:06,3:81,5:00
+
+## FIFINE
+FIFINE HT6 | headset | 3142:00c3 | page:0xff90/0x1 | query via=output rid=00 send=556501 level=2x1 expect=0:55,1:65
+
+## Flydigi
+Flydigi Apex 5 | gamepad | 37d7:2501 | page:ffa0 | flydigi
+Flydigi Apex 6 | gamepad | 37d7:2502 | page:0xffa0/0x1 | flydigi-tenths
+Flydigi Direwolf 4 | gamepad | 37d7:2414,2601 | page:0xffa0/0x1 | flydigi-plain
+Flydigi Vader | gamepad | 37d7:2401 | page:0xffa0/0x1 | flydigi-plain
+
+## Fractal
+Fractal Design Scape | headset | 36bc:0001 | page:0xff00/0x1 | query via=output rid=00 send=02f121 level=15x1 expect=0:02,1:f1,2:21,3:00,19:01
+Fractal Design Scape | headset | 36bc:2001 | page:0xff00/0x1 | query via=output rid=00 send=02f121 level=15x1 expect=0:02,1:f1,2:21,3:00
+
+## G-Wolves
+G-Wolves Fenrir Pro | mouse | 33e4:3608,3617 | page:0xffff | query via=feature rid=00 send=00000002020083 level=8x1 expect=4:02,6:83
+G-Wolves HSK Pro 2.0 | mouse | 33e4:6808,6817 | page:0xffff | query via=feature rid=00 send=00000002020083 level=8x1 expect=4:02,6:83
+G-Wolves HTM Plus | mouse | 33e4:3808 | page:0xffff | query via=feature rid=00 send=00000002020083 level=8x1 expect=4:02,6:83
+G-Wolves HTXU | mouse | 33e4:5608,5617 | page:0xffff | query via=feature rid=00 send=00000002020083 level=8x1 expect=4:02,6:83
+G-Wolves mouse (8K receiver) | mouse | 33e4:3817 | page:0xffff | query via=feature rid=00 send=00000002020083 level=8x1 expect=4:02,6:83
+
+## GamePower
+GamePower ULTIMA | headset | 0600:036c | page:0xff02/0x2 | query via=output rid=00 send=556501 level=2x1 expect=0:55,1:65
+
+## GameSir
+GameSir Cyclone 3, Nova 3 S | gamepad | 3537:10e8,10e9,10ed,10ef | page:0xff7a | query via=output rid=00 send=0020000424 level=21x1 expect=0:20,1:00,2:23
+GameSir Super Nova | gamepad | 3537:100e,103e,1050 | page:0xffa0/0x1 | query via=output rid=00 send=07030a01 level=13x1 expect=0:06,2:0a,3:01
+
+## GANSS
+GANSS GS3075T | keyboard | 0c45:fefe | page:0xff60/0x61 | query via=output rid=00 send=00aa1018 level=26x1 expect=0:00,1:55,2:10,3:18
+
+## Gigabyte
+Gigabyte AORUS M10 | mouse | 0414:7a67,7a68,7a73,7a75 | page:0xff90 | query via=feature rid=00 send=0030 level=2x1 expect=1:30
+
+## HATOR
+HATOR Hypergang 3 EVO, Hyperpunk 3 EVO, Phoenix 3 | headset | 379a:6008,6308,6311,6608,6611 | page:0xff05/0x1 | query via=output rid=00 send=cdee80000600ff0102fe07aa level=10x1 expect=0:ce,1:ea,6:ff,9:07 first=cd07aa5acc80510102
+
+## HECATE
+HECATE G2 MAX | headset | 35bb:a238 | vendor | query via=output rid=00 send=e035bb01 level=6x1 expect=0:e0,1:35,2:bb,4:00
+HECATE G2 MAX | headset | 35bb:a239 | vendor | query via=output rid=00 send=d035bb01 level=6x1 expect=0:d0,1:35,2:bb,4:00,5:01
+HECATE G3 Max | headset | 35bb:a225,a22a | vendor | query via=output rid=00 send=e035bb01 level=6x1 expect=0:e0,1:35,2:bb,4:00
+HECATE G3 Max | headset | 35bb:a226,a22b | vendor | query via=output rid=00 send=d035bb01 level=6x1 expect=0:d0,1:35,2:bb,4:00
+HECATE G4 MAX | headset | 35bb:a22c,a22d | vendor | query via=output rid=00 send=d035bb01 level=6x1 expect=0:d0,1:35,2:bb,4:00,5:01
+HECATE G5 Max | headset | 35bb:a00b | vendor | query via=output rid=00 send=d035bb01 level=6x1 expect=0:d0,1:35,2:bb,4:00,5:01
+HECATE G5 Max | headset | 35bb:a211,a229,a23e | vendor | query via=output rid=00 send=e035bb01 level=6x1 expect=0:e0,1:35,2:bb,4:00
+HECATE G5 Max (dock base) | headset | 35bb:a228 | vendor | query via=output rid=00 send=d035bb01 level=6x1 expect=0:d0,1:35,2:bb,4:00,5:01
+HECATE G5 MAX v2 | headset | 35bb:a23f | vendor | query via=output rid=00 send=d035bb01 level=6x1 expect=0:d0,1:35,2:bb,4:00,5:01
+HECATE G5M PRO Dual 8K | mouse | 35bb:d3f8,d3f9 | page:0xffa0/0x2 | query via=output rid=00 send=a002 level=29x1 expect=0:a1,1:02,27:25,31:26
+HECATE GX03 Ultra, GX05 Master | headset | 35bb:a217,a221 | vendor | query via=output rid=00 send=d035bb01 level=6x1 expect=0:d0,1:35,2:bb,5:01
+
+## Hitscan
+Hitscan Hyperlight | mouse | 3770:0136,0194,0300 | page:0xffff | query via=feature rid=00 send=00000002020083 level=8x1 expect=4:02,6:83
+
+## Hollyland
+Hollyland Lark A1 | headset | 3547:0407 | vendor | query via=feature rid=05 send=0503aadd1f0000ef level=9x1 expect=0:05,2:bb,3:dd,4:1f
+Hollyland Lark M2 | headset | 3547:0007,0008 | page:0xff90/0x1 | query via=output rid=00 send=55aadd1040000027 level=9x1 expect=0:55,1:bb,2:dd,3:10,4:80
+
+## HUAWEI
+HUAWEI CD28-S (NearLink receiver) | mouse | 12d1:10db | page:0xffb3/0x1 | query via=output rid=00 send=0520001a06 level=8x1 expect=0:05,3:1a
+
+## HyperX
+HyperX Cloud Alpha 2 Wireless | headset | 03f0:08be | page:ff13 | hyperx-alpha2
+HyperX Cloud Alpha Wireless | headset | 03f0:098d | vendor | hyperx-alpha
+HyperX Cloud Alpha Wireless (Kingston) | headset | 0951:1743,1765 | vendor | query via=output rid=00 send=21bb0b level=3x1 expect=0:21,1:bb,2:0b first=21bb03/21bb0c
+HyperX Cloud Flight | headset | 0951:16c4,1723 | vendor | hyperx-flight
+HyperX Cloud Flight 2 Wireless | headset | 03f0:0ac1 | page:0xff90/0xff00 | query via=output rid=00 send=5002 level=2x1 expect=0:51,1:02
+HyperX Cloud Flight S | headset | 0951:0b92,16ea,16eb,1718 | page:0xff13/0x1 | query via=output rid=00 send=060002009a0000684a8e0a000000bb02 level=7x1 expect=2:bb,3:02
+HyperX Cloud II Core Wireless | headset | 03f0:069f,0795,0995 | vendor | query via=output rid=00 send=6689 level=4x1 expect=0:66,1:89
+HyperX Cloud II Wireless | headset | 03f0:018b,0696 | page:ff90 | hyperx-cloud2
+HyperX Cloud III S Wireless | headset | 03f0:02cc | page:01c0 | hyperx-cloud3s
+HyperX Cloud III S Wireless | headset | 03f0:06be | page:0x01c0/0x1 | query via=output rid=00 send=0c0203010006 level=6x1 expect=0:0c,5:06
+HyperX Cloud III Wireless | headset | 03f0:05b7,0c9d,0fcc | page:0xff13/0x1 | query via=output rid=00 send=6689 level=4x1 expect=0:66,1:89
+HyperX Cloud MIX 2 | headset | 03f0:0fae | page:0x01c0/0x1 | query via=output rid=00 send=0c0203010006 level=6x1 expect=0:0c,5:06
+HyperX Cloud Stinger 2 Wireless | headset | 03f0:0d93 | page:0xff90/0x303 | query via=output rid=00 send=06ffbb02 level=7x1 expect=0:06,1:ff,2:bb,3:02
+HyperX Cloud Stinger 3 Wireless | headset | 03f0:01c6,03c6,0dc5 | page:0x01c0/0x1 | query via=output rid=00 send=0c0203010006 level=6x1 expect=0:0c,5:06
+HyperX Pulsefire Dart | mouse | 0951:16e1,16e2 | page:0xff00 | query via=output rid=00 send=0051 level=4x1 expect=0:51,1:00,2:00,3:03
+HyperX Pulsefire Dart (HP) | mouse | 03f0:068e,088e | page:0xff00 | query via=output rid=00 send=0051 level=4x1 expect=0:51,1:00,2:00,3:03
+HyperX Pulsefire Haste 2 Mini Wireless | mouse | 03f0:0ba0 | page:0xff00/0x1 | query via=output rid=00 send=5002 level=2x1 expect=0:51,1:02
+HyperX Pulsefire Haste 2 Mini Wireless | mouse | 03f0:0da0 | page:0xff00/0x1 | query via=output rid=00 send=5002 level=2x1 expect=0:51,1:02 first=5201
+HyperX Pulsefire Haste 2 S Wireless | mouse | 03f0:0ab8 | page:0xff90/0xff00 | query via=output rid=00 send=5002 level=2x1 expect=0:51,1:02
+HyperX Pulsefire Haste 2 S Wireless | mouse | 03f0:0bb8 | page:0xff90/0xff00 | query via=output rid=00 send=5002 level=2x1 expect=0:51,1:02 first=5201
+HyperX Pulsefire Haste 2 Wireless | mouse | 03f0:0d97,0f97 | page:0xff00/0x1 | query via=output rid=00 send=5002 level=2x1 expect=0:51,1:02
+HyperX Pulsefire Haste 2 Wireless | mouse | 03f0:0299,0ab5,0f98 | page:0xff00/0x1 | query via=output rid=00 send=5002 level=2x1 expect=0:51,1:02 first=5201
+HyperX Pulsefire Haste Wireless | mouse | 03f0:028e,048e | page:0xff00 | query via=output rid=00 send=0051 level=4x1 expect=0:51,1:00,2:00,3:09
+HyperX Pulsefire Saga Pro Wireless | mouse | 03f0:04bf | page:0xff00/0x1 | query via=output rid=00 send=5002 level=2x1 expect=0:51,1:02
+HyperX Pulsefire Saga Pro Wireless | mouse | 03f0:06bf | page:0xff00/0x1 | query via=output rid=00 send=5002 level=2x1 expect=0:51,1:02 first=5201
+
+## Icefall
+Icefall PRO G375 (I-CHIP) | keyboard | 379a:0921 | page:0xff87/0x20 | query via=output rid=00 send=061f00000221 level=8x1 expect=0:06,1:1f,7:55
+
+## iKF
+iKF V11 Pro, V11 Turbo, Yingci Pro | headset | 38b1:3411,3418,3419,341a | page:0xff00/0x1 | query via=output rid=00 send=025580000600ff0102fa0caa level=10x1 expect=0:03,1:55,6:ff,8:02,9:0c,11:aa
+
+## Inphic
+Inphic mice | mouse | 32c2:0027 | page:0xff0f/0x1 | query via=output rid=00 send=0e20 level=8x1 expect=0:0e,1:20
+
+## IQUNIX
+IQUNIX ITX Pro | headset | 3869:60ea,771a | page:0xff90/0x1 | query via=output rid=00 send=556501 level=2x1 expect=0:55,1:65
+IQUNIX Q101 | mouse | 3869:6cbe | page:0xff10/0x1 | query via=feature-input rid=00 send=0082 level=8x1 expect=0:82
+IQUNIX Q101 | mouse | 3869:7d68 | page:0xff10/0x1 | query via=feature-input rid=00 send=0082 level=8x1 expect=0:82,9:01
+
+## Jabra
+Jabra Engage 45 SE | headset | 0b0e:1126 | page:0xff00/0x1 | query via=output rid=00 send=0501005a461202 level=8x1 expect=0:05,3:5a,5:12,6:02
+Jabra Engage 65 | headset | 0b0e:1118,111a,111b,1121,1122,1123,1124,1146,1147,1148,114e,114f,1150,1151 | page:0xff00/0x1 | query via=output rid=00 send=0501005a461202 level=8x1 expect=0:05,3:5a,5:12,6:02
+Jabra Engage 75 | headset | 0b0e:1110,1112,1113,111d,111e,111f,1120,1140,1141,1142,114a,114b,114c,114d | page:0xff00/0x1 | query via=output rid=00 send=0501005a461202 level=8x1 expect=0:05,3:5a,5:12,6:02
+Jabra Evolve 65 | headset | 0b0e:030b,030c,030d,030e,0310,0311 | page:0xff00 | query via=output rid=00 send=0508005a461202 level=8x1 expect=0:05,3:5a,5:12,6:02
+Jabra Evolve 75 | headset | 0b0e:2465,2466,2467,246c,246d,246e | page:0xff00 | query via=output rid=00 send=0508005a461202 level=8x1 expect=0:05,3:5a,5:12,6:02
+Jabra Evolve2 65 Flex | headset | 0b0e:2517,2518,2519 | page:0xff00/0x1 | query via=output rid=00 send=0508005a461202 level=8x1 expect=0:05,3:5a,5:12,6:02
+Jabra Evolve3 75 | headset | 0b0e:2546,2547,2548 | page:0xff00/0x5 | query via=output rid=00 send=0508005a461202 level=8x1 expect=0:05,3:5a,5:12,6:02
+Jabra Link 370 | headset | 0b0e:245d,245e,24ae | page:0xff00/0x1 | query via=output rid=00 send=0504005a461202 level=8x1 expect=0:05,3:5a,5:12,6:02
+Jabra Link 380 | headset | 0b0e:24c7,24c8,24c9,24ca,24e9 | page:0xff00/0x1 | query via=output rid=00 send=0504005a461202 level=8x1 expect=0:05,3:5a,5:12,6:02
+Jabra Link 390 | headset | 0b0e:2e50,2e51,2e56,2e57 | page:0xff00/0x5 | query via=output rid=00 send=0504005a461202 level=8x1 expect=0:05,3:5a,5:12,6:02
+
+## JBL
+JBL Quantum 350, 360X Wireless | headset | 0ecb:206b,20a5 | page:0x0001 | query via=feature rid=49 send=- level=1x1 expect=0:49
+JBL Quantum 360 Wireless | headset | 0ecb:2115 | page:0x0001 | query via=feature rid=49 send=- level=1x1 expect=0:49
+JBL Quantum 520 Wireless | headset | 0ecb:218d | page:0xff12 | query via=feature-input rid=00 send=8800dd0100010002000d level=15x1 expect=0:86,2:dd,3:01,11:0d,12:00 first=8800dd01000100020035
+JBL Quantum 520 Wireless | headset | 0ecb:218e | page:0xff12 | query via=feature-input rid=00 send=8800dd0100010002000d level=15x1 expect=0:86,2:dd,3:01,11:0d,12:00
+JBL Quantum 520X Wireless | headset | 0ecb:21a7 | page:0xff12 | query via=feature-input rid=00 send=8800dd0100010002000d level=15x1 expect=0:86,2:dd,3:01,11:0d,12:00 first=8800dd01000100020035
+JBL Quantum 520X Wireless | headset | 0ecb:21a9 | page:0xff12 | query via=feature-input rid=00 send=8800dd0100010002000d level=15x1 expect=0:86,2:dd,3:01,11:0d,12:00
+JBL Quantum 610, 800, 910P Wireless | headset | 0ecb:203e,205c,20a2 | page:0xff13 | query via=feature rid=49 send=- level=1x1 expect=0:49
+JBL Quantum 650 Wireless | headset | 0ecb:2125 | page:0xff12 | query via=feature-input rid=00 send=8800dd0100010002000d level=15x1 expect=0:86,2:dd,3:01,11:0d,12:00 first=8800dd01000100020035
+JBL Quantum 650 Wireless | headset | 0ecb:2126 | page:0xff12 | query via=feature-input rid=00 send=8800dd0100010002000d level=15x1 expect=0:86,2:dd,3:01,11:0d,12:00
+JBL Quantum 650X Wireless | headset | 0ecb:213b | page:0xff12 | query via=feature-input rid=00 send=8800dd0100010002000d level=15x1 expect=0:86,2:dd,3:01,11:0d,12:00 first=8800dd01000100020035
+JBL Quantum 650X Wireless | headset | 0ecb:213d | page:0xff12 | query via=feature-input rid=00 send=8800dd0100010002000d level=15x1 expect=0:86,2:dd,3:01,11:0d,12:00
+JBL Quantum 810, 910 | headset | 0ecb:2069,2088 | page:0xff13 | query via=feature rid=49 send=- level=1x1 expect=0:49
+JBL Quantum 850 Wireless | headset | 0ecb:219a | page:0xff12 | query via=feature-input rid=00 send=8800dd0100010002000d level=15x1 expect=0:86,2:dd,3:01,11:0d,12:00 first=8800dd01000100020035
+JBL Quantum 850 Wireless | headset | 0ecb:219b | page:0xff12 | query via=feature-input rid=00 send=8800dd0100010002000d level=15x1 expect=0:86,2:dd,3:01,11:0d,12:00
+JBL Quantum 950 Wireless | headset | 0ecb:2127 | page:0xff12 | query via=feature-input rid=00 send=8800dd0100010002000d level=15x1 expect=0:86,2:dd,3:01,11:0d,12:00 first=8800dd01000100020035
+JBL Quantum 950 Wireless | headset | 0ecb:2128 | page:0xff12 | query via=feature-input rid=00 send=8800dd0100010002000d level=15x1 expect=0:86,2:dd,3:01,11:0d,12:00
+JBL Quantum 950X Wireless | headset | 0ecb:213e | page:0xff12 | query via=feature-input rid=00 send=8800dd0100010002000d level=15x1 expect=0:86,2:dd,3:01,11:0d,12:00 first=8800dd01000100020035
+JBL Quantum 950X Wireless | headset | 0ecb:2140 | page:0xff12 | query via=feature-input rid=00 send=8800dd0100010002000d level=15x1 expect=0:86,2:dd,3:01,11:0d,12:00
+
+## Keychron
+Keychron 1K mouse | mouse | 3434:d033,d035,d036,d03b,d03d,d03f,d044 | page:0x008c/0x1 | query via=feature rid=51 send=5106 level=11x1 expect=0:51,1:06 first=5106
+Keychron 4K mouse | mouse | 3434:d038 | page:0xff0a/0x1 | query via=output rid=00 send=00410081010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000de level=6x1 expect=0:01,3:01
+Keychron 4K mouse | mouse | 3434:2801,d037,d03c,d040,d041,d045,d046,d077 | page:0xff0a/0x1 | query via=output rid=00 send=000100810100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001e level=6x1 expect=0:01,3:01
+Keychron 8K mouse | mouse | 3434:d067,d068,d069,d06b,d06c,d06e,d06f,d073,d074,d075,d076,d07a,d080,d083,d086,d087,d08b,d08c,d08d,d091,d092,d094,d09d,d0a3 | page:0xffc1/0x1 | query via=output rid=00 send=b306 level=20x1 expect=0:b4,1:06
+Keychron Link-KM | mouse | 362d:d107,d108 | page:0xffc1/0x1 | query via=output rid=00 send=b306 level=20x1 expect=0:b4,1:06
+Keychron mouse (Keychron Link) | mouse | 3434:d030,d031 | page:0x008c/0x1 | query via=feature rid=51 send=5106 level=11x1 expect=0:51,1:06 first=5106
+Keychron Nape Pro | mouse | 3434:0440,d026,d027 | page:0xff60/0x61 | query via=output rid=00 send=00a731 level=2x1 expect=0:a7,1:31 first=00b2
+Keychron Ultra-Link 8K | mouse | 3434:d028,d029,d048,d049,d050,d051,d052,d053,d054,d055,d056,d05a,d060,d062,d064,d06d | page:0xffc1/0x1 | query via=output rid=00 send=b306 level=20x1 expect=0:b4,1:06
+
+## KRUX
+KRUX Drox (dongle) | keyboard | 3299:2736 | page:0xff60/0x61 | query via=output rid=00 send=00aa30000018 level=8x1 expect=0:aa,1:30,7:55 first=00aa10
+
+## Lemokey
+Lemokey 8K mouse | mouse | 362d:d034,d035,d036,d037,d03f,d040,d043,d044,d048,d049,d050 | page:0xffc1/0x1 | query via=output rid=00 send=b306 level=20x1 expect=0:b4,1:06
+Lemokey G1 | mouse | 362d:d033 | page:0xffc1/0x1 | query via=output rid=00 send=b306 level=20x1 expect=0:b4,1:06
+Lemokey LM7 Air | mouse | 362d:d041 | page:0xff0a/0x1 | query via=output rid=00 send=000100810100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001e level=6x1 expect=0:01,3:01
+
+## Lenovo
+Lenovo Wireless VoIP Headset | headset | 17ef:a07d | page:0xff07/0x222 | query via=feature-input rid=00 send=2401 level=7x1 expect=0:27,1:01,2:00
+
+## Lofree
+Lofree Flow Lite84 | keyboard | 05ac:024f | page:0xff02/0x2 | query via=output rid=00 send=08040000008000000000000000000000c9 level=6x1 expect=0:08,1:04 first=08030000008000000000000000000000ca
+Lofree Flow Lite84 | keyboard | 3554:fa0a | page:0xff02/0x2 | query via=output rid=00 send=08040000008000000000000000000000c9 level=6x1 expect=0:08,1:04 first=08030000008000000000000000000000ca
+Lofree Hyzen | keyboard | 388d:0024,0029 | page:0xff1c/0x92 | query via=output rid=00 send=0400001a level=8x1 expect=0:04,3:1a first=04000001
+Lofree Hyzen | keyboard | 388d:0025 | page:0xff1c/0x92 | query via=output rid=00 send=0400001a level=8x1 expect=0:04,3:1a first=04000001/040000aa
+
+## Logitech
+Logitech | other | 046d:0000 | page:ff00 | hidpp
+Logitech G321 | headset | 046d:0b39 | page:0xff00/0x212 | query via=feature-input rid=00 send=242b level=14x1 expect=0:27,1:2b,2:00,3:0b
+
+## Maono
+Maono PD100W | headset | 352f:0414,0417 | vendor | query via=output rid=00 send=c4090000044200edfe level=60x1 expect=0:00,1:c4,4:00,58:42,59:00
+Maono PD200W, DGM20W | headset | 352f:040e,041a | page:0x000c/0x1 | query via=output rid=00 send=c4090000044200edfe level=60x1 expect=0:00,1:c4,4:00,58:42,59:00
+
+## MCHOSE
+MCHOSE A5 V3, A7 V3, K7 V2, R7 Ultra, V7 Pro, G3 V3 | mouse | 3837:1014,1016,1018,101c,101d,4026,4027,4028,4029,402a,4030,4031,4032,4033,4034,4035,4036,4037,4038,403a,403b,403c,403d,403e,403f,4040,4041,4043 | page:0xff01 | query via=output rid=00 send=4d0101000009000008 level=20x1 expect=0:4d,4:00,5:09
+MCHOSE G75 V2, G87 V2, K87S, K99 V3 (2.4G) | keyboard | 3837:3033 | page:0x0001 | query via=output rid=00 send=005505003838 level=40x1 expect=0:aa,1:05,5:00,6:00
+MCHOSE K87 V3, G87 V3 (2.4G) | keyboard | 3837:1015 | page:0xff80/0x1 | query via=output rid=00 send=4d010300040900010f level=9x1 expect=0:4d,1:01,2:03,3:02,4:04,5:09
+MCHOSE R9 | headset | 3837:6013 | page:0xff07/0x222 | query via=output rid=00 send=55aa01000100010b level=9x1 expect=0:55,1:aa,5:00,6:01,7:0b
+MCHOSE V9 PRO | headset | 291d:385d | page:0xff90 | query via=output rid=00 send=556501 level=2x1 expect=0:55,1:65,3:00
+MCHOSE V9 Pro 2 | headset | 3837:6011 | page:0xff07/0x222 | query via=output rid=00 send=55aa01000100010b level=9x1 expect=0:55,1:aa,5:00,6:01,7:0b
+MCHOSE V9 Turbo | headset | 3837:600d | page:0xff90/0x1 | query via=output rid=00 send=556501 level=2x1 expect=0:55,1:65
+MCHOSE X9 | headset | 3837:6045 | page:0xff90/0x1 | query via=output rid=00 send=556501 level=2x1 expect=0:55,1:65
+
+## MelGeek
+MelGeek keyboard (MG-Dongle) | keyboard | 0416:e324 | page:0xff01 | query via=output rid=00 send=001060 level=11x1 expect=1:10,2:60
+
+## Microsoft Xbox
+Xbox 360 Controller | gamepad | 045e:028e | gamepad | xinput
+Xbox 360 Wireless Controller | gamepad | 045e:0291,02a9,0719 | gamepad | xinput
+Xbox Adaptive Controller | gamepad | 045e:0b0a | gamepad | xinput
+Xbox Elite Controller | gamepad | 045e:02e3 | gamepad | xinput
+Xbox Elite Series 2 Controller | gamepad | 045e:0b00 | gamepad | xinput
+Xbox One Controller | gamepad | 045e:02d1,02dd | gamepad | xinput
+Xbox One S Controller | gamepad | 045e:02ea | gamepad | xinput
+Xbox Series X/S Controller | gamepad | 045e:0b12 | gamepad | xinput
+
+## Misiom
+Misiom Aries Pro | headset | 39a5:3d21 | page:0xff90/0x1 | query via=output rid=00 send=5570 level=2x1 expect=0:55,1:70
+
+## Mouse
+Mouse on 1919:1919 receiver | mouse | 1919:1919 | page:0xff00/0x1 | query via=feature rid=05 send=0590 level=3x1 expect=0:05,1:90 first=0580
+
+## MSI
+MSI Clutch GM31 Lightweight Wireless | mouse | 0db0:0d3b,0d3c | page:0xff00/0x1 | query via=output rid=00 send=000f20 level=14x1 expect=0:0f,1:20
+MSI FORGE GK600 TKL Wireless | keyboard | 0db0:0ca0,8a8f | page:0xff60/0x61 | query via=output rid=00 send=002001000000000000000000000000000000000000000000000000000000000021 level=3x1 expect=0:20,1:01,2:00
+MSI STRIKE PRO Wireless | keyboard | 0db0:1620 | page:0x00ff/0x1 | query via=output rid=00 send=000db00100000005 level=8x1 expect=6:05
+MSI VERSA 300 Elite Wireless | mouse | 0db0:9e22 | page:0xff0d/0xb0 | query via=output rid=00 send=000f20 level=14x1 expect=0:0f,1:20
+MSI VERSA PRO Wireless | mouse | 0db0:1fc6 | page:0x00ff/0x1 | query via=output rid=00 send=000db00100000005 level=8x1 expect=6:05
+
+## Ninjutso
+Ninjutso Sora V2 | mouse | 1915:ae11,ae12,ae13,ae14,ae15,ae16,ae1c,ae8a,ae8c | page:0xffa0/0x1 | query via=feature rid=05 send=0515000001000004 level=9x1 expect=0:05,1:15
+Ninjutso Sora V3 | mouse | 093a:e010,e021 | page:0xff01 | query via=feature rid=06 send=0612000001 level=8x1 expect=0:06,1:12
+Ninjutso Sora V3 | mouse | 093a:eb02,eb03 | page:0xff01 | query via=feature rid=06 send=0612000001 level=8x1 expect=0:06,1:12 first=0613000001
+Ninjutso TEN | mouse | 093a:e020,ea01 | page:0xff01 | query via=feature rid=06 send=0612000001 level=8x1 expect=0:06,1:12
+Ninjutso TEN | mouse | 093a:eb01 | page:0xff01 | query via=feature rid=06 send=0612000001 level=8x1 expect=0:06,1:12 first=0613000001
+
+## NuPhy
+NuPhy keyboards (NuPhy IO) | keyboard | 19f5:1030,1031,1032,1033,1034,1035,1036,1037,1038,103a,103b,103c,2620,a011 | page:0x0001 | query via=output rid=00 send=00550500210120 level=2x1 expect=0:aa,1:05,3:21,4:01,5:20,6:00,7:00,8:00,9:00,10:00,11:00,12:00,13:00,14:00,15:00,16:00,17:00,18:00,19:00,20:00,21:00,22:00,23:00,24:00,25:00,26:00,27:00,28:00,29:00,30:00,31:00,32:00,33:00,34:00,35:00,36:00,37:00,38:00,39:00,40:00,41:00,42:00,43:00,44:00,45:00,46:00,47:00,48:00,49:00,50:00,51:00,52:00,53:00,54:00,55:00,56:00,57:00,58:00,59:00,60:00,61:00,62:00,63:00 first=005504001010
+NuPhy WH80 (2.4G dongle) | keyboard | 19f5:8f01 | page:0x0001 | query via=output rid=00 send=00550500210120 level=2x1 expect=0:aa,1:05,3:21,4:01,5:20,6:00,7:00,8:00,9:00,10:00,11:00,12:00,13:00,14:00,15:00,16:00,17:00,18:00,19:00,20:00,21:00,22:00,23:00,24:00,25:00,26:00,27:00,28:00,29:00,30:00,31:00,32:00,33:00,34:00,35:00,36:00,37:00,38:00,39:00,40:00,41:00,42:00,43:00,44:00,45:00,46:00,47:00,48:00,49:00,50:00,51:00,52:00,53:00,54:00,55:00,56:00,57:00,58:00,59:00,60:00,61:00,62:00,63:00 first=005504001010
+
+## NZXT
+NZXT Lift Elite Wireless | mouse | 1e71:2101,2129 | page:0xffca/0x1 | query via=output rid=00 send=4e028100b0 level=17x1 expect=0:4e,1:02,2:97,18:00
+
+## PMO
+PMO keyboard | keyboard | 36b0:3004,3009,3012,302b | page:0xff60/0x61 | query via=output rid=00 send=00aa30000018 level=8x1 expect=0:aa,1:30,7:55 first=00aa10000038
+PMO keyboard (2.4G receiver) | keyboard | 36b0:3002 | page:0xff60/0x61 | query via=output rid=00 send=00aa30000018 level=8x1 expect=0:aa,1:30,7:55 first=00aa10
+
+## Pulsar
+Pulsar eS Xlite, eS X2 | mouse | 3710:5602,9604,9605 | page:0xff05 | query via=feature rid=0e send=0ea50b0101 level=5x5 expect=0:0e,1:a5,2:0b
+Pulsar X2 V3 | mouse | 3710:3402,3404,3406 | vendor | query via=feature rid=00 send=0000088101000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000008a level=7x1 expect=1:01,2:08,3:81
+Pulsar Xlite V4, X3, Feinmann (Fusion2) | mouse | 3710:3401,3409,3410,5402,5403,5404 | vendor | query via=feature rid=00 send=0000088101000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000008a level=7x1 expect=1:01,2:08,3:81
+Pulsar ZywOo The Chosen X | mouse | 3710:5405,7401,7402 | page:0x0001 | query via=output rid=00 send=00b4 level=1x1 expect=0:b4
+
+## Pwnage
+Pwnage StormBreaker Max CF | mouse | 3662:2003,2004 | page:0xffff | query via=feature rid=00 send=00000002020083 level=8x1 expect=4:02,6:83
+Pwnage StormBreaker V2 | mouse | 3662:2001,2002 | page:0xffff | query via=feature rid=00 send=00000002020083 level=8x1 expect=4:02,6:83
+Pwnage StormBreaker V3 | mouse | 3662:2007,2008 | page:0xffff | query via=feature rid=00 send=00000002020083 level=8x1 expect=4:02,6:83
+Pwnage Trinity CF | mouse | 3662:2005,2006 | page:0xffff | query via=feature rid=00 send=00000002020083 level=8x1 expect=4:02,6:83
+Pwnage Vanta | mouse | 3662:200a,200b | page:0xffff | query via=feature rid=00 send=00000002020083 level=8x1 expect=4:02,6:83
+
+## Rapoo
+Rapoo M510 Silent | mouse | 24ae:18df | page:0xff00/0xe | query via=listen rid=00 send=- level=6x1 expect=0:bc
+Rapoo VT1 SE, VT7 SE | mouse | 24ae:1a00,1a11,4a00,4a11 | page:0xff00/0xf | query via=listen rid=00 send=- level=8x1 expect=0:08
+Rapoo VT2 ULTRA V2 | mouse | 24ae:1472,4672 | page:0xff1c/0x92 | query via=output rid=00 send=04b300ad06 level=8x1 expect=0:04,3:ad,7:00
+
+## Razer
+Razer Atheris | mouse | 1532:0062 | feature90 | razer 1f
+Razer Barracuda V2 Pro | headset | 1532:0592,0593 | page:0xff14 | query via=output rid=00 send=020060000000000780000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000087 level=10x1 expect=0:02,1:02,2:60,7:07,8:80 first=020060000000000087000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000087
+Razer Barracuda X Chroma | headset | 1532:0574 | page:0xff14/0x1 | query via=output rid=00 send=0200600000000400008021000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c7 level=13x1 expect=0:02,9:80,10:21,12:01
+Razer Basilisk Mobile | mouse | 1532:00d3,00d4 | feature90 | razer 1f
+Razer Basilisk Ultimate | mouse | 1532:0086,0088 | feature90 | razer 1f
+Razer Basilisk V3 35K | mouse | 1532:00cb | feature90 | razer 1f
+Razer Basilisk V3 Pro | mouse | 1532:00aa,00ab | feature90 | razer 1f
+Razer Basilisk V3 Pro 35K | mouse | 1532:00cc,00cd | feature90 | razer 1f
+Razer Basilisk V3 Pro 35K Phantom Green Edition | mouse | 1532:00d6,00d7 | feature90 | razer 1f
+Razer Basilisk V3 Pro 35K Xbox Edition Wired | mouse | 1532:b00a | feature90 | razer 0x1f
+Razer Basilisk V3 Pro 35K Xbox Edition Wireless | mouse | 1532:b00b | feature90 | razer 0x1f
+Razer Basilisk V3 X Hyperspeed | mouse | 1532:00b9 | feature90 | razer 1f
+Razer Basilisk V4 Hyperspeed Receiver | mouse | 1532:00ea | feature90 | razer 0x1f
+Razer Basilisk V4 Hyperspeed Wired | mouse | 1532:00eb | feature90 | razer 0x1f
+Razer Basilisk V4 Pro Receiver | mouse | 1532:00e3 | feature90 | razer 0x1f
+Razer Basilisk V4 Pro Wired | mouse | 1532:00e2 | feature90 | razer 0x1f
+Razer Basilisk X Hyperspeed | mouse | 1532:0083 | feature90 | razer FF
+Razer BlackShark V2 HyperSpeed, Kraken V4 (dongle) | headset | 1532:0565,056c | page:0xff14/0x1 | query via=output rid=00 send=0200600000000400008021000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c7 level=13x1 expect=0:02,9:80,10:21,12:01
+Razer BlackShark V2 HyperSpeed, Kraken V4, Kraken V4 Pro | headset | 1532:0567,056b,056e | page:0xff14/0x1 | query via=output rid=00 send=020060000000040000002100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000047 level=13x1 expect=0:02,9:80,10:21,12:01
+Razer BlackShark V3 | headset | 1532:0576,0577,0579,057a,0a55,0a58,101b | page:0xff14/0x1 | query via=output rid=00 send=0200600000000400008021000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c7 level=13x1 expect=0:02,1:02,2:60,9:80,10:21,12:01
+Razer BlackShark V3 for consoles | headset | 1532:0a4e,0a51,101c | page:0xff14/0x1 | query via=output rid=00 send=020060000000040000002100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000047 level=13x1 expect=0:02,1:02,2:60,9:80,10:21,12:01
+Razer BlackShark V3 for PlayStation | headset | 1532:101e | page:0xff14/0x1 | query via=output rid=00 send=0200600000000400008021000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c7 level=13x1 expect=0:02,1:02,2:60,9:80,10:21,12:01
+Razer BlackShark V3 for PlayStation | headset | 1532:101f | page:0xff14/0x1 | query via=output rid=00 send=020060000000040000002100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000047 level=13x1 expect=0:02,1:02,2:60,9:80,10:21,12:01
+Razer Blackwidow V3 Mini Hyperspeed Wired | keyboard | 1532:0258 | feature90 | razer 0x1f
+Razer Blackwidow V3 Mini Hyperspeed Wireless | keyboard | 1532:0271 | feature90 | razer 0x9f
+Razer Blackwidow V3 Pro Wired | keyboard | 1532:025a | feature90 | razer 0x3f
+Razer Blackwidow V3 Pro Wireless | keyboard | 1532:025c | feature90 | razer 0x9f
+Razer Blackwidow V4 Low Profile Hyperspeed Wired | keyboard | 1532:02cc | feature90 | razer 0x1f
+Razer Blackwidow V4 Low Profile Hyperspeed Wireless | keyboard | 1532:02c9 | feature90 | razer 0x9f
+Razer Blackwidow V4 Low Profile Tenkeyless Hyperspeed Wired | keyboard | 1532:02d4 | feature90 | razer 0x1f
+Razer Blackwidow V4 Low Profile Tenkeyless Hyperspeed Wireless | keyboard | 1532:02d2 | feature90 | razer 0x9f
+Razer Blackwidow V4 Mini Hyperspeed Wired | keyboard | 1532:02b9 | feature90 | razer 0x1f
+Razer Blackwidow V4 Mini Hyperspeed Wireless | keyboard | 1532:02ba | feature90 | razer 0x9f
+Razer Blackwidow V4 Pro 75% Wired | keyboard | 1532:02b3 | feature90 | razer 0x1f
+Razer Blackwidow V4 Pro 75% Wireless | keyboard | 1532:02b4 | feature90 | razer 0x9f
+Razer Blackwidow V4 Tenkeyless Hyperspeed Wired | keyboard | 1532:02d7 | feature90 | razer 0x1f
+Razer Blackwidow V4 Tenkeyless Hyperspeed Wireless | keyboard | 1532:02d5 | feature90 | razer 0x9f
+Razer Cobra Hyperspeed | mouse | 1532:00da,00db | feature90 | razer 1f
+Razer Cobra Pro | mouse | 1532:00af,00b0 | feature90 | razer 1f
+Razer Deathadder V2 Pro | mouse | 1532:007c,007d | feature90 | razer 3f
+Razer Deathadder V2 X Hyperspeed | mouse | 1532:009c | feature90 | razer 1f
+Razer Deathadder V3 Hyperspeed | mouse | 1532:00c4,00c5 | feature90 | razer 1f
+Razer Deathadder V3 Pro | mouse | 1532:00b6,00b7,00c2,00c3 | feature90 | razer 1f
+Razer Deathadder V4 Hyperspeed | mouse | 1532:b007 | feature90 | razer 0x1f
+Razer Deathadder V4 Pro | mouse | 1532:00be,00bf | feature90 | razer 1f
+Razer Deathadder V4 Pro Carbon Fiber Edition Wired | mouse | 1532:00ef | feature90 | razer 0x1f
+Razer Deathadder V4 Pro Carbon Fiber Edition Wireless | mouse | 1532:00f0 | feature90 | razer 0x1f
+Razer Deathstalker V2 Pro Tkl Wired | keyboard | 1532:0298 | feature90 | razer 0x1f
+Razer Deathstalker V2 Pro Tkl Wireless | keyboard | 1532:0296 | feature90 | razer 0x9f
+Razer Deathstalker V2 Pro Wired | keyboard | 1532:0292 | feature90 | razer 0x1f
+Razer Deathstalker V2 Pro Wireless | keyboard | 1532:0290 | feature90 | razer 0x9f
+Razer Hyperpolling Wireless | mouse | 1532:00b3 | feature90 | razer 1f
+Razer Joro | mouse | 1532:02cd | feature90 | razer 0x1f
+Razer Kraken Kitty V3 Pro | headset | 1532:0587 | page:0xff14/0x1 | query via=output rid=00 send=020060000000040000002100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000047 level=13x1 expect=0:02,9:80,10:21,12:01
+Razer Kraken Kitty V3 Pro | headset | 1532:0588 | page:0xff14/0x1 | query via=output rid=00 send=0200600000000400008021000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c7 level=13x1 expect=0:02,9:80,10:21,12:01
+Razer Kraken V4 Pro (hub) | headset | 1532:0568 | page:0xff00/0x1 | query via=output rid=00 send=0200600000000400008021000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c7 level=13x1 expect=0:02,9:80,10:21,12:01
+Razer Lancehead | mouse | 1532:0059,005a | feature90 | razer 3f
+Razer Lancehead Wireless | mouse | 1532:006f,0070 | feature90 | razer 1f
+Razer Mamba | mouse | 1532:0044,0045 | feature90 | razer FF
+Razer Mamba 2012 | mouse | 1532:0024,0025 | feature90 | razer FF
+Razer Mamba Wireless | mouse | 1532:0072,0073 | feature90 | razer 3f
+Razer Mouse Dock Pro | mouse | 1532:00a4 | feature90 | razer 0x1f
+Razer Naga Epic | mouse | 1532:001f | feature90 | razer FF
+Razer Naga Epic Chroma | mouse | 1532:003e | feature90 | razer FF
+Razer Naga Epic Chroma Dock | mouse | 1532:003f | feature90 | razer FF
+Razer Naga Pro | mouse | 1532:008f,0090 | feature90 | razer 1f
+Razer Naga V2 Hyperspeed | mouse | 1532:00b4 | feature90 | razer 1f
+Razer Naga V2 Pro | mouse | 1532:00a7,00a8 | feature90 | razer 1f
+Razer Naga V3 Pro Hyperspeed | mouse | 1532:00e8 | feature90 | razer 0x1f
+Razer Naga V3 Pro Wired | mouse | 1532:00e7 | feature90 | razer 0x1f
+Razer Nari Essential, Nari Ultimate | headset | 1532:051a,051e | page:0xff00/0x1 | query via=feature rid=ff send=ff0a00fd0412f10205 level=14x1 expect=0:ff,1:0f,3:fe
+Razer Orochi V2 | mouse | 1532:0094 | feature90 | razer 1f
+Razer Orochi V2 2026 | mouse | 1532:00e0 | feature90 | razer 1f
+Razer Orochi V2 Bluetooth | mouse | 1532:0095 | feature90 | razer 0x1f
+Razer Ouroboros | mouse | 1532:0032 | feature90 | razer FF
+Razer Pro Click | mouse | 1532:0077,0080 | feature90 | razer 1f
+Razer Pro Click Mini | mouse | 1532:009a | feature90 | razer 1f
+Razer Pro Click V2 | mouse | 1532:00d0,00d1 | feature90 | razer 1f
+Razer Pro Click V2 Vertical Edition | mouse | 1532:00c7,00c8 | feature90 | razer 1f
+Razer Pro Type Ergo Wired | mouse | 1532:02c4 | feature90 | razer 0x1f
+Razer Pro Type Ergo Wireless | mouse | 1532:02c2 | feature90 | razer 0x9f
+Razer Pro Type Ultra Wired | mouse | 1532:0277 | feature90 | razer 0x1f
+Razer Pro Type Ultra Wireless | mouse | 1532:027b | feature90 | razer 0x9f
+Razer Raiju V3 Pro Signature Wired | mouse | 1532:1030 | feature90 | razer 0x1f
+Razer Raiju V3 Pro Signature Wireless | mouse | 1532:1032 | feature90 | razer 0x1f
+Razer Reclusa Mini Wired | mouse | 1532:02f4 | feature90 | razer 0x1f
+Razer Reclusa Mini Wireless | mouse | 1532:02f5 | feature90 | razer 0x9f
+Razer Viper Mini Se | mouse | 1532:009e,009f | feature90 | razer 1f
+Razer Viper Ultimate | mouse | 1532:007a,007b | feature90 | razer FF
+Razer Viper V2 Pro | mouse | 1532:00a5,00a6 | feature90 | razer 1f
+Razer Viper V3 Hyperspeed | mouse | 1532:00b8 | feature90 | razer 1f
+Razer Viper V3 Pro | mouse | 1532:00c0,00c1 | feature90 | razer 1f
+Razer Viper V3 Pro Se | mouse | 1532:00de,00df | feature90 | razer 1f
+Razer Viper V4 Hyperspeed | mouse | 1532:b005 | feature90 | razer 0x1f
+Razer Viper V4 Pro | mouse | 1532:00e5,00e6 | feature90 | razer 1f
+Razer Wolverine V3 Pro | mouse | 1532:0a4c | feature90 | razer 0x1f
+Razer Wolverine V3 Pro Pc Wired | mouse | 1532:0a57 | feature90 | razer 0x1f
+Razer Wolverine V3 Pro Pc Wireless | mouse | 1532:0a59 | feature90 | razer 0x1f
+Razer Wolverine V3 Pro Playstation Wired | mouse | 1532:1025 | feature90 | razer 0x1f
+Razer Wolverine V3 Pro Playstation Wireless | mouse | 1532:1027 | feature90 | razer 0x1f
+Razer Wolverine V4 Pro Wired | mouse | 1532:0a74 | feature90 | razer 0x1f
+Razer Wolverine V4 Pro Wireless | mouse | 1532:0a78 | feature90 | razer 0x1f
+
+## Red
+Red Square Alumix TKL | keyboard | 342d:e411 | page:0xff60/0x61 | query via=output rid=00 send=070501010a078b level=9x1 expect=0:07,1:05,2:a1,6:8b
+
+## Redragon
+Redragon M690 PRO | mouse | 258a:002f | page:0xff00/0x1 | query via=feature rid=05 send=0590 level=3x1 expect=0:05,1:90 first=0580
+
+## ROCCAT
+ROCCAT Kone Pro Air | mouse | 1e7d:2c8e | page:0xff00 | query via=output rid=00 send=00900a level=10x1 expect=0:90,1:0a,2:04
+ROCCAT Kone Pro Air | mouse | 1e7d:2c92 | page:0xff13 | query via=output rid=00 send=00900a level=10x1 expect=0:90,1:0a,2:04
+ROCCAT Kone XP Air | mouse | 1e7d:2cb2 | page:0xff03/0xff00 | query via=feature rid=06 send=06004407 level=7x1 expect=0:06,2:44,3:08
+ROCCAT Kone XP Air | mouse | 1e7d:2cb6 | page:0xff03/0xff00 | query via=feature rid=06 send=06014407 level=7x1 expect=0:06,2:44,3:08 first=06000004/06000005
+
+## RODE
+RODE Wireless GO II | headset | 19f7:002a | vendor | query via=output rid=00 send=090c01 level=25x1 expect=0:0a,1:0c,2:41 first=090b01
+RODE Wireless Micro | headset | 19f7:006a | vendor | query via=output rid=00 send=015502 level=10x1 expect=0:02,1:55,12:02 first=015501
+
+## Royal
+Royal Kludge keyboard (2.4G dongle) | keyboard | 19f5:8f0b,8f1f,8f21,8f22 | page:0x0001 | query via=output rid=00 send=00550500210120 level=2x1 expect=0:aa,1:05,3:21,4:01,5:20,6:00,7:00,8:00,9:00,10:00,11:00,12:00,13:00,14:00,15:00,16:00,17:00,18:00,19:00,20:00,21:00,22:00,23:00,24:00,25:00,26:00,27:00,28:00,29:00,30:00,31:00,32:00,33:00,34:00,35:00,36:00,37:00,38:00,39:00,40:00,41:00,42:00,43:00,44:00,45:00,46:00,47:00,48:00,49:00,50:00,51:00,52:00,53:00,54:00,55:00,56:00,57:00,58:00,59:00,60:00,61:00,62:00,63:00 first=005504001010
+Royal Kludge MG6 Pro | mouse | 2e3c:00a5,00e5 | page:0xfff2/0x1 | query via=output rid=00 send=000001010201 level=6x1 expect=0:01,1:01,2:02,7:00
+Royal Kludge MG6 Pro | mouse | 2e3c:00a6,00e6 | page:0xff00/0x1 | query via=output rid=00 send=000001010201 level=6x1 expect=0:01,1:01,2:02,7:00
+
+## Scyrox
+Scyrox V12L, V12M, V6s, V8s, V10, LX | mouse | 395a:0003,0004,0005,0006,0007,0008,0009,000a,000b,000c,000d,000e,000f,0010,0011,0012,0013,0014,0015,0016 | page:0xff00/0x2 | query via=output rid=00 send=082e0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000036 level=4x1 expect=0:08,1:2e,6:01,62:00
+
+## Shinetek
+Shinetek keyboard receiver | keyboard | 1a2c:8fff | page:0xff02/0x2 | query via=output rid=00 send=00aa55cc330e level=5x1 expect=0:aa,1:55,2:cc,3:33,4:0e
+
+## SKN
+SKN 8K mouse | mouse | 362d:d02e,d045,d046,d047 | page:0xffc1/0x1 | query via=output rid=00 send=b306 level=20x1 expect=0:b4,1:06
+SKN Ultra-Link 8K | mouse | 362d:d028 | page:0xffc1/0x1 | query via=output rid=00 send=b306 level=20x1 expect=0:b4,1:06
+
+## Sony
+Sony DualSense | gamepad | 054c:0ce6 | gamepad | dualsense
+Sony DualSense Edge | gamepad | 054c:0df2 | gamepad | dualsense
+Sony DualShock 4 | gamepad | 054c:05c4,09cc,0ba0 | gamepad | dualshock4
+
+## Sprime
+Sprime PM1 | mouse | 1915:ac11,ac12,ac13,ac1c,ad8c | page:0xffa0/0x1 | query via=feature rid=05 send=0515000001000004 level=9x1 expect=0:05,1:15
+
+## SteelSeries
+SteelSeries Aerox 3 Wireless | mouse | 1038:1838 | mi:3 | steel-mouse d2
+SteelSeries Aerox 3 Wireless | mouse | 1038:183a | mi:3 | steel-mouse 92
+SteelSeries Aerox 3 Wireless CS2 Dragon Lore Edition | mouse | 1038:1878 | mi:3 | steel-mouse d2
+SteelSeries Aerox 3 Wireless CS2 Dragon Lore Edition | mouse | 1038:187a | mi:3 | steel-mouse 92
+SteelSeries Aerox 3 Wireless Gen 2 | mouse | 1038:1890 | vendor | query via=output rid=00 send=00d2 level=2x1 expect=0:d2
+SteelSeries Aerox 3 Wireless Gen 2 | mouse | 1038:1892 | vendor | query via=output rid=00 send=0092 level=2x1 expect=0:92
+SteelSeries Aerox 5 Wireless | mouse | 1038:1852 | mi:3 | steel-mouse d2
+SteelSeries Aerox 5 Wireless | mouse | 1038:1854 | mi:3 | steel-mouse 92
+SteelSeries Aerox 5 Wireless Destiny 2 Edition | mouse | 1038:185c | mi:3 | steel-mouse d2
+SteelSeries Aerox 5 Wireless Destiny 2 Edition | mouse | 1038:185e | mi:3 | steel-mouse 92
+SteelSeries Aerox 5 Wireless Diablo IV Edition | mouse | 1038:1860 | mi:3 | steel-mouse d2
+SteelSeries Aerox 5 Wireless Diablo IV Edition | mouse | 1038:1862 | mi:3 | steel-mouse 92
+SteelSeries Aerox 9 Wireless | mouse | 1038:1858 | mi:3 | steel-mouse d2
+SteelSeries Aerox 9 Wireless | mouse | 1038:185a | mi:3 | steel-mouse 92
+SteelSeries Aerox 9 Wireless WOW Edition | mouse | 1038:1874 | mi:3 | steel-mouse d2
+SteelSeries Aerox 9 Wireless WOW Edition | mouse | 1038:1876 | mi:3 | steel-mouse 92
+SteelSeries Arctis 1 / 7X / 7P | headset | 1038:12b3,12b6,12d5,12d7 | mi:3 | arctis1
+SteelSeries Arctis 7 / Pro | headset | 1038:1252,1260,1280,12ad | mi:5 | arctis7
+SteelSeries Arctis 7+ | headset | 1038:220e,2212,2216,2236 | mi:3 | arctis7plus
+SteelSeries Arctis GameBuds | earbuds | 1038:230a | page:ffc0 | gamebuds
+SteelSeries Arctis Nova 3 Wireless | headset | 1038:2269,226d | mi:3 | nova5
+SteelSeries Arctis Nova 3P/5 | headset | 1038:2255,2264 | page:0xffc0/0x1 | query via=output rid=00 send=00b0 level=3x1 expect=0:b0,1:03
+SteelSeries Arctis Nova 4 | headset | 1038:12f2,12f6 | page:0xffc0/0x1 | query via=output rid=00 send=00b0 level=2x25 expect=0:b0,1:03
+SteelSeries Arctis Nova 5 | headset | 1038:2232,2253 | mi:3 | nova5
+SteelSeries Arctis Nova 7 | headset | 1038:2202,2206,220a,223a,227a,22a4 | mi:3 | nova7-steps
+SteelSeries Arctis Nova 7 | headset | 1038:2258,227e,229e,22a1,22a5,22a7,22a9,22ad | mi:3 | nova7
+SteelSeries Arctis Nova 7 | headset | 1038:2298,22ab | page:0xffc0/0x1 | query via=output rid=00 send=00b0 level=2x1 expect=0:b0
+SteelSeries Arctis Nova Pro Omni, Nova Elite | headset | 1038:2244,2246,2270,2290 | page:0xffc0/0x1 | query via=output rid=00 send=01b0 level=6x1 expect=0:01,1:b0
+SteelSeries Arctis Nova Pro Wireless | headset | 1038:12e0,12e5 | mi:4 | novapro
+SteelSeries Arctis Pro Wireless | headset | 1038:1290 | page:0xff00/0x1 | query via=output rid=00 send=0040aa level=0x25 expect=1:00 first=0041aa
+SteelSeries Prime Mini Wireless | mouse | 1038:1848 | mi:3 | steel-mouse d2
+SteelSeries Prime Mini Wireless | mouse | 1038:184a | mi:3 | steel-mouse 92
+SteelSeries Prime Wireless | mouse | 1038:1840 | mi:3 | steel-mouse d2
+SteelSeries Prime Wireless | mouse | 1038:1842 | mi:3 | steel-mouse 92
+SteelSeries Rival 3 Wireless | mouse | 1038:1830 | mi:3 | steel-mouse-aa
+SteelSeries Rival 3 Wireless Gen 2 | mouse | 1038:1872 | mi:3 | steel-mouse-aa
+SteelSeries Rival 650 Wireless | mouse | 1038:1726,172b | mi:0 | steel-mouse-aa
+SteelSeries Rival Pro, Sensei Pro | mouse | 1038:1880,1882 | page:0xffc0/0x1 | query via=output rid=00 send=0092 level=2x1 expect=0:92
+
+## Turtle
+Turtle Beach Kone XP Air | mouse | 10f5:5017 | page:0xff03/0xff00 | query via=feature rid=06 send=06014407 level=7x1 expect=0:06,2:44,3:08 first=06000004/06000005
+
+## VAXEE
+VAXEE wireless | mouse | 3057:1001,1002,1003,1004,1005,1006,1007,1008,1009,1010,1011,1012,1013,1014,1015,1016,1017,2001,2002 | page:0xff05 | query via=feature rid=0e send=0ea50b0101 level=5x5 expect=0:0e,1:a5,2:0b
+VAXEE wireless (8K) | mouse | 3057:4000,8000 | page:0xff05 | query via=feature rid=0e send=0ea50b0101 level=5x5 expect=0:0e,1:a5,2:0b
+
+## VGN
+VGN (Keychron platform) | mouse | 391d:1023,1024,1025,1026,103c,103d,1042,1043,1045,1a20,1a21,1a22,1a23,1a35,1a36,1a3b,1a3c,1a3e | page:0xffc1/0x1 | query via=output rid=00 send=b306 level=20x1 expect=0:b4,1:06
+VGN (king) | mouse | 372e:10ac,10ad | page:0xff10/0x10 | query via=output rid=00 send=201100280100010008 level=17x1 expect=0:20,8:08
+VGN (king) | mouse | 9981:6002,7002 | page:0xff10/0x10 | query via=output rid=00 send=201100280100010008 level=17x1 expect=0:20,8:08
+VGN Dragonfly 3 Plus | mouse | 391d:1059,1a4a | page:0xff04/0x1 | query via=output rid=00 send=0802000000f5 level=7x1 expect=0:08,1:02,2:00,6:01 first=08fd00fa
+VGN Dragonfly F1 V2 Extreme, Falcon3 Extreme | mouse | 391d:101b,102e,1037,1a18,1a29,1a2a | page:0xffa0/0x2 | query via=output rid=00 send=a00225 level=3x1 expect=0:a0,1:02,2:25
+VGN Dragonfly F1 V2 Pro+ | mouse | 391d:103e,1a37 | page:0xff04/0x1 | query via=output rid=00 send=0802000000f5 level=7x1 expect=0:08,1:02,2:00,6:01 first=08fd00fa
+VGN Dragonfly F1 V2 SE+ | mouse | 391d:1033,1a2e | page:0xff04/0x1 | query via=output rid=00 send=0802000000f5 level=7x1 expect=0:08,1:02,2:00,6:01 first=08fd00fa
+VGN Dragonfly M3 SE+ | mouse | 391d:1053,1a44 | page:0xff04/0x1 | query via=output rid=00 send=0802000000f5 level=7x1 expect=0:08,1:02,2:00,6:01 first=08fd00fa
+VGN V108Pro | keyboard | 391d:2018,2a08 | page:0xff60/0x61 | query via=output rid=00 send=0987000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000006e level=7x1 expect=0:09,1:87,2:00,4:01,5:00
+VGN V87Pro V2 | keyboard | 391d:2015,2a06 | page:0xff60/0x61 | query via=output rid=00 send=0987000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000006e level=7x1 expect=0:09,1:87,2:00,4:01,5:00
+VGN V98Pro V4 (2.4G dongle) | keyboard | 391d:2a03,2a04,2a0a | page:0xff60/0x61 | query via=output rid=00 send=0987000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000006e level=7x1 expect=0:09,1:87,2:00,4:01,5:00
+
+## Waizowl
+Waizowl OGM | mouse | 1915:0726,072c,07a0,07a1,07a2,07a3 | page:0xff0a/0x1 | query via=output rid=00 send=000100810100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001e level=6x1 expect=0:01,3:01
+Waizowl OGM 8K | mouse | 1915:0727,0728 | page:0xff0a/0x1 | query via=output rid=00 send=00410081010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000de level=6x1 expect=0:01,3:01
+Waizowl TRIAINA 8K | mouse | 1915:3301 | page:0xff0a/0x1 | query via=output rid=00 send=00410081010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000de level=11x1 expect=0:01,3:01,4:01
+Waizowl TRIAINA 8K | mouse | 1915:3302 | page:0xff0a/0x1 | query via=output rid=00 send=000100810100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001e level=11x1 expect=0:01,3:01,4:01
+
+## Weikav
+Weikav NUT75, NUT65 V2, MOX65 (SONiX 2.4G receiver) | keyboard | 0c45:fef9 | page:0xff80/0x1 | query via=output rid=00 send=00aa1018 level=25x1 expect=0:55,1:10,3:00,4:00
+
+## WOB
+WOB Rainy75 V2 | keyboard | 36b0:3071,3075 | page:0xff60/0x61 | query via=listen rid=00 send=- level=3x1 expect=0:be,1:bb,2:00,5:ed
+
+## Xiaomi
+Xiaomi Mi Mouse 4 Pro | mouse | 2717:50fc | page:0xff03 | query via=output rid=00 send=000016 level=4x1 expect=1:16,2:02,3:01
+
+## Yealink
+Yealink BT51 (headset) | headset | 6993:b204 | page:0xff00 | query via=output rid=00 send=c8131000310201000000000002 level=13x1 expect=0:c8,1:39,4:0a,5:00,8:02
+
+## YXT
+YXT M100 | mouse | b6a4:4000 | page:0xff01/0x1 | query via=feature rid=06 send=060000810400000003 level=10x1 expect=0:06,3:81,5:00
+YXT M120 | mouse | b6a4:4002 | page:0xff01/0x1 | query via=feature rid=06 send=060000810600000003 level=10x1 expect=0:06,3:81,5:00
+YXT M200 | mouse | b6a4:4080 | page:0xff01/0x1 | query via=feature rid=06 send=060000810800000003 level=10x1 expect=0:06,3:81,5:00
+YXT M210 | mouse | b6a4:4090 | page:0xff01/0x1 | query via=feature rid=06 send=060000810a00000003 level=10x1 expect=0:06,3:81,5:00
+YXT M320 | mouse | b6a4:40a2 | page:0xff01/0x1 | query via=feature rid=06 send=060000810c00000003 level=10x1 expect=0:06,3:81,5:00
+YXT M400 | mouse | b6a4:40b0 | page:0xff01/0x1 | query via=feature rid=06 send=060000810e00000003 level=10x1 expect=0:06,3:81,5:00
+YXT M450 | mouse | b6a4:40c0 | page:0xff01/0x1 | query via=feature rid=06 send=060000811000000003 level=10x1 expect=0:06,3:81,5:00
+
+## Zebronics
+Zebronics receiver | mouse | 3554:fc0a | page:0xff02/0x2 | query via=feature rid=06 send=- level=5x1 expect=0:06
+
+# Devices whose battery the Dock can read over a USB receiver (or cable), sorted by brand.
+# One line: name | type | vendor:product[,product] | collection | protocol
+# type: headset, earbuds, mouse, keyboard, gamepad, vr or other. A copy named devices.txt in the settings
+# folder adds to this list (its lines win), so a device can be tried without building the app.
+#
+# Sources: Battery Hub (MIT, Copyright (c) 2026 Battery Hub contributors, github.com/battery-hub/battery-hub) for the
+# "query" lines; device ids and message formats as documented by HeadsetControl, OpenRazer, rivalcfg, Solaar and SDL.
+
+# Battery Hub's notice, for the lines taken from it:
+# MIT License
+#
+# Copyright (c) 2026 Battery Hub contributors
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.

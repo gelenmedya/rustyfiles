@@ -372,6 +372,9 @@ pub struct Keys {
     pub font: Option<String>,
     /// rustyfiles' chosen app icon (Settings › Appearance › App icon): the Dock reloads its icon immediately (issue #4891).
     pub app_icon: Option<String>,
+    /// The device batteries' switch and the devices switched off.
+    device_battery: bool,
+    devices_hidden: Vec<String>,
 }
 
 impl Keys {
@@ -386,6 +389,8 @@ impl Keys {
             cc_windows_button: s.dock_cc_windows_button,
             cc_hidden: s.dock_cc_hidden.clone(),
             language_hint: s.dock_language_hint,
+            device_battery: s.dock_device_battery,
+            devices_hidden: s.dock_devices_hidden.clone(),
             autohide: s.dock_autohide,
             autohide_windows: s.dock_autohide_windows,
             autohide_search: s.dock_autohide_search,

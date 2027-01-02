@@ -24,6 +24,16 @@ use serde::{Deserialize, Serialize};
 
 pub use rf_i18n::Lang;
 
+/// A device the Dock's battery rings have met (kept in `devices.json`, which the dock's process writes).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KnownDevice {
+    pub name: String,
+    /// "headset", "earbuds", "phone", "gamepad", "mouse", "keyboard" or "other".
+    pub kind: String,
+    pub connected: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemePref {
@@ -2670,6 +2680,10 @@ pub struct Settings {
     /// A thin "Show desktop" strip at the right end of the primary monitor's right island, after the bell, as on Windows' taskbar (off;
     /// issue 127).
     pub dock_show_desktop: bool,
+    /// The connected devices' batteries in the right island.
+    pub dock_device_battery: bool,
+    /// The devices whose battery ring is switched off, by name.
+    pub dock_devices_hidden: Vec<String>,
     /// Task Manager from the Dock (the menu of a right click on an island's empty glass, Start) is the HyperTask add-on when it is
     /// installed, not Windows' own (off; issue 1096).
     pub dock_hypertask: bool,
@@ -3696,6 +3710,8 @@ impl Default for Settings {
             dock_icon_shadow: false,
             dock_performance: false,
             dock_show_desktop: false,
+            dock_device_battery: false,
+            dock_devices_hidden: Vec::new(),
             dock_hypertask: false,
             dock_task_manager_program: String::new(),
             hypertask_key: false,

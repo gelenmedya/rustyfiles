@@ -41,6 +41,7 @@ use super::clip_strip::{self, ClipStrip, Phase};
 use super::level_bar::{Kind as Bar, LevelBar};
 use super::look::Palette;
 use super::net_speed;
+use super::device_battery;
 use super::plan;
 
 /// How long files are held over the "Show desktop" strip before the desktop is shown: as over an app's icon before its window comes
@@ -61,6 +62,11 @@ pub struct RightIsland {
     reported: f32,
     /// What the tray strip adds to the island's width (logical px; 0 without one).
     tray_extra: f32,
+    /// The headsets whose battery is shown (the home dock, horizontal), and the task that reads them.
+    devices: Vec<device_battery::Device>,
+    /// Everything connected at the last reading.
+    found: Vec<device_battery::Device>,
+    devices_task: Option<Task<()>>,
     /// The keys, once the keyboard is in the tray strip (`tray_strip::focus_strip`). Made when the island first draws a strip: without
     /// one the island tracks no focus at all, so it behaves as it did before the strip existed.
     focus: Option<FocusHandle>,
@@ -167,10 +173,11 @@ impl RightIsland {
             })
             .detach();
         }
-        let mut island = RightIsland { glass, mon, content, lines, seconds: clock_seconds_on(cx), clock_task: None, reported, tray_extra: 0.0, focus: None, drives_read: false, status_press: None, lang: Default::default(), lang_task: None, vol_rest: 0.0, bar: None, bar_serial: 0, bright: Bright::default(), clips: Clips::default(), tip_on: None, desktop_hold: None, ime_icons: Default::default(), speed: None, speed_task: None, tray_turn: rf_win::dock::grow::Motion::closed(), controls_from: None, controls_open: false, clock_measure: None };
+        let mut island = RightIsland { glass, mon, content, lines, seconds: clock_seconds_on(cx), clock_task: None, reported, tray_extra: 0.0, devices: Vec::new(), found: Vec::new(), devices_task: None, focus: None, drives_read: false, status_press: None, lang: Default::default(), lang_task: None, vol_rest: 0.0, bar: None, bar_serial: 0, bright: Bright::default(), clips: Clips::default(), tip_on: None, desktop_hold: None, ime_icons: Default::default(), speed: None, speed_task: None, tray_turn: rf_win::dock::grow::Motion::closed(), controls_from: None, controls_open: false, clock_measure: None };
         cx.observe_global::<super::sysstate::SysState>(|_, cx| cx.notify()).detach();
         island.start_clock(cx);
         island.network_speed_changed(cx);
+        island.device_battery_changed(cx);
         island.language_setting_changed(cx);
         if mon.is_home() && island.lang_task.is_none() {
             // Read once at startup even when the language button is hidden so the right-click menu still knows whether 2+ layouts exist.
@@ -259,6 +266,44 @@ impl RightIsland {
                 cx.background_executor().timer(if last.shown() { LANG_EVERY } else { LANG_IDLE }).await;
             }
         })
+    }
+
+    /// The settings were read again: the headset's battery may have been switched on or off.
+    pub fn device_battery_changed(&mut self, cx: &mut Context<Self>) {
+        let on = self.mon.is_home() && !super::host::vertical(cx) && cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_device_battery);
+        if on != self.devices_task.is_some() {
+            self.devices_task = on.then(|| {
+                cx.spawn(async move |this, cx| {
+                    loop {
+                        let found = cx.background_executor().spawn(async { device_battery::read() }).await;
+                        let set = this.update(cx, |me, cx| {
+                            me.found = found;
+                            me.show_devices(cx);
+                        });
+                        if set.is_err() {
+                            break;
+                        }
+                        cx.background_executor().timer(device_battery::EVERY).await;
+                    }
+                })
+            });
+            if !on {
+                self.found.clear();
+            }
+        }
+        self.show_devices(cx);
+    }
+
+    fn show_devices(&mut self, cx: &mut Context<Self>) {
+        let devices = cx.try_global::<crate::settings::Settings>().map(|s| device_battery::shown(&self.found, &s.dock_devices_hidden)).unwrap_or_default();
+        if devices != self.devices {
+            self.devices = devices;
+            cx.notify();
+        }
+    }
+
+    fn devices_width(&self) -> f32 {
+        self.devices.len() as f32 * device_battery::SLOT_W
     }
 
     /// The settings were read again: the speed beside the network symbol may have been switched on or off.
@@ -643,7 +688,7 @@ impl RightIsland {
         }
         let clock_w = self.clock_width();
         if self.mon.is_home() {
-            plan::SIDE_PAD + plan::status_block_of(&self.status_widths(cx)) + clock_w + plan::RIGHT_GAP + plan::BUTTON + plan::SIDE_PAD + self.tray_extra + if show_desktop_on(cx) { plan::SHOW_DESKTOP_EXTRA } else { 0.0 }
+            plan::SIDE_PAD + plan::status_block_of(&self.status_widths(cx)) + clock_w + plan::RIGHT_GAP + plan::BUTTON + plan::SIDE_PAD + self.tray_extra + self.devices_width() + if show_desktop_on(cx) { plan::SHOW_DESKTOP_EXTRA } else { 0.0 }
         } else {
             plan::right_width_secondary(clock_w, self.content.bell)
         }
@@ -825,7 +870,7 @@ impl RightIsland {
             if show_desktop_on(cx)
                 && let Some(bell) = c.last().copied()
             {
-                c.push([bell[0] + bell[2] + plan::RIGHT_GAP, 0.0, plan::SHOW_DESKTOP_W + plan::SIDE_PAD, super::host::side_height_on(self.mon, cx)]);
+                c.push([bell[0] + bell[2] + plan::RIGHT_GAP + self.devices_width(), 0.0, plan::SHOW_DESKTOP_W + plan::SIDE_PAD, super::host::side_height_on(self.mon, cx)]);
             }
             c
         } else {
@@ -913,13 +958,16 @@ impl RightIsland {
             OwnTip::Clock => (clock_ix, rf_win::dock::clock::long_date().unwrap_or_else(|| self.lines.date.clone())),
             OwnTip::Bell => (clock_ix + 1, crate::t!("Bildirimler").to_string()),
             OwnTip::ShowDesktop => (clock_ix + 2, crate::t!("Masaüstünü göster").to_string()),
+            // (placed from the bell's box, below)
+            OwnTip::Device(i) => (clock_ix + 1, self.devices.get(i)?.name.clone()),
         };
         let b = match (which, controls.get(ix).copied()) {
+            (OwnTip::Device(i), Some(bell)) => [bell[0] + bell[2] + i as f32 * device_battery::SLOT_W + DEVICE_SEP_W, bell[1], device_battery::DEVICE_W, bell[3]],
             (_, Some(b)) => b,
             // (the "Show desktop" strip is not among the controls: it stands after the bell, the island's full height)
             (OwnTip::ShowDesktop, None) => {
                 let bell = controls.last().copied()?;
-                [bell[0] + bell[2] + plan::RIGHT_GAP, 0.0, plan::SHOW_DESKTOP_W + plan::SIDE_PAD, super::host::side_height_on(self.mon, cx)]
+                [bell[0] + bell[2] + plan::RIGHT_GAP + self.devices_width(), 0.0, plan::SHOW_DESKTOP_W + plan::SIDE_PAD, super::host::side_height_on(self.mon, cx)]
             }
             _ => return None,
         };
@@ -1362,6 +1410,8 @@ enum OwnTip {
     Clock,
     Bell,
     ShowDesktop,
+    /// A device's battery ring, by its place.
+    Device(usize),
 }
 
 impl OwnTip {
@@ -1372,6 +1422,7 @@ impl OwnTip {
             OwnTip::Clock => 1,
             OwnTip::Bell => 2,
             OwnTip::ShowDesktop => 3,
+            OwnTip::Device(i) => 100 + i as u64,
         };
         u64::MAX - 0x100 - n
     }
@@ -2320,6 +2371,18 @@ impl Render for RightIsland {
                             .child(bell_button(pal, badge, k, move |cx| open_notifications(mon, cx))),
                     )
                 })
+                // each device after its own separating line; its name in the dock's tip while the pointer is on it
+                .children(self.devices.iter().enumerate().map(|(i, d)| {
+                    h_flex()
+                        .items_center()
+                        .child(div().mx(px(plan::RIGHT_SEP_GAP * k)).w(px(rf_win::dock::layout::SEPARATOR_WIDTH * k)).h(px(plan::RIGHT_SEP_HEIGHT * k)).bg(pal.separator().hsla()))
+                        .child(
+                            div()
+                                .id(("dock-device-tip", i))
+                                .on_hover(cx.listener(move |me, on: &bool, _, cx| me.own_hover(OwnTip::Device(i), *on, cx)))
+                                .child(device_ring(d, pal, k)),
+                        )
+                }))
                 .when(home && show_desktop_on(cx), |d| {
                     d.child(
                         div()
@@ -2339,6 +2402,51 @@ impl Render for RightIsland {
         .children(bar_el)
         .children(clips_el)
     }
+}
+
+/// The line before each device, with the room on both its sides (dock units).
+pub(super) const DEVICE_SEP_W: f32 = 2.0 * plan::RIGHT_SEP_GAP + rf_win::dock::layout::SEPARATOR_WIDTH;
+
+/// A device's symbol and, beside it, a ring that empties with its battery, the level inside.
+fn device_ring(device: &device_battery::Device, pal: Palette, k: f32) -> impl IntoElement {
+    let (ink, track) = (pal.text().hsla(), pal.text().hsla().opacity(0.24));
+    let level = device.level.unwrap_or_default();
+    let share = f32::from(level) / 100.0;
+    let ring = canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let line = 2.5 * k;
+            let r = (f32::from(bounds.size.width) - line) / 2.0;
+            let (cx0, cy0) = (f32::from(bounds.origin.x) + r + line / 2.0, f32::from(bounds.origin.y) + r + line / 2.0);
+            // (from the top, counter-clockwise)
+            for (part, color) in [(1.0, track), (share, ink)] {
+                let steps = (part * 48.0_f32).ceil() as usize;
+                if steps == 0 {
+                    continue;
+                }
+                let points: Vec<Point<Pixels>> = (0..=steps)
+                    .map(|i| {
+                        let a = part * std::f32::consts::TAU * i as f32 / steps as f32;
+                        point(px(cx0 - r * a.sin()), px(cy0 - r * a.cos()))
+                    })
+                    .collect();
+                let mut path = PathBuilder::stroke(px(line));
+                path.add_polygon(&points, false);
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color);
+                }
+            }
+        },
+    )
+    .absolute()
+    .inset_0();
+    let size = device_battery::RING * k;
+    h_flex()
+        .w(px(device_battery::DEVICE_W * k))
+        .items_center()
+        .justify_between()
+        .child(Icon::new(device_battery::icon(device.kind)).size(px(18.0 * k)).text_color(ink))
+        .child(div().relative().size(px(size)).child(ring).child(div().size_full().flex().items_center().justify_center().text_size(px(12.0 * k)).font_weight(FontWeight::BOLD).child(level.to_string())))
 }
 
 /// Classifies a hit control index on the home right island into its menu spot.
