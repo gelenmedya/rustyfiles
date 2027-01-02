@@ -1108,6 +1108,35 @@ fn open_url(url: String) {
     });
 }
 
+/// Shows a screenshot large, in DirectLook and called `name`. When DirectLook is off, or no copy of the picture was kept, the browser
+/// opens its address.
+fn open_shot(url: String, name: String, cx: &App) {
+    let directlook = cx.global::<crate::settings::Settings>().directlook_enabled;
+    // (before the thread, while this window is still in front: DirectLook may then come in front of it, issue 4445)
+    rf_win::look::win::allow_any_foreground();
+    std::thread::spawn(move || {
+        let kept = shot_path(&url).filter(|_| directlook);
+        match kept.and_then(|k| named_shot(&k, &std::env::temp_dir().join("rustyfiles-screenshots"), &name)) {
+            Some(file) => crate::look::ipc::send(crate::look::ipc::Msg::Show(file, crate::look::ShowOpts::default()), true),
+            None => open_url(url),
+        }
+    });
+}
+
+/// A copy of a kept screenshot in `dir`, called `name` and with its extension. The kept file has neither ([`shot_path`]), and DirectLook
+/// goes by the extension. Blocking.
+fn named_shot(kept: &std::path::Path, dir: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
+    let bytes = std::fs::read(kept).ok()?;
+    let ext = image::guess_format(&bytes).ok()?.extensions_str().first()?;
+    let to = dir.join(format!("{name}.{ext}"));
+    // (the same picture opened again: DirectLook may still show it)
+    if std::fs::read(&to).ok().as_ref() != Some(&bytes) {
+        std::fs::create_dir_all(dir).ok()?;
+        std::fs::write(&to, &bytes).ok()?;
+    }
+    Some(to)
+}
+
 /// HyperDownload's folder for what the browsers hand it (HyperDownload issues 1 and 3). The browser's helper reads it from
 /// `host.json`, written again at each change, so it holds from the next download on.
 fn download_folder_card(p: &Palette, cx: &mut App) -> AnyElement {
@@ -2040,13 +2069,13 @@ fn addon_row(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
             let frame = div().flex_shrink_0().h(px(SHOT_H)).rounded(crate::theme::RADIUS_SM).border_1().border_color(p.border).overflow_hidden();
             match shot(url, cx) {
                 Some((picture, ratio)) => {
-                    let url = url.clone();
+                    let (url, name) = (url.clone(), format!("{id} {}", n + 1));
                     Some(
                         rf_ui::a11y::link(frame.id(SharedString::from(format!("addon-shot-{id}-{n}"))), url.clone())
                             .w(px(SHOT_H * ratio))
                             .cursor_pointer()
                             .child(img(picture).size_full())
-                            .on_click(move |_, _, _| open_url(url.clone()))
+                            .on_click(move |_, _, cx| open_shot(url.clone(), name.clone(), cx))
                             .into_any_element(),
                     )
                 }
@@ -2633,6 +2662,24 @@ mod tests {
         let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>"#;
         assert!(decode_logo(svg, "https://x/icon.svg").is_some());
         assert!(decode_logo(b"not a picture", "https://x/icon.png").is_none(), "a broken download falls back to the symbol");
+    }
+
+    #[test]
+    fn a_kept_screenshot_gets_a_name_and_the_extension_of_its_content() {
+        let dir = std::env::temp_dir().join(format!("rf-addon-shots-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let kept = dir.join("044cf08ed63122d9afdf7c4a");
+        let write = |format| image::RgbImage::new(4, 4).save_with_format(&kept, format).unwrap();
+        write(image::ImageFormat::Png);
+        let shown = super::named_shot(&kept, &dir.join("shown"), "rustycursor 2").unwrap();
+        assert_eq!(shown, dir.join("shown").join("rustycursor 2.png"));
+        assert_eq!(std::fs::read(&shown).unwrap(), std::fs::read(&kept).unwrap());
+        write(image::ImageFormat::Jpeg);
+        assert_eq!(super::named_shot(&kept, &dir, "rustycursor 2").unwrap(), dir.join("rustycursor 2.jpg"));
+        std::fs::write(&kept, "not a picture").unwrap();
+        assert!(super::named_shot(&kept, &dir, "rustycursor 2").is_none());
+        assert!(super::named_shot(&dir.join("gone"), &dir, "rustycursor 2").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
