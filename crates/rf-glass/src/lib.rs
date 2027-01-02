@@ -368,6 +368,8 @@ pub(crate) enum Cmd {
     Detach { hwnd: isize },
     /// The registry of extra windows changed (see [`exclude_from_capture`]).
     ExtrasChanged,
+    /// What left that registry is still on the screen: the sessions are told now (see [`back_into_capture`]).
+    ShowRemoved,
     SetLens { hwnd: isize, slot: u8, lens: Option<LensSpec>, animate: bool },
     /// The process-wide look changed (`set_look`): every window draws again.
     LookChanged,
@@ -400,6 +402,7 @@ impl Cmd {
             Cmd::SetDark { .. } => "set_dark",
             Cmd::Detach { .. } => "detach",
             Cmd::ExtrasChanged => "extras",
+            Cmd::ShowRemoved => "show_removed",
             Cmd::SetLens { .. } => "set_lens",
             Cmd::LookChanged => "look",
             Cmd::Shown { .. } => "shown",
@@ -1050,6 +1053,15 @@ pub fn exclude_from_capture(hwnd: isize, on: bool) {
                 log::debug!("glass: display affinity of {hwnd:#x} not changed: {e}");
             }
         }
+    }
+}
+
+/// Lifts the exclusion of a window that stays on the screen, and shows it in the glass above it with the next picture.
+/// [`exclude_from_capture`] with `false` is for a window that is about to go: the sessions hear of that up to a second later.
+pub fn back_into_capture(hwnd: isize) {
+    exclude_from_capture(hwnd, false);
+    if hwnd != 0 && capture_mode() == CaptureMode::Session {
+        send_if_running(Cmd::ShowRemoved);
     }
 }
 

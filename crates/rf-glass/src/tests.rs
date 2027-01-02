@@ -831,6 +831,22 @@ mod capture_backends {
         assert_eq!(sends(&ex, &mut seen), 0, "and the send carried the removal: nothing left to look at");
     }
 
+    /// A window that leaves the list and stays on the screen is shown again at once where that is asked for, and once.
+    #[test]
+    fn a_window_that_stays_is_shown_again_without_the_wait() {
+        let now = std::time::Instant::now();
+        let mut ex = Exclusion::default();
+        ex.attach(1);
+        ex.set_extras_at_for_test(BTreeSet::from([100]), now);
+        let v = ex.version();
+        ex.set_extras_at_for_test(BTreeSet::new(), now);
+        assert_eq!(ex.version(), v, "nothing is sent for a removal");
+        ex.show_removed();
+        assert_eq!((ex.version(), ex.list()), (v + 1, vec![1]));
+        ex.show_removed();
+        assert_eq!(ex.version(), v + 1, "nothing is left to send");
+    }
+
     /// `nudge` makes the sessions send the (unchanged) list again, which is what makes the capture service produce a whole new frame.
     #[test]
     fn a_nudge_is_one_more_send_of_the_same_list() {

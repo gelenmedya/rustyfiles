@@ -253,6 +253,12 @@ impl Presence {
         self.settle_ms = if self.duration_ms == 0 { 0 } else { self.spring().settle_ms(x - to, v, PRESENCE_EPS).ceil().min(10_000.0) as u32 };
     }
 
+    /// Goes on from `at`, standing still there: something else had the height until now.
+    pub fn go_on_from(&mut self, at: f32, now_ms: u64) {
+        (self.from, self.vel, self.started_ms) = (at, 0.0, now_ms);
+        self.settle_ms = if self.duration_ms == 0 { 0 } else { self.spring().settle_ms(at - self.to, 0.0, PRESENCE_EPS).ceil().min(10_000.0) as u32 };
+    }
+
     /// The pointer is over the dock. The same call again changes nothing.
     pub fn enter(&mut self, now_ms: u64) {
         self.go(1.0, now_ms);

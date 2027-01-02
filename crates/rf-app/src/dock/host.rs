@@ -1842,6 +1842,27 @@ fn apply_visibility(mon: MonId, cx: &mut App) {
     super::thin::sync_poller(cx);
 }
 
+/// This dock's middle glass as tall as it is now, in the row or column of a dock at rest.
+fn middle_glass_of(host: &Host, d: &Dock, cx: &App) -> Option<Rect> {
+    let edge = host.prefs.position;
+    let (scale, size) = host.scale_size_of(d)?;
+    let unit = rf_win::dock::size::unit(scale, size);
+    let sq = super::thin::squeeze(d.id, cx);
+    let raw = layout::edge_axes(d.geo?.glass(Kind::Middle), edge);
+    let cur_h = if sq.is_full() {
+        raw.height()
+    } else {
+        rf_win::dock::thin::glass_height_px(&sq, unit, raw.height() as f32).round() as i32
+    };
+    Some(lowered_on(layout::edge_axes_back(raw, edge), (raw.height() - cur_h).max(0), edge))
+}
+
+/// ... for a bar that goes after its setting was switched off, when there are no [`backdrop_inputs`] any more.
+pub(super) fn middle_glass_now(mon: MonId, cx: &App) -> Option<Rect> {
+    let host = cx.try_global::<Host>()?;
+    middle_glass_of(host, host.dock(mon)?, cx)
+}
+
 /// Per-monitor inputs for the maximised-dock backdrop animator (`band_backdrop.rs`).
 /// Returns `None` when the host is missing or the backdrop setting is `Off` so `refresh` can retract cleanly (issue 1065).
 pub(super) fn backdrop_inputs(cx: &App) -> Option<Vec<super::band_backdrop::MonInput>> {
@@ -1911,16 +1932,17 @@ pub(super) fn backdrop_inputs(cx: &App) -> Option<Vec<super::band_backdrop::MonI
                 Some(lowered_on(g, d.side_drop, edge))
             };
             let left_glass = d.placed_of(Kind::Left).and_then(|_| rest_side(Kind::Left));
-            let sq = super::thin::squeeze(d.id, cx);
-            let rest_middle = d.geo.map(|g| {
-                let raw = layout::edge_axes(g.glass(Kind::Middle), edge);
-                let cur_h = if sq.is_full() {
-                    raw.height()
-                } else {
-                    rf_win::dock::thin::glass_height_px(&sq, unit, raw.height() as f32).round() as i32
-                };
-                let drop = (raw.height() - cur_h).max(0);
-                lowered_on(layout::edge_axes_back(raw, edge), drop, edge)
+            let rest_middle = middle_glass_of(host, d, cx);
+            // (how far the full middle glass stands out of the bar's strip: the bar grows out of it and goes back into it)
+            let reach = d.geo.filter(|_| !unified).map_or(0, |g| {
+                let full = g.glass(Kind::Middle);
+                match edge {
+                    layout::DockEdge::Bottom => band.top - full.top,
+                    layout::DockEdge::Top => full.bottom - band.bottom,
+                    layout::DockEdge::Right => band.left - full.left,
+                    layout::DockEdge::Left => full.right - band.right,
+                }
+                .max(0)
             });
             let middle_glass = if unified { d.live_middle_glass.or(rest_middle) } else { rest_middle };
             let right_glass = rest_side(Kind::Right).map(|r| if unified && d.right_shift != (0, 0) { shift_rect(r, d.right_shift) } else { r });
@@ -1959,6 +1981,8 @@ pub(super) fn backdrop_inputs(cx: &App) -> Option<Vec<super::band_backdrop::MonI
                 use_glass,
                 edge,
                 band,
+                reach,
+                low_island: super::thin::island_stays_low(cx),
                 left_glass,
                 middle_glass,
                 right_glass,
