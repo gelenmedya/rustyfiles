@@ -491,9 +491,14 @@ final class ColourChooser: NSObject {
     private init(_ done: @escaping (String) -> Void) { self.done = done }
 
     static func choose(_ start: String, _ done: @escaping (String) -> Void) {
+        let panel = NSColorPanel.shared
+        // The panel does not retain its target, and setting its colour sends the action to it
+        // at once: let go of the last chooser before it is freed, and set the starting colour
+        // with no target, so it neither reaches a freed object (#7930) nor writes a setting.
+        panel.setTarget(nil)
+        panel.setAction(nil)
         let c = ColourChooser(done)
         current = c
-        let panel = NSColorPanel.shared
         panel.showsAlpha = false
         panel.color = Palette.parse(start) ?? .windowBackgroundColor
         panel.setTarget(c)
