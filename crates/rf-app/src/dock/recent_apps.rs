@@ -15,27 +15,67 @@ use rf_win::dock::recents::{self, Noted, Recent};
 /// How often a change of the order alone is written.
 const ORDER_WRITE_EVERY: Duration = Duration::from_secs(60);
 
+/// How often the remembered apps are checked against the disk again, so an app uninstalled while rustyfiles runs
+/// leaves the Dock without a restart (issue 9315).
+const PRUNE_EVERY: Duration = Duration::from_secs(60);
+
 struct State {
     loaded: bool,
     list: Vec<Recent>,
     written: Option<Instant>,
+    pruned: Option<Instant>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { loaded: false, list: Vec::new(), written: None });
+static STATE: Mutex<State> = Mutex::new(State { loaded: false, list: Vec::new(), written: None, pruned: None });
 
 fn path() -> Option<PathBuf> {
     crate::settings::app_dir().map(|d| d.join(recents::FILE))
 }
 
-/// Reads the file the first time it is asked for. Blocks (disk): a worker thread.
+/// Reads the file the first time it is asked for, and after that drops the apps that are gone from the disk, at most
+/// once in [`PRUNE_EVERY`] (issue 9315). Blocks (disk): a worker thread.
 pub fn ensure_loaded() {
-    if STATE.lock().unwrap_or_else(|p| p.into_inner()).loaded {
+    let snapshot = {
+        let mut st = STATE.lock().unwrap_or_else(|p| p.into_inner());
+        if !st.loaded {
+            None
+        } else if st.pruned.is_none_or(|t| t.elapsed() >= PRUNE_EVERY) {
+            // claimed under the lock, so two islands refreshing at once do not both walk the disk
+            st.pruned = Some(Instant::now());
+            Some(st.list.clone())
+        } else {
+            return;
+        }
+    };
+    if let Some(mut snapshot) = snapshot {
+        let before: Vec<String> = snapshot.iter().map(|r| r.key.clone()).collect();
+        if !recents::prune_gone(&mut snapshot, |f| f.exists()) {
+            return;
+        }
+        // only the keys found gone go: an app noted while the disk was being checked is not in the snapshot and stays
+        let gone: Vec<String> = before.into_iter().filter(|k| !snapshot.iter().any(|r| &r.key == k)).collect();
+        let to_write = {
+            let mut st = STATE.lock().unwrap_or_else(|p| p.into_inner());
+            let before = st.list.len();
+            st.list.retain(|r| !gone.contains(&r.key));
+            if st.list.len() == before {
+                return;
+            }
+            st.written = Some(Instant::now());
+            st.list.clone()
+        };
+        if let Some(path) = path()
+            && let Err(e) = recents::save(&path, &to_write)
+        {
+            log::warn!("dock: the recent apps could not be written: {e}");
+        }
         return;
     }
     let read = path().map(|p| recents::load(&p, |f| f.exists())).unwrap_or_default();
     let mut st = STATE.lock().unwrap_or_else(|p| p.into_inner());
     if !st.loaded {
         st.loaded = true;
+        st.pruned = Some(Instant::now());
         // (an island may have noted apps while the file was being read: they are the newer ones)
         for r in read {
             if !st.list.iter().any(|k| k.key == r.key) {

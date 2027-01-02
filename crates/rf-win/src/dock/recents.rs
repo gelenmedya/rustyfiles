@@ -105,12 +105,14 @@ pub fn note(list: &mut Vec<Recent>, items: &[DockItem], now_ms: u64) -> Noted {
     let before: Vec<String> = list.iter().map(|r| r.key.clone()).collect();
     // a shell surface entry saved before this rule is dropped rather than kept standing
     list.retain(|r| !recent_is_never_recent(r));
+    dedup(list);
     for item in items {
         let DockItem::App(app) = item else { continue };
         if !app.running() || app_is_never_recent(app) {
             continue;
         }
-        match list.iter_mut().find(|r| r.key == app.key) {
+        // the same app can be known by two keys (its program and its app id): it is one recent app, not two (issue 9315)
+        match list.iter_mut().find(|r| same_app(app, r)) {
             Some(known) => {
                 if app.active {
                     known.used_ms = now_ms;
@@ -146,13 +148,60 @@ fn same_app(a: &DockApp, r: &Recent) -> bool {
         || a.launch.as_ref().is_some_and(|l| *l == r.app.to_pinned().launch)
 }
 
+/// Whether two remembered entries are the same app, known by different keys (issue 9315).
+fn same_recent(a: &Recent, b: &Recent) -> bool {
+    a.key == b.key
+        || a.app.aumid.as_deref() == Some(b.key.as_str())
+        || b.app.aumid.as_deref() == Some(a.key.as_str())
+        || a.app.exe.as_deref() == Some(b.key.as_str())
+        || b.app.exe.as_deref() == Some(a.key.as_str())
+        || a.app.to_pinned().launch == b.app.to_pinned().launch
+}
+
+/// Keeps only the newest entry of each app in `list`.
+fn dedup(list: &mut Vec<Recent>) {
+    list.sort_by(|a, b| b.used_ms.cmp(&a.used_ms));
+    let mut kept: Vec<Recent> = Vec::with_capacity(list.len());
+    for r in list.drain(..) {
+        if !kept.iter().any(|k| same_recent(k, &r)) {
+            kept.push(r);
+        }
+    }
+    *list = kept;
+}
+
+/// Drops the remembered apps whose program or shortcut is gone (`exists`), so an app uninstalled while rustyfiles runs
+/// does not stay in the Dock until the next start (issue 9315). Packaged apps stay: they have no file to check.
+/// Returns whether anything was dropped.
+pub fn prune_gone(list: &mut Vec<Recent>, exists: impl Fn(&Path) -> bool) -> bool {
+    let before = list.len();
+    list.retain(|r| match &r.app.launch {
+        LaunchRec::Exe { path, .. } | LaunchRec::Link { path } => exists(path),
+        LaunchRec::Packaged { .. } => true,
+    });
+    list.len() != before
+}
+
 /// The recent apps to show beside `items`: the newest first, at most `limit`, without those the island shows already (pinned or
 /// running) and without those running on another monitor's dock (`elsewhere`: their keys).
 pub fn idle(list: &[Recent], items: &[DockItem], elsewhere: &[String], limit: usize) -> Vec<DockApp> {
     let shown: Vec<&DockApp> = items.iter().filter_map(|i| if let DockItem::App(a) = i { Some(a) } else { None }).collect();
-    list.iter()
-        .filter(|r| !recent_is_never_recent(r) && !elsewhere.contains(&r.key) && !shown.iter().any(|a| same_app(a, r)))
-        .take(limit)
+    let mut picked: Vec<&Recent> = Vec::new();
+    for r in list {
+        if picked.len() >= limit {
+            break;
+        }
+        if recent_is_never_recent(r) || elsewhere.contains(&r.key) || shown.iter().any(|a| same_app(a, r)) {
+            continue;
+        }
+        // an entry saved twice under two keys is shown once (issue 9315)
+        if picked.iter().any(|k| same_recent(k, r)) {
+            continue;
+        }
+        picked.push(r);
+    }
+    picked
+        .into_iter()
         .map(|r| {
             let pin = r.app.to_pinned();
             DockApp { key: r.key.clone(), name: pin.name, pinned: false, launch: Some(pin.launch), icon: pin.icon, windows: Vec::new(), active: false }
@@ -195,7 +244,7 @@ pub fn load(path: &Path, exists: impl Fn(&Path) -> bool) -> Vec<Recent> {
             LaunchRec::Packaged { .. } => true,
         })
         .collect();
-    apps.sort_by(|a, b| b.used_ms.cmp(&a.used_ms));
+    dedup(&mut apps);
     apps.truncate(KEPT);
     apps
 }
@@ -407,6 +456,43 @@ mod tests {
         assert_eq!(names(&place(vec![bin.clone()], recent(&["x"]))), ["x", "|", "place"]);
         // an empty island
         assert_eq!(names(&place(Vec::new(), recent(&["x"]))), ["x"]);
+    }
+
+    #[test]
+    fn the_same_app_under_two_keys_is_one_recent_app() {
+        // issue 9315: the Dock showed two identical icons for one app
+        let mut list = Vec::new();
+        let mut by_id = app("Google Chrome", false, &[2], true);
+        if let DockItem::App(a) = &mut by_id {
+            a.key = "some.app.id".into();
+            a.launch = Some(Launch::Exe { path: PathBuf::from(r"c:\apps\chrome.exe"), args: String::new() });
+        }
+        note(&mut list, &[app("chrome", false, &[1], true), by_id], 100);
+        assert_eq!(list.len(), 1, "one app, however many keys it is known by");
+        assert_eq!(idle(&list, &[], &[], SHOWN).len(), 1);
+        // an entry saved twice before this rule is shown once and dropped on the next note
+        let mut twice = list[0].clone();
+        twice.key = "some.app.id".into();
+        twice.used_ms = 200;
+        list.push(twice);
+        assert_eq!(idle(&list, &[], &[], SHOWN).len(), 1, "shown once");
+        note(&mut list, &[], 300);
+        assert_eq!(list.len(), 1, "kept once");
+    }
+
+    #[test]
+    fn an_app_uninstalled_while_rustyfiles_runs_is_dropped_without_a_restart() {
+        // issue 9315: the icons stayed until rustyfiles was restarted, because existence was checked only on load
+        let mut list = Vec::new();
+        note(&mut list, &[app("kept", false, &[1], true), app("gone", false, &[2], true)], 100);
+        let mut packaged = list[0].clone();
+        packaged.key = "some.package!app".into();
+        packaged.app.name = "packaged".into();
+        packaged.app.launch = LaunchRec::Packaged { id: "some.package!app".into() };
+        list.push(packaged);
+        assert!(prune_gone(&mut list, |p| !p.to_string_lossy().contains("gone")), "something was dropped");
+        assert_eq!(keys(&list), ["kept", "packaged"], "the gone program goes, the packaged app has no file to check");
+        assert!(!prune_gone(&mut list, |_| true), "nothing left to drop");
     }
 
     #[test]
