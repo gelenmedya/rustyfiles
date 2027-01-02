@@ -4,7 +4,7 @@
 //! WHY ITS OWN PROCESS. The release profile aborts on a panic, and a graphics driver can crash outright: whichever of them happens
 //! while a file is decoded ends only this process, and the file manager shows the shell's thumbnail for that file.
 //!
-//! It also makes the thumbnails of picture types that Windows has none for (EXR, HDR, TGA…), and
+//! It also makes the thumbnails of picture types that Windows has none for (EXR, HDR, TGA, DXF…), and
 //! asks the shell for the picture of a folder or a file, so that another program's thumbnail provider is loaded here and not into
 //! the file manager (issues 5483 and 7052).
 //!

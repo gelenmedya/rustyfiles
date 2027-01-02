@@ -991,6 +991,24 @@ pub mod datefmt {
     }
 }
 
+/// (drawn on Windows only: the letters of a drawing are asked of GDI)
+pub mod cad {
+    use std::path::Path;
+    use crate::thumbs::Bgra;
+
+    pub struct Drawing;
+
+    impl Drawing {
+        pub fn open(_path: &Path, _stop: &dyn Fn() -> bool) -> anyhow::Result<Drawing> { anyhow::bail!("no DXF drawings on Linux yet") }
+        pub fn pixels(&self, _long: u32) -> (u32, u32) { (1, 1) }
+        pub fn facts(&self) -> Vec<(String, String)> { Vec::new() }
+        pub fn draw(&self, _part: [f64; 4], _quarters: u8, _w: u32, _h: u32, _stop: &dyn Fn() -> bool) -> Option<Bgra> { None }
+    }
+
+    pub fn is_drawing(_ext: &str) -> bool { false }
+    pub fn sniff(_ext: &str, _head: &[u8]) -> bool { false }
+}
+
 // The picture a design program saves inside its file (CorelDRAW, Krita, Sketch...): the Windows build's own, pure Rust.
 #[path = "../../rf-win/src/design.rs"]
 pub mod design;

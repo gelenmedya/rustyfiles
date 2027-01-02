@@ -65,9 +65,11 @@ pub fn is_online_only_path(path: &Path) -> bool {
 /// Picture types that Windows has no thumbnails for: a folder of renders and textures showed nothing but icons.
 const OWN_PICTURES: [&str; 8] = ["exr", "hdr", "tga", "qoi", "pbm", "pgm", "ppm", "pnm"];
 
-/// Whether a file of this name is one of them.
+/// Whether a file of this name is one of them, or a drawing (DXF): Windows has no thumbnails for those either (issue 1848).
 pub fn is_own_picture(path: &Path) -> bool {
-    path.extension().and_then(|e| e.to_str()).is_some_and(|e| OWN_PICTURES.iter().any(|x| e.eq_ignore_ascii_case(x)))
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| OWN_PICTURES.iter().any(|x| e.eq_ignore_ascii_case(x)) || crate::cad::is_drawing(&e.to_ascii_lowercase()))
 }
 
 /// A maker of their thumbnails in a process of its own, which the program registers.
@@ -84,7 +86,11 @@ pub fn set_outside_picture(f: fn(&Path, u32) -> Option<Bgra>) {
 /// Such a file's thumbnail made in this process, for the helper that is asked by [`set_outside_picture`]'s maker; `None` for a file of
 /// any other type. Blocking.
 pub fn own_picture_here(path: &Path, size: u32) -> Option<Bgra> {
-    is_own_picture(path).then(|| crate::look::decode::own_picture_thumbnail(path, size)).flatten()
+    if !is_own_picture(path) {
+        return None;
+    }
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    if crate::cad::is_drawing(&ext) { crate::cad::thumbnail(path, size) } else { crate::look::decode::own_picture_thumbnail(path, size) }
 }
 
 /// A picture's bytes (JPEG, PNG) as a thumbnail, its longer side at most `size`: the cover inside a video, for the same helper.
@@ -101,7 +107,7 @@ pub fn picture_of_bytes(bytes: &[u8], size: u32) -> Option<Bgra> {
 /// showed its picture.
 pub fn has_provider(ext: &str) -> bool {
     static KNOWN: Mutex<Option<std::collections::HashMap<String, bool>>> = Mutex::new(None);
-    if OWN_PICTURES.contains(&ext) {
+    if OWN_PICTURES.contains(&ext) || crate::cad::is_drawing(ext) {
         return true;
     }
     if ext.is_empty() || ext.len() > 32 || !ext.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '+' | '~')) {
@@ -2752,7 +2758,7 @@ mod tests {
         assert!(super::has_provider("jpg"), "{:?}", super::provider_of("jpg"));
         assert!(!super::has_provider("rustyfiles-another-unknown-type"));
         // (Windows has none for these; we make them)
-        assert!(super::has_provider("exr") && super::has_provider("tga"));
+        assert!(super::has_provider("exr") && super::has_provider("tga") && super::has_provider("dxf"));
         assert!(!super::has_provider(""));
         assert!(!super::has_provider(r"a\b"));
         // what this machine says about the types the list never asked for (printed for a look: `-- --nocapture`)
