@@ -430,7 +430,7 @@ fn dock_app_in(key: &str, name: &str, launch: Option<&super::model::Launch>, app
             names.push(p.clone());
             exes.push(p);
         }
-        Some(Launch::Link(_)) | None => {}
+        Some(Launch::Link(_) | Launch::Drawer { .. }) | None => {}
     }
     if key.contains('\\') || key.contains('/') {
         exes.push(key.to_string());

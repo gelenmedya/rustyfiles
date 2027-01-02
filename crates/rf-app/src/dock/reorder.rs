@@ -40,15 +40,26 @@ pub fn press_kind(dx: f32) -> Press {
     if dx.abs() > DRAG_START { Press::Drag } else { Press::Click }
 }
 
+/// How long an app must stay centered over an existing drawer before drop targets the drawer (ms).
+pub const STACK_DRAWER_MS: u64 = 120;
+/// How long an app must stay centered over another pinned app before drop creates a new drawer (ms).
+pub const STACK_APP_MS: u64 = 380;
+
 /// What an item of the dock is for the purpose of moving it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     /// An app pinned to the dock (running or not).
     Pinned,
+    /// A pinned app drawer on the middle dock (reorders with pins, accepts apps, never nests inside another drawer).
+    Drawer,
     /// A running app that is not pinned; `can_pin`: it has a way to be started again, so a pin can be made from it.
     Running { can_pin: bool },
     /// The separator and the places.
     Fixed,
+}
+
+fn is_pinned_kind(k: Kind) -> bool {
+    matches!(k, Kind::Pinned | Kind::Drawer)
 }
 
 pub fn kinds(items: &[DockItem]) -> Vec<Kind> {
@@ -56,6 +67,7 @@ pub fn kinds(items: &[DockItem]) -> Vec<Kind> {
         .iter()
         .map(|i| match i {
             DockItem::App(a) if a.pinned => Kind::Pinned,
+            DockItem::Drawer(_) => Kind::Drawer,
             DockItem::App(a) => Kind::Running { can_pin: a.launch.is_some() },
             _ => Kind::Fixed,
         })
@@ -66,7 +78,7 @@ pub fn kinds(items: &[DockItem]) -> Vec<Kind> {
 /// them, and how many running ones follow. The divider is a slot of its own: counting the running apps from right behind the pinned
 /// ones found none while it was shown, and no running app could be picked up (issue 3277).
 fn counts(kinds: &[Kind]) -> (usize, usize, usize) {
-    let pinned = kinds.iter().take_while(|k| **k == Kind::Pinned).count();
+    let pinned = kinds.iter().take_while(|k| is_pinned_kind(**k)).count();
     let gap = if pinned > 0 { kinds[pinned..].iter().take_while(|k| **k == Kind::Fixed).count().min(1) } else { 0 };
     let running = kinds[pinned + gap..].iter().take_while(|k| matches!(k, Kind::Running { .. })).count();
     (pinned, gap, running)
@@ -77,7 +89,7 @@ pub fn range(kinds: &[Kind], ix: usize) -> Option<(usize, usize)> {
     let (np, gap, nr) = counts(kinds);
     let first = np + gap;
     match kinds.get(ix)? {
-        Kind::Pinned if ix < np => Some((0, np - 1)),
+        Kind::Pinned | Kind::Drawer if ix < np => Some((0, np - 1)),
         Kind::Running { can_pin } if ix >= first && ix < first + nr => Some((if *can_pin { 0 } else { first }, first + nr - 1)),
         _ => None,
     }
@@ -112,6 +124,10 @@ pub enum Landing {
     MoveRunning { from: usize, to: usize },
     /// A running app dropped among the pinned ones: pinned at index `at`.
     Pin { from: usize, at: usize },
+    /// An app (pinned or pinnable running) dropped onto an existing drawer at item index `drawer`.
+    AddToDrawer { from: usize, drawer: usize },
+    /// An app (pinned or pinnable running) held and dropped onto another pinned app at item index `target` to create a new drawer.
+    StackIntoDrawer { from: usize, target: usize },
 }
 
 /// What dropping item `from` at slot `to` does. `outside`: the pointer is well outside the dock, which cancels.
@@ -125,7 +141,7 @@ pub fn drop_result(kinds: &[Kind], from: usize, to: usize, outside: bool) -> Lan
     }
     let (np, gap, _) = counts(kinds);
     match kinds[from] {
-        Kind::Pinned => Landing::MovePinned { from, to },
+        Kind::Pinned | Kind::Drawer => Landing::MovePinned { from, to },
         Kind::Running { .. } if to < np => Landing::Pin { from, at: to },
         // (dropped on the divider's own slot: it stays a running app, the first of them)
         Kind::Running { .. } => Landing::MoveRunning { from, to: to.max(np + gap) },
@@ -139,15 +155,29 @@ pub fn drop_result(kinds: &[Kind], from: usize, to: usize, outside: bool) -> Lan
 /// changed in its own: a place of the island taken for a place of the list moved another pin (a profile of Chrome dropped in front of
 /// another moved the idle pin between them, and the island showed the same order again).
 fn pin_places(items: &[DockItem], pins: &[PinnedApp]) -> Vec<usize> {
-    let mut shown = items.iter().filter_map(|i| if let DockItem::App(a) = i { a.pinned.then_some(a) } else { None }).peekable();
+    let mut shown = items
+        .iter()
+        .filter(|i| matches!(i, DockItem::App(a) if a.pinned) || matches!(i, DockItem::Drawer(_)))
+        .peekable();
     let mut places = Vec::new();
     for (ix, pin) in pins.iter().enumerate() {
-        if shown.peek().is_some_and(|a| a.name == pin.name && a.launch.as_ref() == Some(&pin.launch)) {
+        let matches_next = shown.peek().is_some_and(|item| match item {
+            DockItem::App(a) => a.name == pin.name && a.launch.as_ref() == Some(&pin.launch),
+            DockItem::Drawer(d) => matches!(&pin.launch, rf_win::dock::Launch::Drawer { id, .. } if *id == d.id),
+            _ => false,
+        });
+        if matches_next {
             shown.next();
             places.push(ix);
         }
     }
     places
+}
+
+/// Maps a shown pinned item index (`items[item_ix]`) back to its index in `pins`.
+pub fn pin_index_of(items: &[DockItem], pins: &[PinnedApp], item_ix: usize) -> Option<usize> {
+    let places = pin_places(items, pins);
+    places.get(item_ix).copied()
 }
 
 /// A drop told in the island's places, told in the pin list's (see [`pin_places`]); the same drop when the island shows every pin.
@@ -165,7 +195,7 @@ fn in_pin_list(landing: Landing, items: &[DockItem], pins: &[PinnedApp]) -> Land
 /// [`pin_places`]) or the remembered order of the running apps (`seen`, the group keys). `items` are the island's items as they were
 /// drawn. False when nothing could be changed (a drop of nothing, an app that cannot be pinned): the model is then as it was.
 pub fn apply_landing(landing: Landing, items: &[DockItem], pins: &mut Vec<PinnedApp>, seen: &mut Vec<String>) -> bool {
-    let pinned = items.iter().take_while(|i| matches!(i, DockItem::App(a) if a.pinned)).count();
+    let pinned = items.iter().take_while(|i| matches!(i, DockItem::App(a) if a.pinned) || matches!(i, DockItem::Drawer(_))).count();
     // (the divider between the pinned and the running apps is a slot too: the running ones are counted after it)
     let first_running = pinned + usize::from(pinned > 0 && matches!(items.get(pinned), Some(DockItem::Separator)));
     match in_pin_list(landing, items, pins) {
@@ -342,6 +372,10 @@ pub struct Drag {
     dur: u32,
     /// The slides' bounce (see `Slide::bounce`).
     bounce: f32,
+    /// Candidate item index whose centre zone the dragged app is currently dwelling over, and when it entered (ms).
+    stack_hover: Option<(usize, u64)>,
+    /// Armed stack target item index (either an existing `Kind::Drawer` or another `Kind::Pinned` app).
+    stack_target: Option<usize>,
 }
 
 /// How a drag ended.
@@ -363,7 +397,65 @@ impl Drag {
         let range = range(&kinds, ix)?;
         let slot_x = slots.get(ix)?.0;
         let n = kinds.len();
-        Some(Drag { ix, kinds, range, grab: pointer_x - slot_x, order: (0..n).collect(), slides: vec![Slide::default(); n], lift: Slide::default(), outside: false, pointer_x, pointer_y: None, dur, bounce })
+        Some(Drag {
+            ix,
+            kinds,
+            range,
+            grab: pointer_x - slot_x,
+            order: (0..n).collect(),
+            slides: vec![Slide::default(); n],
+            lift: Slide::default(),
+            outside: false,
+            pointer_x,
+            pointer_y: None,
+            dur,
+            bounce,
+            stack_hover: None,
+            stack_target: None,
+        })
+    }
+
+    /// The item index currently highlighted as a drawer drop/stack target, if any.
+    pub fn stack_target(&self) -> Option<usize> {
+        self.stack_target
+    }
+
+    /// Advances dwell timing while the pointer stays still over a candidate stack target. Returns `true` if `stack_target` changed.
+    pub fn tick(&mut self, now: u64) -> bool {
+        let Some((cand, since)) = self.stack_hover else { return false };
+        if self.stack_target == Some(cand) {
+            return false;
+        }
+        let dwell = if self.kinds.get(cand) == Some(&Kind::Drawer) { STACK_DRAWER_MS } else { STACK_APP_MS };
+        if now.saturating_sub(since) >= dwell {
+            self.stack_target = Some(cand);
+            return true;
+        }
+        false
+    }
+
+    fn can_stack_into_drawer(&self) -> bool {
+        matches!(self.kinds.get(self.ix), Some(Kind::Pinned | Kind::Running { can_pin: true }))
+    }
+
+    fn find_stack_candidate(&self, held_center: f32, slots: &[(f32, f32)]) -> Option<usize> {
+        if !self.can_stack_into_drawer() {
+            return None;
+        }
+        let (np, _, _) = counts(&self.kinds);
+        for item in 0..np {
+            if item == self.ix {
+                continue;
+            }
+            let slot = self.slot_of(item);
+            let Some(&(sx, sw)) = slots.get(slot) else { continue };
+            let center = sx + sw / 2.0;
+            let half_zone = if self.kinds[item] == Kind::Drawer { sw * 0.34 } else { sw * 0.22 };
+            if (held_center - center).abs() <= half_zone {
+                return Some(item);
+            }
+        }
+        None
     }
 
     /// How many items the drag was made for.
@@ -421,17 +513,39 @@ impl Drag {
         self.pointer_x = x;
         self.pointer_y = Some(y);
         self.outside = is_outside(y, glass[1], glass[1] + glass[3]);
+        let mut changed = false;
+        let held_center = self.pointer_base(slots) + slots[self.ix].1 / 2.0;
+        // Detect hovering over the centre of a drawer or another pinned app to stack/add instead of sliding it away.
+        let cand = if self.outside { None } else { self.find_stack_candidate(held_center, slots) };
+        let prev_stack = self.stack_target;
+        match cand {
+            Some(c) => {
+                if self.stack_hover.is_none_or(|(prev, _)| prev != c) {
+                    self.stack_hover = Some((c, now));
+                    self.stack_target = None;
+                }
+                self.tick(now);
+            }
+            None => {
+                self.stack_hover = None;
+                self.stack_target = None;
+            }
+        }
+        if self.stack_target != prev_stack {
+            changed = true;
+        }
         let target = if self.outside {
             self.ix
+        } else if self.stack_hover.is_some() && cand.is_some_and(|c| self.kinds[c] == Kind::Drawer || self.stack_target == Some(c)) {
+            // Hold current slot order steady while targeting a drawer or armed stack target so the icon doesn't dodge away.
+            self.target()
         } else {
             // (the width of the icon's own slot, which does not change while the icon is carried: the width of the slot it is over now
             // would move the centre by the difference of two slots' widths at every change of target, and where that carries it back
             // over the boundary the target would flip on every move)
-            let held_center = self.pointer_base(slots) + slots[self.ix].1 / 2.0;
             let centers: Vec<f32> = slots.iter().map(|&(sx, w)| sx + w / 2.0).collect();
             nearest(&centers, self.range.0, self.range.1, held_center)
         };
-        let mut changed = false;
         if target != self.target() {
             let next = order_after(self.order.len(), self.ix, target);
             for (slot, &item) in next.iter().enumerate() {
@@ -457,8 +571,22 @@ impl Drag {
     pub fn finish(self, commit: bool, slots: &[(f32, f32)], now: u64) -> Finished {
         let n = self.order.len();
         let held = self.held_x(slots, now);
-        let drop = if commit { drop_result(&self.kinds, self.ix, self.target(), self.outside) } else { Landing::Nothing };
-        let order: Vec<usize> = if drop == Landing::Nothing { (0..n).collect() } else { self.order.clone() };
+        let drop = if !commit || self.outside {
+            Landing::Nothing
+        } else if let Some(target) = self.stack_target {
+            if self.kinds.get(target) == Some(&Kind::Drawer) {
+                Landing::AddToDrawer { from: self.ix, drawer: target }
+            } else {
+                Landing::StackIntoDrawer { from: self.ix, target }
+            }
+        } else {
+            drop_result(&self.kinds, self.ix, self.target(), self.outside)
+        };
+        let order: Vec<usize> = if matches!(drop, Landing::Nothing | Landing::AddToDrawer { .. } | Landing::StackIntoDrawer { .. }) {
+            (0..n).collect()
+        } else {
+            self.order.clone()
+        };
         let slides = (0..n)
             .map(|slot| {
                 let item = order[slot];
@@ -1031,5 +1159,33 @@ mod tests {
         let mut d = Drag::begin(row(true), 1, 80.0, &s, SLIDE_MS, 0.0).unwrap();
         d.moved(84.0, 50.0, glass(), &s, NOW);
         assert_eq!(d.finish(true, &s, NOW).drop, Landing::Nothing);
+    }
+
+    #[test]
+    fn dragging_app_onto_drawer_or_dwelling_on_pinned_app_stacks_into_drawer() {
+        let s = slots();
+        let kinds = vec![Kind::Drawer, Kind::Pinned, Kind::Pinned, Kind::Running { can_pin: true }, Kind::Fixed, Kind::Fixed, Kind::Fixed];
+        // A drawer itself can reorder among pins and never stacks into another pin.
+        let mut drag_drawer = Drag::begin(kinds.clone(), 0, 34.0, &s, SLIDE_MS, 0.0).unwrap();
+        drag_drawer.moved(88.0, 50.0, glass(), &s, NOW);
+        drag_drawer.tick(NOW + STACK_APP_MS + 100);
+        assert_eq!(drag_drawer.stack_target(), None);
+        assert_eq!(drag_drawer.finish(true, &s, NOW + 500).drop, Landing::MovePinned { from: 0, to: 1 });
+
+        // Dragging pinned app 1 onto drawer 0's centre arms AddToDrawer after STACK_DRAWER_MS.
+        let mut drag_to_drawer = Drag::begin(kinds.clone(), 1, 88.0, &s, SLIDE_MS, 0.0).unwrap();
+        drag_to_drawer.moved(34.0, 50.0, glass(), &s, NOW);
+        assert_eq!(drag_to_drawer.stack_target(), None, "no instant snap before dwell");
+        assert!(drag_to_drawer.tick(NOW + STACK_DRAWER_MS));
+        assert_eq!(drag_to_drawer.stack_target(), Some(0));
+        assert_eq!(drag_to_drawer.finish(true, &s, NOW + STACK_DRAWER_MS).drop, Landing::AddToDrawer { from: 1, drawer: 0 });
+
+        // Dragging pinned app 2 over pinned app 1's centre and dwelling STACK_APP_MS arms StackIntoDrawer.
+        let mut drag_stack = Drag::begin(kinds, 2, 142.0, &s, SLIDE_MS, 0.0).unwrap();
+        drag_stack.moved(88.0, 50.0, glass(), &s, NOW);
+        assert!(!drag_stack.tick(NOW + STACK_APP_MS - 10));
+        assert!(drag_stack.tick(NOW + STACK_APP_MS));
+        assert_eq!(drag_stack.stack_target(), Some(1));
+        assert_eq!(drag_stack.finish(true, &s, NOW + STACK_APP_MS).drop, Landing::StackIntoDrawer { from: 2, target: 1 });
     }
 }

@@ -27,6 +27,10 @@ pub enum Fixed {
     PinHere,
     /// Give a pin that is one screen's back to every dock.
     PinEverywhere,
+    /// Open the submenu of existing middle-dock drawers (plus "New drawer").
+    AddToDrawer,
+    /// Create a new middle-dock drawer containing this app (shown directly when no drawers exist yet).
+    NewDrawer,
     /// Pin the app in rustyfiles' Start (issue 174: an app pinned from the dock did not show in Start).
     PinStart,
     /// Take the app off rustyfiles' Start.
@@ -123,6 +127,21 @@ pub fn with_screen_row(mut rows: Vec<Fixed>, here: Option<bool>) -> Vec<Fixed> {
     rows
 }
 
+/// The fixed rows with the single middle-dock drawer row put in, right after the dock's pin rows: `AddToDrawer` (opens a submenu)
+/// when at least one drawer exists, or `NewDrawer` directly when none exist yet. Offered only when the app is pinned or can be pinned.
+pub fn with_drawer_rows(mut rows: Vec<Fixed>, has_drawers: bool, can_pin: bool) -> Vec<Fixed> {
+    if !can_pin {
+        return rows;
+    }
+    let row = if has_drawers { Fixed::AddToDrawer } else { Fixed::NewDrawer };
+    let at = rows
+        .iter()
+        .rposition(|r| matches!(r, Fixed::Pin | Fixed::Unpin | Fixed::PinHere | Fixed::PinEverywhere))
+        .map_or_else(|| rows.iter().position(|r| matches!(r, Fixed::Open)).map_or(0, |i| i + 1), |i| i + 1);
+    rows.insert(at, row);
+    rows
+}
+
 /// The fixed rows with the rows for a monitor put in. `monitors`: the numbers to offer (none with one monitor).
 /// * An app with a window (a close row is there): one "open on monitor N" for every monitor the window is not on, and "fit to the
 ///   screen", before "End task" and the close rows.
@@ -190,7 +209,7 @@ impl Hideable {
             Fixed::Open => None,
             Fixed::RunAsAdmin => Some(Hideable::RunAsAdmin),
             Fixed::OpenLocation => Some(Hideable::OpenLocation),
-            Fixed::Pin | Fixed::Unpin | Fixed::PinHere | Fixed::PinEverywhere => Some(Hideable::DockPin),
+            Fixed::Pin | Fixed::Unpin | Fixed::PinHere | Fixed::PinEverywhere | Fixed::AddToDrawer | Fixed::NewDrawer => Some(Hideable::DockPin),
             Fixed::PinStart | Fixed::UnpinStart => Some(Hideable::StartPin),
             Fixed::RemoveRecent => None,
             Fixed::Properties => Some(Hideable::Properties),
@@ -746,5 +765,14 @@ mod tests {
         let hidden = ["dock_pin".to_string()];
         assert_eq!(without_hidden(with_screen_row(vec![Fixed::Open, Fixed::Pin], Some(false)), &hidden), vec![Fixed::Open]);
         assert_eq!(without_hidden(with_screen_row(vec![Fixed::Open, Fixed::Unpin], Some(true)), &hidden), vec![Fixed::Open]);
+    }
+
+    #[test]
+    fn drawer_row_uses_submenu_when_drawers_exist_and_hides_with_dock_pin() {
+        assert_eq!(with_drawer_rows(vec![Fixed::Open, Fixed::Unpin, Fixed::CloseWindow], false, true), vec![Fixed::Open, Fixed::Unpin, Fixed::NewDrawer, Fixed::CloseWindow]);
+        assert_eq!(with_drawer_rows(vec![Fixed::Open, Fixed::Unpin, Fixed::CloseWindow], true, true), vec![Fixed::Open, Fixed::Unpin, Fixed::AddToDrawer, Fixed::CloseWindow]);
+        assert_eq!(with_drawer_rows(vec![Fixed::Open, Fixed::CloseWindow], true, false), vec![Fixed::Open, Fixed::CloseWindow]);
+        let hidden = ["dock_pin".to_string()];
+        assert_eq!(without_hidden(with_drawer_rows(vec![Fixed::Open, Fixed::Unpin], true, true), &hidden), vec![Fixed::Open]);
     }
 }

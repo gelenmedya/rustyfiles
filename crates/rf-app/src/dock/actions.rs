@@ -206,7 +206,7 @@ fn is_file_explorer_pin(key: &str, launch: Option<&Launch>) -> bool {
         Some(Launch::Exe { path, args }) => {
             args.trim().is_empty() && path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("explorer.exe"))
         }
-        None => false,
+        Some(Launch::Drawer { .. }) | None => false,
     }
 }
 

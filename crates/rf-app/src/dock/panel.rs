@@ -1305,6 +1305,7 @@ fn start_state_changed(id: PanelId, open: bool, cx: &mut App) {
 pub fn shutdown(cx: &mut App) {
     // the pop-ups above the icons (made when first needed) go with the dock
     super::app_menu::shutdown(cx);
+    super::drawer_popup::shutdown(cx);
     super::island_menu::shutdown(cx);
     super::sys_menu::shutdown(cx);
     super::hover_preview::shutdown(cx);
@@ -1347,6 +1348,7 @@ mod expanded_panel_tests {
 pub fn only_panels_left(cx: &App) -> bool {
     let mut mine: Vec<WindowId> = panel(cx).map(|p| p.slots.iter().map(|s| s.window).collect()).unwrap_or_default();
     mine.extend(super::app_menu::window_ids(cx));
+    mine.extend(super::drawer_popup::window_ids(cx));
     mine.extend(super::island_menu::window_ids(cx));
     mine.extend(super::sys_menu::window_ids(cx));
     mine.extend(super::hover_preview::window_ids(cx));

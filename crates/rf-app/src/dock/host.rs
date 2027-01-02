@@ -3279,6 +3279,7 @@ fn autohide_step(cx: &mut App) -> bool {
     let active = host.active_dock().id;
     let busy = super::panel::is_open(cx)
         || super::app_menu::is_open(cx)
+        || super::drawer_popup::is_open(cx)
         || super::island_menu::is_open(cx)
         || super::sys_menu::is_open(cx)
         || super::hover_preview::is_shown(cx);

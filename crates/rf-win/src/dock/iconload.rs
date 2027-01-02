@@ -298,6 +298,10 @@ pub fn fetch(src: &IconSource, need: u32) -> anyhow::Result<(Bgra, Used)> {
                 }
             }
         }
+        IconSource::File(p) if is_picture_file(p) => match ico_file(p) {
+            Some(bgra) if visible(&bgra) => Ok((bgra, Used::IconFile)),
+            _ => shell(Used::Shell),
+        },
         IconSource::File(p) if need > SHELL_OK_PX => match from_file(p, 0, need) {
             Some(r) => Ok(r),
             None => shell(Used::Shell),

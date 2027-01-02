@@ -23,12 +23,32 @@ use super::model::{DockApp, IconSource, Launch, PinnedApp, is_uuid, is_web_app, 
 /// The file's name in the config folder.
 pub const FILE: &str = "dock-pins.json";
 
+/// Prefix for built-in vector drawer icons stored in `IconRec::Shell`.
+pub const DRAWER_ICON_PREFIX: &str = "rf:drawer";
+/// Default built-in icon for a newly created drawer.
+pub const DRAWER_ICON_DEFAULT: &str = "rf:drawer";
+
+/// What is dropped onto a pinned app or drawer to create or populate a drawer.
+#[derive(Clone, Debug)]
+pub enum DrawerAddSource {
+    /// An existing top-level pin at this index in the shown pins list (`alive_indices`).
+    PinIndex(usize),
+    /// A running app that is not yet pinned.
+    RunningApp(DockApp),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum LaunchRec {
     Link { path: PathBuf },
     Exe { path: PathBuf, #[serde(default)] args: String },
     Packaged { id: String },
+    /// A user-created drawer holding pinned apps on the middle dock.
+    Drawer {
+        id: String,
+        #[serde(default)]
+        items: Vec<OwnPin>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,6 +88,7 @@ impl OwnPin {
                 Launch::Link(path) => LaunchRec::Link { path: path.clone() },
                 Launch::Exe { path, args } => LaunchRec::Exe { path: path.clone(), args: args.clone() },
                 Launch::Packaged(id) => LaunchRec::Packaged { id: id.clone() },
+                Launch::Drawer { id, items } => LaunchRec::Drawer { id: id.clone(), items: items.iter().map(OwnPin::from_pinned).collect() },
             },
             icon: match &p.icon {
                 IconSource::File(path) => IconRec::File { path: path.clone() },
@@ -82,6 +103,10 @@ impl OwnPin {
     }
 
     pub fn to_pinned(&self) -> PinnedApp {
+        self.to_pinned_with(&|_| true)
+    }
+
+    pub fn to_pinned_with(&self, exists: &impl Fn(&Path) -> bool) -> PinnedApp {
         PinnedApp {
             name: self.name.clone(),
             aumid: self.aumid.clone(),
@@ -90,6 +115,10 @@ impl OwnPin {
                 LaunchRec::Link { path } => Launch::Link(path.clone()),
                 LaunchRec::Exe { path, args } => Launch::Exe { path: path.clone(), args: args.clone() },
                 LaunchRec::Packaged { id } => Launch::Packaged(id.clone()),
+                LaunchRec::Drawer { id, items } => Launch::Drawer {
+                    id: id.clone(),
+                    items: alive_in(items, exists).into_iter().map(|i| items[i].to_pinned()).collect(),
+                },
             },
             icon: match &self.icon {
                 IconRec::File { path } => IconSource::File(path.clone()),
@@ -100,11 +129,47 @@ impl OwnPin {
         }
     }
 
+    pub fn is_drawer(&self) -> bool {
+        matches!(self.launch, LaunchRec::Drawer { .. })
+    }
+
+    pub fn drawer_id(&self) -> Option<&str> {
+        match &self.launch {
+            LaunchRec::Drawer { id, .. } => Some(id.as_str()),
+            _ => None,
+        }
+    }
+
+    pub fn drawer_items(&self) -> Option<&[OwnPin]> {
+        match &self.launch {
+            LaunchRec::Drawer { items, .. } => Some(items),
+            _ => None,
+        }
+    }
+
+    pub fn drawer_items_mut(&mut self) -> Option<&mut Vec<OwnPin>> {
+        match &mut self.launch {
+            LaunchRec::Drawer { items, .. } => Some(items),
+            _ => None,
+        }
+    }
+
+    pub fn new_drawer(id: String, name: String, items: Vec<OwnPin>) -> OwnPin {
+        OwnPin {
+            name,
+            aumid: None,
+            exe: None,
+            launch: LaunchRec::Drawer { id, items },
+            icon: IconRec::Shell { name: DRAWER_ICON_DEFAULT.into() },
+            screen: None,
+        }
+    }
+
     /// The program this pin starts, lower case, when it names one.
     fn program(&self) -> Option<String> {
         self.exe.clone().or_else(|| match &self.launch {
             LaunchRec::Exe { path, .. } | LaunchRec::Link { path } => Some(path.to_string_lossy().to_lowercase()),
-            LaunchRec::Packaged { .. } => None,
+            LaunchRec::Packaged { .. } | LaunchRec::Drawer { .. } => None,
         })
     }
 }
@@ -132,6 +197,7 @@ pub fn pin_from_app(app: &DockApp) -> Option<OwnPin> {
             (LaunchRec::Exe { path: path.clone(), args: args.clone() }, Some(exe), id)
         }
         Launch::Packaged(id) => (LaunchRec::Packaged { id: id.clone() }, None, Some(id.to_lowercase())),
+        Launch::Drawer { .. } => return None,
     };
     // the icon: the app's own; a running window's own icon cannot be kept, so the program's (or the package's) is used
     let icon = match &app.icon {
@@ -142,6 +208,7 @@ pub fn pin_from_app(app: &DockApp) -> Option<OwnPin> {
         IconSource::Window(_) => match launch {
             Launch::Exe { path, .. } | Launch::Link(path) => IconRec::File { path: path.clone() },
             Launch::Packaged(id) => IconRec::Packaged { id: id.clone() },
+            Launch::Drawer { .. } => return None,
         },
     };
     Some(OwnPin { name: app.name.clone(), aumid, exe, launch: launch_rec, icon, screen: None })
@@ -169,6 +236,9 @@ impl Default for PinFile {
 /// Whether two pins are the same launcher: they start the same thing, or are the same app by AppUserModelID or by program. Not by
 /// program alone when their arguments differ (issue 4373: three shortcuts that start Explorer with a script each are three pins).
 fn same_pin(p: &OwnPin, pin: &OwnPin) -> bool {
+    if p.is_drawer() || pin.is_drawer() {
+        return p.drawer_id().is_some() && p.drawer_id() == pin.drawer_id();
+    }
     let same_thing = match (&p.launch, &pin.launch) {
         (LaunchRec::Link { path: a }, LaunchRec::Link { path: b }) => same_path(a, b),
         (LaunchRec::Exe { path: pa, args: aa }, LaunchRec::Exe { path: pb, args: ab }) => same_path(pa, pb) && aa == ab,
@@ -189,7 +259,7 @@ pub(super) fn other_arguments(p: &OwnPin, launch: &Launch) -> bool {
     let theirs = match launch {
         Launch::Link(path) => LaunchRec::Link { path: path.clone() },
         Launch::Exe { path, args } => LaunchRec::Exe { path: path.clone(), args: args.clone() },
-        Launch::Packaged(_) => return false,
+        Launch::Packaged(_) | Launch::Drawer { .. } => return false,
     };
     if let (LaunchRec::Link { path: a }, LaunchRec::Link { path: b }) = (&p.launch, &theirs)
         && same_path(a, b)
@@ -203,7 +273,7 @@ fn arguments(launch: &LaunchRec) -> Option<String> {
     let args = match launch {
         LaunchRec::Link { path } => super::pins::read_link(path)?.args,
         LaunchRec::Exe { args, .. } => args.clone(),
-        LaunchRec::Packaged { .. } => return None,
+        LaunchRec::Packaged { .. } | LaunchRec::Drawer { .. } => return None,
     };
     let args = args.trim();
     // (Chrome's and Edge's taskbar pins name the first profile, their Start menu shortcuts do not: one app)
@@ -214,7 +284,7 @@ fn arguments(launch: &LaunchRec) -> Option<String> {
 /// The index in `list` of the pin that stands for this dock app (see [`PinFile::find`] for the order of the evidence).
 fn find_in(list: &[OwnPin], app: &DockApp) -> Option<usize> {
     let key = app.key.to_lowercase();
-    let same = |f: &dyn Fn(&OwnPin) -> bool| list.iter().position(f);
+    let same = |f: &dyn Fn(&OwnPin) -> bool| list.iter().position(|p| !p.is_drawer() && f(p));
     let other = |p: &OwnPin| app.launch.as_ref().is_some_and(|l| other_arguments(p, l));
     // (the very thing the app starts is the surest evidence: pins that start the same program another way stand beside it, issue 4373)
     starts_in(list, app)
@@ -244,7 +314,7 @@ fn starts_in(list: &[OwnPin], app: &DockApp) -> Option<usize> {
     if !app.pinned && (is_web_app(&key) || is_uuid(&key)) {
         return None;
     }
-    list.iter().position(|p| Some(&p.to_pinned().launch) == app.launch.as_ref())
+    list.iter().position(|p| !p.is_drawer() && Some(&p.to_pinned().launch) == app.launch.as_ref())
 }
 
 /// The pin of `list` that surely is this app's, for what must not land on a neighbour (a pin's screen, issue 3636).
@@ -267,7 +337,7 @@ fn alive_in(list: &[OwnPin], exists: impl Fn(&Path) -> bool) -> Vec<usize> {
         .enumerate()
         .filter(|(_, p)| match &p.launch {
             LaunchRec::Link { path } | LaunchRec::Exe { path, .. } => exists(path),
-            LaunchRec::Packaged { .. } => true,
+            LaunchRec::Packaged { .. } | LaunchRec::Drawer { .. } => true,
         })
         .map(|(i, _)| i)
         .collect()
@@ -282,15 +352,28 @@ impl PinFile {
     pub fn parse(text: &str) -> Option<PinFile> {
         let v: serde_json::Value = serde_json::from_str(text).ok()?;
         let obj = v.as_object()?;
+        let parse_entry = |e: &serde_json::Value, allow_drawer: bool| -> Option<OwnPin> {
+            let mut pin = serde_json::from_value::<OwnPin>(e.clone()).ok()?;
+            if pin.name.trim().is_empty() {
+                return None;
+            }
+            if let LaunchRec::Drawer { id, items } = &mut pin.launch {
+                if !allow_drawer || id.trim().is_empty() {
+                    return None;
+                }
+                items.retain(|child| !child.is_drawer() && !child.name.trim().is_empty());
+            }
+            Some(pin)
+        };
         let pins = obj
             .get("pins")
             .and_then(|p| p.as_array())
-            .map(|a| a.iter().filter_map(|e| serde_json::from_value::<OwnPin>(e.clone()).ok()).filter(|p| !p.name.trim().is_empty()).collect())
+            .map(|a| a.iter().filter_map(|e| parse_entry(e, true)).collect())
             .unwrap_or_default();
         let left = obj
             .get("left")
             .and_then(|p| p.as_array())
-            .map(|a| a.iter().filter_map(|e| serde_json::from_value::<OwnPin>(e.clone()).ok()).filter(|p| !p.name.trim().is_empty()).collect())
+            .map(|a| a.iter().filter_map(|e| parse_entry(e, false)).collect())
             .unwrap_or_default();
         Some(PinFile {
             version: obj.get("version").and_then(|x| x.as_u64()).unwrap_or(1) as u32,
@@ -346,7 +429,7 @@ impl PinFile {
         if let Some(i) = self.find(app) {
             let alive = match &self.pins[i].launch {
                 LaunchRec::Link { path } | LaunchRec::Exe { path, .. } => exists(path),
-                LaunchRec::Packaged { .. } => true,
+                LaunchRec::Packaged { .. } | LaunchRec::Drawer { .. } => true,
             };
             if alive {
                 return false;
@@ -516,7 +599,7 @@ impl PinFile {
     /// The pins as the island shows them: those whose program or shortcut still exists (`exists`), in the file's order. A pin whose
     /// program is gone stays in the file (it may come back) and out of the island.
     pub fn alive(&self, exists: impl Fn(&Path) -> bool) -> Vec<PinnedApp> {
-        self.alive_indices(exists).into_iter().map(|i| self.pins[i].to_pinned()).collect()
+        self.alive_indices(&exists).into_iter().map(|i| self.pins[i].to_pinned_with(&exists)).collect()
     }
 
     /// The pins of [`alive`](Self::alive) and the launchers of [`left_alive`](Self::left_alive) that one monitor's dock holds, each
@@ -524,12 +607,227 @@ impl PinFile {
     pub fn alive_screens(&self, exists: impl Fn(&Path) -> bool) -> Vec<(PinnedApp, String)> {
         // (the disk is asked only about the pins that have a screen: with none, which is nearly always, about nothing)
         let given = self.pins.iter().chain(&self.left).filter_map(|p| p.screen.clone().map(|s| (p, s)));
-        given.filter(|(p, _)| !alive_in(std::slice::from_ref(*p), &exists).is_empty()).map(|(p, s)| (p.to_pinned(), s)).collect()
+        given.filter(|(p, _)| !alive_in(std::slice::from_ref(*p), &exists).is_empty()).map(|(p, s)| (p.to_pinned_with(&exists), s)).collect()
     }
 
     /// The file's indices of the pins `alive` returns, in the same order: the island's n-th pinned app is the pin at the n-th index.
     pub fn alive_indices(&self, exists: impl Fn(&Path) -> bool) -> Vec<usize> {
         alive_in(&self.pins, exists)
+    }
+
+    /// The `(id, name)` of every drawer on the middle dock, in display order.
+    pub fn drawers(&self) -> Vec<(String, String)> {
+        self.pins.iter().filter_map(|p| p.drawer_id().map(|id| (id.to_string(), p.name.clone()))).collect()
+    }
+
+    fn next_drawer_id(&self) -> String {
+        for n in 1.. {
+            let candidate = format!("drawer-{n}");
+            if !self.pins.iter().any(|p| p.drawer_id() == Some(candidate.as_str())) {
+                return candidate;
+            }
+        }
+        unreachable!()
+    }
+
+    fn drawer_index(&self, drawer_id: &str) -> Option<usize> {
+        self.pins.iter().position(|p| p.drawer_id() == Some(drawer_id))
+    }
+
+    /// Creates a new drawer on the middle dock. When `seed` is `Some`, moves that app's top-level pin into the drawer (placing the
+    /// drawer where the pin stood) or pins it into the drawer if it is not yet pinned. Returns the new drawer's id.
+    pub fn create_drawer(&mut self, name: String, seed: Option<&DockApp>) -> Option<String> {
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            return None;
+        }
+        let id = self.next_drawer_id();
+        let (items, insert_at) = match seed {
+            Some(app) => {
+                if let Some(i) = self.find(app) {
+                    let pin = self.pins.remove(i);
+                    (vec![pin], i)
+                } else if let Some(pin) = pin_from_app(app) {
+                    (vec![pin], self.pins.len())
+                } else {
+                    return None;
+                }
+            }
+            None => (Vec::new(), self.pins.len()),
+        };
+        let drawer = OwnPin::new_drawer(id.clone(), name, items);
+        self.pins.insert(insert_at.min(self.pins.len()), drawer);
+        Some(id)
+    }
+
+    /// Drag-and-drop creation of a new drawer by stacking `dragged` onto the shown pin at `target_shown_ix` (`alive_indices`).
+    /// Replaces the target pin with a new drawer containing `[target, dragged]`. Returns the new drawer's id.
+    pub fn create_drawer_from_drop(
+        &mut self,
+        target_shown_ix: usize,
+        dragged: DrawerAddSource,
+        default_name: String,
+        exists: impl Fn(&Path) -> bool,
+    ) -> Option<String> {
+        let name = default_name.trim().to_string();
+        if name.is_empty() {
+            return None;
+        }
+        let alive = self.alive_indices(exists);
+        let target_file_ix = *alive.get(target_shown_ix)?;
+        if self.pins[target_file_ix].is_drawer() {
+            return None;
+        }
+        let id = self.next_drawer_id();
+        let (target_pin, dragged_pin, insert_at) = match dragged {
+            DrawerAddSource::PinIndex(drag_shown_ix) => {
+                let drag_file_ix = *alive.get(drag_shown_ix)?;
+                if drag_file_ix == target_file_ix || self.pins[drag_file_ix].is_drawer() {
+                    return None;
+                }
+                if drag_file_ix < target_file_ix {
+                    let target_pin = self.pins.remove(target_file_ix);
+                    let dragged_pin = self.pins.remove(drag_file_ix);
+                    (target_pin, dragged_pin, target_file_ix - 1)
+                } else {
+                    let dragged_pin = self.pins.remove(drag_file_ix);
+                    let target_pin = self.pins.remove(target_file_ix);
+                    (target_pin, dragged_pin, target_file_ix)
+                }
+            }
+            DrawerAddSource::RunningApp(app) => {
+                if self.has_screen(&app) {
+                    return None;
+                }
+                let dragged_pin = pin_from_app(&app)?;
+                if same_pin(&self.pins[target_file_ix], &dragged_pin) {
+                    return None;
+                }
+                let target_pin = self.pins.remove(target_file_ix);
+                (target_pin, dragged_pin, target_file_ix)
+            }
+        };
+        let drawer = OwnPin::new_drawer(id.clone(), name, vec![target_pin, dragged_pin]);
+        self.pins.insert(insert_at.min(self.pins.len()), drawer);
+        Some(id)
+    }
+
+    /// Moves or pins `app` into the drawer `drawer_id`. If `app` is already pinned on the dock (top-level or another drawer), it is
+    /// moved so it is never duplicated. Returns `false` if the drawer does not exist, already holds `app`, or `app` cannot be pinned.
+    pub fn add_to_drawer(&mut self, drawer_id: &str, app: &DockApp) -> bool {
+        let Some(d_ix) = self.drawer_index(drawer_id) else { return false };
+        if self.pins[d_ix].drawer_items().is_some_and(|items| find_in(items, app).is_some()) {
+            return false;
+        }
+        let pin = if let Some(i) = self.find(app) {
+            self.pins.remove(i)
+        } else if let Some(pin) = self.take_from_other_drawer(drawer_id, app) {
+            pin
+        } else {
+            let Some(pin) = pin_from_app(app) else { return false };
+            pin
+        };
+        let Some(d_ix) = self.drawer_index(drawer_id) else { return false };
+        let Some(items) = self.pins[d_ix].drawer_items_mut() else { return false };
+        items.push(pin);
+        true
+    }
+
+    fn take_from_other_drawer(&mut self, skip_drawer_id: &str, app: &DockApp) -> Option<OwnPin> {
+        for pin in &mut self.pins {
+            if pin.drawer_id() == Some(skip_drawer_id) {
+                continue;
+            }
+            if let Some(items) = pin.drawer_items_mut()
+                && let Some(i) = find_in(items, app)
+            {
+                return Some(items.remove(i));
+            }
+        }
+        None
+    }
+
+    /// Moves a top-level shown pin (by index in `alive_indices`) into an existing drawer by drag-and-drop.
+    pub fn add_pin_index_to_drawer(&mut self, drawer_id: &str, pin_shown_ix: usize, exists: impl Fn(&Path) -> bool) -> bool {
+        let alive = self.alive_indices(exists);
+        let Some(&pin_file_ix) = alive.get(pin_shown_ix) else { return false };
+        if self.pins[pin_file_ix].is_drawer() {
+            return false;
+        }
+        let Some(d_ix) = self.drawer_index(drawer_id) else { return false };
+        if self.pins[d_ix].drawer_items().is_some_and(|items| items.iter().any(|p| same_pin(p, &self.pins[pin_file_ix]))) {
+            return false;
+        }
+        let pin = self.pins.remove(pin_file_ix);
+        let Some(d_ix) = self.drawer_index(drawer_id) else { return false };
+        let Some(items) = self.pins[d_ix].drawer_items_mut() else { return false };
+        items.push(pin);
+        true
+    }
+
+    /// Removes the `item_shown_ix`-th alive item from drawer `drawer_id`. When `to_dock` is `true`, puts it back on the top-level
+    /// dock right beside the drawer; when `false`, unpins it completely.
+    pub fn remove_from_drawer(&mut self, drawer_id: &str, item_shown_ix: usize, to_dock: bool, exists: impl Fn(&Path) -> bool) -> bool {
+        let Some(d_ix) = self.drawer_index(drawer_id) else { return false };
+        let Some(items) = self.pins[d_ix].drawer_items() else { return false };
+        let alive = alive_in(items, exists);
+        let Some(&file_ix) = alive.get(item_shown_ix) else { return false };
+        let pin = self.pins[d_ix].drawer_items_mut().unwrap().remove(file_ix);
+        if to_dock {
+            let at = (d_ix + 1).min(self.pins.len());
+            self.pins.insert(at, pin);
+        }
+        true
+    }
+
+    /// Reorders an item inside drawer `drawer_id` from `from_shown` to `to_shown` (indices among its alive items).
+    pub fn reorder_drawer_item(&mut self, drawer_id: &str, from_shown: usize, to_shown: usize, exists: impl Fn(&Path) -> bool) -> bool {
+        if from_shown == to_shown {
+            return false;
+        }
+        let Some(d_ix) = self.drawer_index(drawer_id) else { return false };
+        let Some(items) = self.pins[d_ix].drawer_items_mut() else { return false };
+        let alive = alive_in(items, exists);
+        let (Some(&from), Some(&to)) = (alive.get(from_shown), alive.get(to_shown)) else { return false };
+        let item = items.remove(from);
+        let dest = if from < to { to } else { to };
+        items.insert(dest.min(items.len()), item);
+        true
+    }
+
+    /// Renames drawer `drawer_id`. Rejects empty/whitespace-only names.
+    pub fn rename_drawer(&mut self, drawer_id: &str, new_name: String) -> bool {
+        let trimmed = new_name.trim().to_string();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let Some(d_ix) = self.drawer_index(drawer_id) else { return false };
+        if self.pins[d_ix].name == trimmed {
+            return false;
+        }
+        self.pins[d_ix].name = trimmed;
+        true
+    }
+
+    /// Sets the custom or built-in icon of drawer `drawer_id`.
+    pub fn set_drawer_icon(&mut self, drawer_id: &str, icon: IconRec) -> bool {
+        let Some(d_ix) = self.drawer_index(drawer_id) else { return false };
+        if self.pins[d_ix].icon == icon {
+            return false;
+        }
+        self.pins[d_ix].icon = icon;
+        true
+    }
+
+    /// Removes drawer `drawer_id` from the dock. When `keep_pins` is `true` ("Ungroup"), splices all of its pinned apps back onto
+    /// the dock in the drawer's place so none are lost.
+    pub fn delete_drawer(&mut self, drawer_id: &str, keep_pins: bool) -> bool {
+        let Some(d_ix) = self.drawer_index(drawer_id) else { return false };
+        let removed = self.pins.remove(d_ix);
+        if keep_pins && let LaunchRec::Drawer { items, .. } = removed.launch {
+            self.pins.splice(d_ix..d_ix, items);
+        }
+        true
     }
 }
 
@@ -755,16 +1053,30 @@ pub fn heal(path: &Path) -> usize {
     changed += repair_store_pins_with(&mut file.left, &file.pins, super::identity::repair_store_id);
     changed += repair_link_pins(&mut file.pins, super::pins::pinned_from_shortcut);
     changed += repair_link_pins(&mut file.left, super::pins::pinned_from_shortcut);
-    let started: Vec<PathBuf> = file.pins.iter().chain(&file.left).filter_map(|p| match &p.launch {
-        LaunchRec::Exe { path, .. } => Some(path.clone()),
-        _ => None,
-    }).collect();
-    for pin in file.pins.iter_mut().chain(file.left.iter_mut()) {
+    for pin in file.pins.iter_mut() {
+        if let LaunchRec::Drawer { items, .. } = &mut pin.launch {
+            changed += repair_link_pins(items, super::pins::pinned_from_shortcut);
+        }
+    }
+    let started: Vec<PathBuf> = file
+        .pins
+        .iter()
+        .chain(&file.left)
+        .flat_map(|p| match &p.launch {
+            LaunchRec::Drawer { items, .. } => items.iter().collect::<Vec<_>>(),
+            _ => vec![p],
+        })
+        .filter_map(|p| match &p.launch {
+            LaunchRec::Exe { path, .. } => Some(path.clone()),
+            _ => None,
+        })
+        .collect();
+    let mut heal_one = |pin: &mut OwnPin| {
         if repair_taskbar_tab_icon(pin) {
             log::info!("dock: the pin of {} got its own icon back", pin.name);
             changed += 1;
         }
-        let LaunchRec::Exe { path: old, .. } = &pin.launch else { continue };
+        let LaunchRec::Exe { path: old, .. } = &pin.launch else { return };
         // (not when the user pinned the new version beside the old one: that would be the same pin twice)
         let in_use = addon_in_use(old).filter(|new| !started.contains(new));
         if in_use.is_none() && old.exists() {
@@ -782,9 +1094,9 @@ pub fn heal(path: &Path) -> usize {
                 log::info!("dock: the pin of {} lost its icon file, the program's own icon stands in", pin.name);
                 changed += 1;
             }
-            continue;
+            return;
         }
-        let Some(new) = in_use.or_else(|| relocated(old, list_dirs, |f| f.exists())) else { continue };
+        let Some(new) = in_use.or_else(|| relocated(old, list_dirs, |f| f.exists())) else { return };
         let old = old.clone();
         if let LaunchRec::Exe { path, .. } = &mut pin.launch {
             *path = new.clone();
@@ -800,6 +1112,15 @@ pub fn heal(path: &Path) -> usize {
         }
         log::info!("dock: the pin of {} moved to {} (the app updated itself)", pin.name, new.display());
         changed += 1;
+    };
+    for pin in file.pins.iter_mut().chain(file.left.iter_mut()) {
+        if let LaunchRec::Drawer { items, .. } = &mut pin.launch {
+            for child in items {
+                heal_one(child);
+            }
+        } else {
+            heal_one(pin);
+        }
     }
     if changed > 0
         && let Err(e) = save(path, &file)
@@ -1847,5 +2168,112 @@ mod relocate_tests {
         let alive = f.alive(|p| p == Path::new(r"C:\app\rustyfiles.exe"));
         assert_eq!(alive.len(), 1);
         assert_eq!(alive[0].name, "This PC");
+    }
+
+    #[test]
+    fn drawer_crud_persists_and_round_trips_through_json() {
+        use super::{IconRec, PinFile};
+        use crate::dock::model::{DockApp, IconSource, Launch};
+        use std::path::PathBuf;
+
+        let mut f = PinFile { version: 1, seeded: true, pins: Vec::new(), left: Vec::new() };
+        let mk = |name: &str| {
+            let exe = format!(r"C:\apps\{}.exe", name.to_lowercase());
+            DockApp {
+                key: exe.to_lowercase(),
+                name: name.into(),
+                pinned: true,
+                launch: Some(Launch::Exe { path: PathBuf::from(&exe), args: String::new() }),
+                icon: IconSource::File(PathBuf::from(&exe)),
+                windows: Vec::new(),
+                active: false,
+            }
+        };
+        let a = mk("Chrome");
+        let b = mk("Firefox");
+        let c = mk("Slack");
+        assert!(f.pin(&a) && f.pin(&b) && f.pin(&c));
+
+        // Create a drawer seeded with Chrome (replaces Chrome at index 0)
+        let id = f.create_drawer("Browsers".into(), Some(&a)).expect("drawer created");
+        assert_eq!(f.pins.len(), 3);
+        assert!(f.pins[0].is_drawer());
+        assert_eq!(f.pins[0].name, "Browsers");
+        assert_eq!(f.pins[0].drawer_items().unwrap().len(), 1);
+
+        // Add Firefox (moves it out of top-level pins into the drawer)
+        assert!(f.add_to_drawer(&id, &b));
+        assert!(!f.add_to_drawer(&id, &b), "duplicate rejected");
+        assert_eq!(f.pins.len(), 2, "drawer + Slack");
+        assert_eq!(f.pins[0].drawer_items().unwrap().len(), 2);
+
+        // Reorder items inside drawer
+        assert!(f.reorder_drawer_item(&id, 1, 0, |_| true));
+        assert_eq!(f.pins[0].drawer_items().unwrap()[0].name, "Firefox");
+        assert_eq!(f.pins[0].drawer_items().unwrap()[1].name, "Chrome");
+
+        // Rename & change icon
+        assert!(f.rename_drawer(&id, "Web".into()));
+        assert!(!f.rename_drawer(&id, "   ".into()));
+        assert!(f.set_drawer_icon(&id, IconRec::Shell { name: "rf:drawer:globe".into() }));
+
+        // Round-trip through JSON
+        let parsed = PinFile::parse(&f.to_json()).expect("valid json");
+        assert_eq!(parsed, f);
+        let alive = parsed.alive(|_| true);
+        assert_eq!(alive.len(), 2);
+        assert!(matches!(&alive[0].launch, Launch::Drawer { id: did, items } if *did == id && items.len() == 2));
+
+        // Remove Firefox back to dock (lands right beside the drawer)
+        assert!(f.remove_from_drawer(&id, 0, true, |_| true));
+        assert_eq!(f.pins.len(), 3);
+        assert_eq!(f.pins[1].name, "Firefox");
+        assert_eq!(f.pins[0].drawer_items().unwrap().len(), 1);
+
+        // Ungroup drawer splices remaining Chrome back in place
+        assert!(f.delete_drawer(&id, true));
+        assert_eq!(f.pins.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), vec!["Chrome", "Firefox", "Slack"]);
+    }
+
+    #[test]
+    fn drawer_drag_drop_stacking_and_adding() {
+        use super::{DrawerAddSource, PinFile};
+        use crate::dock::model::{DockApp, IconSource, Launch};
+        use std::path::PathBuf;
+
+        let mut f = PinFile { version: 1, seeded: true, pins: Vec::new(), left: Vec::new() };
+        let mk = |name: &str, pinned: bool| {
+            let exe = format!(r"C:\apps\{}.exe", name.to_lowercase());
+            DockApp {
+                key: exe.to_lowercase(),
+                name: name.into(),
+                pinned,
+                launch: Some(Launch::Exe { path: PathBuf::from(&exe), args: String::new() }),
+                icon: IconSource::File(PathBuf::from(&exe)),
+                windows: Vec::new(),
+                active: false,
+            }
+        };
+        let a = mk("A", true);
+        let b = mk("B", true);
+        let c = mk("C", true);
+        let d = mk("D", false);
+        assert!(f.pin(&a) && f.pin(&b) && f.pin(&c));
+
+        // Stack C (index 2) onto A (index 0) -> creates drawer at index 0 containing [A, C]
+        let id = f.create_drawer_from_drop(0, DrawerAddSource::PinIndex(2), "Group".into(), |_| true).expect("stacked");
+        assert_eq!(f.pins.len(), 2);
+        assert_eq!(f.pins[0].drawer_items().unwrap().iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), vec!["A", "C"]);
+        assert_eq!(f.pins[1].name, "B");
+
+        // Drop B (index 1) into the drawer
+        assert!(f.add_pin_index_to_drawer(&id, 1, |_| true));
+        assert_eq!(f.pins.len(), 1);
+        assert_eq!(f.pins[0].drawer_items().unwrap().len(), 3);
+
+        // Drop running app D into the drawer
+        assert!(f.add_to_drawer(&id, &d));
+        assert_eq!(f.pins[0].drawer_items().unwrap().len(), 4);
+        assert_eq!(f.drawers(), vec![(id, "Group".into())]);
     }
 }

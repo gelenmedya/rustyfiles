@@ -43,7 +43,7 @@ fn main() {
             match p.launch {
                 Launch::Link(_) => link_launch += 1,
                 Launch::Exe { .. } => exe_launch += 1,
-                Launch::Packaged(_) => {}
+                Launch::Packaged(_) | Launch::Drawer { .. } => {}
             }
         }
     }
