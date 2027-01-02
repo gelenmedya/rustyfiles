@@ -312,9 +312,10 @@ struct Wrapped {
     width: f32,
 }
 
+/// The wrap cache's outer key: everything about a label except its name, which keys the inner map by
+/// reference, so a cache hit allocates neither the name nor the family again.
 #[derive(Hash, PartialEq, Eq)]
 struct WrapKey {
-    name: String,
     width: u32,
     one_line: u32,
     font: u32,
@@ -323,8 +324,8 @@ struct WrapKey {
 }
 
 impl WrapKey {
-    fn new(name: &str, width: f32, one_line_w: f32, font: f32, family: &SharedString, limit: usize) -> Self {
-        Self { name: name.to_string(), width: (width * 4.0) as u32, one_line: (one_line_w * 4.0) as u32, font: (font * 4.0) as u32, family: family.clone(), limit }
+    fn new(width: f32, one_line_w: f32, font: f32, family: &SharedString, limit: usize) -> Self {
+        Self { width: (width * 4.0) as u32, one_line: (one_line_w * 4.0) as u32, font: (font * 4.0) as u32, family: family.clone(), limit }
     }
 }
 
@@ -450,7 +451,7 @@ pub struct DesktopView {
     /// live wallpaper app draws behind the desktop (`1.0` otherwise).
     icon_opacity: f32,
     // misc
-    wrap: HashMap<WrapKey, Wrapped>,
+    wrap: HashMap<WrapKey, HashMap<String, Wrapped>>,
     halos: HashMap<label_halo::Key, Halo>,
     halos_wanted: Vec<label_halo::Key>,
     /// The folders of glass (`hyperglass_icons`), and the ones this frame was the first to ask for.
@@ -1185,11 +1186,11 @@ impl DesktopView {
     // ---------- text ----------
 
     fn wrap_label(&mut self, name: &str, width: f32, one_line_w: f32, limit: usize, frame: &Frame, window: &Window) -> Wrapped {
-        let key = WrapKey::new(name, width, one_line_w, frame.font, &frame.family, limit);
-        if let Some(l) = self.wrap.get(&key) {
+        let key = WrapKey::new(width, one_line_w, frame.font, &frame.family, limit);
+        if let Some(l) = self.wrap.get(&key).and_then(|by_name| by_name.get(name)) {
             return l.clone();
         }
-        if self.wrap.len() > 4000 {
+        if self.wrap.values().map(HashMap::len).sum::<usize>() > 4000 {
             self.wrap.clear();
         }
         let ts = window.text_system().clone();
@@ -1208,7 +1209,7 @@ impl DesktopView {
         let width = lines.iter().map(|s| measure(s)).fold(0.0, f32::max);
         let lines = lines.into_iter().map(SharedString::from).collect();
         let wrapped = Wrapped { lines, width };
-        self.wrap.insert(key, wrapped.clone());
+        self.wrap.entry(key).or_default().insert(name.to_string(), wrapped.clone());
         wrapped
     }
 
@@ -1444,16 +1445,15 @@ impl DesktopView {
     }
 
     /// The names that keep to their own cell in this frame, because the extra room of a one-line name would run into a neighbour's.
-    fn crowded_names(&mut self, order: &[(usize, DesktopItem)], frame: &Frame, window: &Window) -> BTreeSet<ItemId> {
+    fn crowded_names(&mut self, order: &[(usize, DesktopItem)], names: &[String], frame: &Frame, window: &Window) -> BTreeSet<ItemId> {
         let tl = frame.tl;
         let (text_w, one_line_w) = self.name_room(&tl);
         let unit = self.map.unit();
         let mut spread = Vec::with_capacity(order.len());
         let mut ids = Vec::with_capacity(order.len());
-        for (_, it) in order {
+        for ((_, it), name) in order.iter().zip(names) {
             let Some(cell) = self.cell_rect_of(&it.id) else { continue };
-            let name = self.shown_name(it, frame.show_ext);
-            let width = self.wrap_label(&name, text_w, one_line_w, label::NORMAL_LINES, frame, window).width / unit;
+            let width = self.wrap_label(name, text_w, one_line_w, label::NORMAL_LINES, frame, window).width / unit;
             spread.push(label::Spread { middle: (cell.left + cell.right) as f32 / 2.0, top: cell.top as f32, width });
             ids.push(&it.id);
         }
@@ -1533,17 +1533,16 @@ impl DesktopView {
 
     /// One tile. `shift`: canvas pixels to move it by (a dragged ghost).
     #[allow(clippy::too_many_arguments)]
-    fn tile(&mut self, ix: usize, it: &DesktopItem, cell: Rect, shift: (i32, i32), look: Look, drop_target: bool, frame: &Frame, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn tile(&mut self, ix: usize, it: &DesktopItem, name: &str, cell: Rect, shift: (i32, i32), look: Look, drop_target: bool, frame: &Frame, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let ghost = look == Look::Ghost;
         let tl = frame.tl;
         let p = &frame.p;
         let selected = self.sel.is_selected(&it.id) && !ghost;
         let renaming = self.renaming.as_ref().filter(|r| r.id == it.id).map(|r| r.input.clone());
-        let name = self.shown_name(it, frame.show_ext);
         let (text_w, one_line_w) = self.name_room(&tl);
         let one_line_w = if frame.crowded.contains(&it.id) { text_w } else { one_line_w };
         let limit = if self.expanded.as_ref() == Some(&it.id) { label::FOCUSED_LINES } else { label::NORMAL_LINES };
-        let lines = if renaming.is_some() { None } else { Some(self.wrap_label(&name, text_w, one_line_w, limit, frame, window)) };
+        let lines = if renaming.is_some() { None } else { Some(self.wrap_label(name, text_w, one_line_w, limit, frame, window)) };
         let nlines = lines.as_ref().map_or(label::NORMAL_LINES, |l| l.lines.len());
         let bounds = tl.bounds(cell, nlines, frame.work);
         // The moving copy keeps the original's shadow until the icon lands.
@@ -1978,8 +1977,13 @@ impl Render for DesktopView {
         let mut land_at: Option<(f32, f32, f32, f32, Hsla)> = None;
         let align = self.store.get().align_to_grid;
         let order: Vec<(usize, DesktopItem)> = self.placed.iter().filter_map(|pl| self.by_id.get(&pl.id).map(|i| (*i, self.items[*i].clone()))).collect();
+        // Each shown name is derived once a frame and shared by the crowded check and the tile.
+        let names: Vec<String> = match &frame {
+            Some(frame) => order.iter().map(|(_, it)| self.shown_name(it, frame.show_ext)).collect(),
+            None => Vec::new(),
+        };
         if let Some(frame) = &mut frame {
-            frame.crowded = self.crowded_names(&order, frame, window);
+            frame.crowded = self.crowded_names(&order, &names, frame, window);
         }
         if let Some(frame) = &frame {
             let dragging: BTreeSet<ItemId> = self.drag.as_ref().map(|d| d.ids.iter().cloned().collect()).unwrap_or_default();
@@ -1989,11 +1993,11 @@ impl Render for DesktopView {
             let hot: Option<ItemId> = self.drag.as_ref().and_then(|d| d.over.as_ref().filter(|o| drop::lights_up(&d.ids, o, d.files, ro)).map(|o| o.id.clone()));
             crate::shell::timing::frame_begin();
             self.drag_icons.clear();
-            for (ix, it) in &order {
+            for ((ix, it), name) in order.iter().zip(&names) {
                 let Some(cell) = self.cell_rect_of(&it.id) else { continue };
                 let at_rest = !dragging.contains(&it.id);
                 let look = if at_rest { Look::Normal } else { Look::Faded };
-                let tile = self.tile(*ix, it, cell, (0, 0), look, hot.as_ref() == Some(&it.id), frame, window, cx);
+                let tile = self.tile(*ix, it, name, cell, (0, 0), look, hot.as_ref() == Some(&it.id), frame, window, cx);
                 if self.expanded.as_ref() == Some(&it.id) {
                     front = Some(tile);
                 } else {
@@ -2001,7 +2005,7 @@ impl Render for DesktopView {
                 }
                 if let (false, Some(d)) = (at_rest, self.drag.as_ref()) {
                     let delta = (d.cur.0 - d.start.0, d.cur.1 - d.start.1);
-                    ghosts.push(self.tile(*ix, it, cell, delta, Look::Ghost, false, frame, window, cx));
+                    ghosts.push(self.tile(*ix, it, name, cell, delta, Look::Ghost, false, frame, window, cx));
                 }
             }
             crate::shell::timing::frame_done(order.len());
