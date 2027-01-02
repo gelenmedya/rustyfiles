@@ -82,7 +82,7 @@ fn open_in_rustyfiles(path: PathBuf) {
         let exe = std::env::current_exe().map(|e| e.with_file_name("rustyfiles.exe"));
         match exe {
             Ok(exe) if exe.exists() => {
-                if let Err(e) = std::process::Command::new(exe).arg(arg).spawn() {
+                if let Err(e) = std::process::Command::new(exe).arg(arg).env(crate::left_to_explorer::OWN_LAUNCH_ENV, "1").spawn() {
                     log::warn!("rustyfiles başlatılamadı: {e}");
                 }
             }

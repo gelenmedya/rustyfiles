@@ -2192,6 +2192,9 @@ pub struct Settings {
     /// Explorer windows that other programs open are closed and their place opened here (issue 37). Off by default; a new install's
     /// first start turns it on with the default file manager (`installer::first_start_defaults`).
     pub catch_explorer_windows: bool,
+    /// Folders left to File Explorer: with all below them they open there when Windows or another program asks for them, although
+    /// rustyfiles is the default file manager (issue 3972: the drive of a sandbox that only programs inside it see). Empty: none.
+    pub explorer_folders: Vec<String>,
     /// A theme folder's name in `<settings folder>\themes` (colours and icons, issues 93 and 94); empty: none.
     pub theme_folder: String,
     /// "Colour file names by type": a file's name takes the colour its extension has in the theme folder's `[[file_colors]]`
@@ -3568,6 +3571,7 @@ impl Default for Settings {
             recent_paused_exts: Vec::new(),
             tab_shows_path: false,
             catch_explorer_windows: false,
+            explorer_folders: Vec::new(),
             theme_folder: String::new(),
             file_type_colors: false,
             theme_empty_folder_icon: false,
@@ -4442,6 +4446,21 @@ impl Settings {
         Some((choices.dismissed_update.as_ref().and_then(|v| v.as_str()).map(str::to_string), channel.unwrap_or_default()))
     }
 
+    /// Only `explorer_folders`, for a launch with a folder: it is read before the folder is handed to the running window, and a full
+    /// parse of the file would hold up every one of them (issue 3972).
+    pub fn explorer_folders_only() -> Vec<String> {
+        let read = || Self::explorer_folders_text(rf_core::read_config(&path()?).ok()?.trim_start_matches('\u{feff}'));
+        read().unwrap_or_default()
+    }
+
+    fn explorer_folders_text(text: &str) -> Option<Vec<String>> {
+        #[derive(Deserialize, Default)]
+        struct Left {
+            explorer_folders: Option<toml::Value>,
+        }
+        toml::from_str::<Left>(text).ok()?.explorer_folders?.try_into().ok()
+    }
+
     /// The two in the settings file's table, under either name the channel has had.
     pub fn update_choices(table: &toml::Table) -> (Option<String>, UpdateChannel) {
         let channel = table.get("beta_updates").or_else(|| table.get("update_channel")).and_then(|v| v.clone().try_into().ok());
@@ -5024,6 +5043,17 @@ mod history_excluded_tests {
         let back = Settings::parse_lenient(&toml::to_string_pretty(&s).unwrap()).unwrap();
         assert_eq!(back.history_excluded, s.history_excluded);
         assert!(back.index_excluded.is_empty(), "a list of its own");
+    }
+
+    /// Issue 3972: a launch reads only this list, and gets what the settings saved.
+    #[test]
+    fn a_launch_reads_the_folders_left_to_explorer_from_the_saved_file() {
+        assert!(Settings::default().explorer_folders.is_empty());
+        let s = Settings { explorer_folders: vec!["M:".into(), r"\\server\share".into()], ..Default::default() };
+        let text = toml::to_string_pretty(&s).unwrap();
+        assert_eq!(Settings::explorer_folders_text(&text), Some(s.explorer_folders));
+        assert_eq!(Settings::explorer_folders_text("name_index = true\n"), None);
+        assert_eq!(Settings::explorer_folders_text("explorer_folders = 7\n"), None, "a value that is no list leaves nothing to Explorer");
     }
 }
 

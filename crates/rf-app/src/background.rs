@@ -87,12 +87,14 @@ pub(crate) fn should_activate_main_services_at_start(is_pick: bool, quick_search
 /// Settings changed: Explorer windows that other programs open are taken over while the setting is on (issue 37). Only the file
 /// manager's own process watches (not the Dock's, DirectLook's or a transient Open / Save dialog process); once a `--pick` process
 /// becomes the primary background/main instance, `MAIN_SERVICES_ACTIVE` lifts the skip so Explorer catch turns on too.
-pub fn sync_explorer_catch(on: bool) {
+/// The folders left to File Explorer (`left`) stay there (issue 3972).
+pub fn sync_explorer_catch(on: bool, left: &[String]) {
     let is_pick = crate::args().nth(1).as_deref() == Some("--pick");
     if !explorer_catch_allowed(side_process() || one_shot(), is_pick, MAIN_SERVICES_ACTIVE.load(Ordering::Relaxed)) {
         return;
     }
-    rf_win::explorer_catch::set(on, |c| {
+    let left = left.to_vec();
+    rf_win::explorer_catch::set(on, move |folder| crate::left_to_explorer::covers(&left, folder), |c| {
         if let Ok(exe) = std::env::current_exe() {
             if let Err(e) = std::process::Command::new(exe).args(rf_win::explorer_catch::args_for(&c)).spawn() {
                 log::warn!("explorer catch: {e}");

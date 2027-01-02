@@ -1936,6 +1936,14 @@ pub const EN: &[(&str, &str)] = &[
     ("Dock cam yerine düz zeminle çizilir; simgeler büyümez ve üzerlerine gelindiğinde köşeli bir vurgu gösterilir. Animasyonlar ve ekran kartının yükü azalır.", "The Dock uses a solid fill instead of glass, does not magnify icons, and shows a plain, square-cornered hover highlight. It reduces animations and GPU work."),
     ("Explorer pencereleri rustyfiles'a taşınsın", "Move Explorer windows into rustyfiles"),
     ("Bir program bir klasörü Explorer'da açınca pencere kapanır ve klasör burada açılır. Bu Bilgisayar ve Denetim Masası Explorer'da kalır.", "When any program opens a folder in Explorer, the window closes and the folder opens here. This PC and Control Panel stay in Explorer."),
+    // the folders that stay in File Explorer (issue 3972)
+    ("Dosya Gezgini'ne bırakılan klasörler", "Folders left to File Explorer"),
+    ("Windows ya da başka bir program bu klasörleri veya içlerindeki bir klasörü açınca Dosya Gezgini açılır. rustyfiles'ın içinden açtıklarınız burada açılır.", "Opens File Explorer when Windows or another program opens one of these folders or a folder inside it. What you open in rustyfiles itself still opens here."),
+    ("Dosya Gezgini'ne bırakılacak klasör", "Folder to leave to File Explorer"),
+    ("Yolu yazarak ekle", "Add by typing the path"),
+    ("Burada görünmeyen bir sürücü için, örneğin yalnızca bir korumalı alanın gördüğü sürücü.", "For a drive that isn't shown here, such as one only a sandbox can see."),
+    ("Bir sürücü ya da tam bir klasör yolu yazın. Örnek: M:\\", "Type a drive or a full folder path. Example: M:\\"),
+    ("Bu klasör zaten listede.", "This folder is already on the list."),
     // rustyfiles pinned to the taskbar with Windows' own question (issue 184)
     ("Görev çubuğunda rustyfiles", "rustyfiles on the taskbar"),
     ("Dosya Gezgini'nin menüsünde “rustyfiles'ta aç”", "\"Open in rustyfiles\" in File Explorer's menu"),

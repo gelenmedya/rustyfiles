@@ -32,7 +32,7 @@ fn run_rustyfiles_here(args: Vec<String>, here: Option<super::open_here::Wish>) 
             }
         };
         let follow = here.map(super::open_here::Wish::begin);
-        if let Err(e) = std::process::Command::new(exe).args(&args).spawn() {
+        if let Err(e) = std::process::Command::new(exe).args(&args).env(crate::left_to_explorer::OWN_LAUNCH_ENV, "1").spawn() {
             log::warn!("dock: cannot start rustyfiles {args:?}: {e}");
             return;
         }

@@ -224,6 +224,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     &[
     // 1.1 windows/explorer
     p("catch_explorer_windows", Some(WindowsExplorer), Child),
+    p("explorer_folders", Some(WindowsExplorer), Top),
     // 1.1 windows/startup
     p("run_in_background", Some(WindowsStartup), Top),
     p("hide_tray_icon", Some(WindowsStartup), Child),
@@ -1610,6 +1611,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("name_index", "rustyfiles'ın ad dizini (hızlı)", Shown::Switch),
     ("search_index", "Windows Arama dizini (dosya içerikleri, kind:, size:)", Shown::Switch),
     ("catch_explorer_windows", "Explorer pencereleri rustyfiles'a taşınsın", Shown::Switch),
+    ("explorer_folders", "Dosya Gezgini'ne bırakılan klasörler", Shown::Name),
     ("picker_see_through", "Aç / Kaydet penceresinde de HyperGlass", Shown::Switch),
     ("picker_sidebar_rail", "Aç / Kaydet penceresinde kenar çubuğu açık", Shown::Flipped),
     ("dialog_placement", "Aç / Kaydet penceresi nerede açılsın", Shown::Name),
@@ -2245,7 +2247,7 @@ pub(crate) mod tests {
     const WRITTEN_APART: &[&str] = &[
         "dialog_windows_off", "accent_active_tab", "accent_address_bar", "accent_commandbar", "icon_theme", "icon_theme_pack", "app_icon",
         "theme_folder", "backdrop", "selection_fade_ms", "toolbar_hidden", "toolbar_extra", "toolbar_order", "toolbar_right_order",
-        "toolbar_look", "toolbar_commands", "history_excluded", "sidebar_hidden", "hidden_drives", "hidden_places", "home_hidden",
+        "toolbar_look", "toolbar_commands", "history_excluded", "explorer_folders", "sidebar_hidden", "hidden_drives", "hidden_places", "home_hidden",
         "home_split_drives", "home_drives_list", "recent_excluded_exts", "recent_paused_exts", "seasonal_desktop_snow",
         "seasonal_snow_smooth", "open_rules", "space_quicklook", "space_seer", "quick_search_keys", "quick_search_preview_keys",
         "quick_search_bar_moved", "index_drives", "index_clouds", "index_excluded", "index_let_in", "usb_stop_hotkey_keys",
