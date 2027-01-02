@@ -1161,83 +1161,106 @@ fn pcm_chunks(stbl: &[([u8; 4], &[u8])], frame: u64) -> Result<Vec<Sample>> {
 }
 
 fn samples(stbl: &[([u8; 4], &[u8])]) -> Result<Vec<Sample>> {
-    // sizes
-    let mut sizes: Vec<u32> = Vec::new();
-    let mut count;
-    let mut constant = None;
-    if let Some(stsz) = child(stbl, b"stsz") {
+    // The sample table is built in one vector, filled field by field from each box in turn.
+    // Sizes, decode times, composition offsets and key flags used to be four temporary vectors
+    // first (about 21 bytes a sample: some 9 MB for a two-hour film at 60 fps, on every open).
+    // The count clamping and the order errors come in are the ones those passes had.
+    enum Sizes<'a> {
+        Constant(u32),
+        Table(&'a [u8]),
+        Compact(&'a [u8], u8),
+    }
+    let (sizes, mut count) = if let Some(stsz) = child(stbl, b"stsz") {
         let mut c = Cur::new(stsz);
         c.full()?;
         let size = c.u32()?;
-        count = c.u32()? as usize;
+        let count = c.u32()? as usize;
         if size != 0 {
-            constant = Some(size);
+            (Sizes::Constant(size), count)
         } else {
-            count = count.min(c.left() / 4);
-            sizes.reserve(count);
-            for _ in 0..count {
-                sizes.push(c.u32()?);
-            }
+            (Sizes::Table(stsz), count.min(c.left() / 4))
         }
     } else if let Some(stz2) = child(stbl, b"stz2") {
         let mut c = Cur::new(stz2);
         c.full()?;
         c.skip(3)?;
         let field = c.u8()?;
-        count = c.u32()? as usize;
-        match field {
-            4 => {
-                count = count.min(c.left() * 2);
-                for i in 0..count {
-                    let b = c.b[c.p + i / 2];
-                    sizes.push(if i % 2 == 0 { (b >> 4) as u32 } else { (b & 15) as u32 });
-                }
-            }
-            8 => {
-                count = count.min(c.left());
-                for _ in 0..count {
-                    sizes.push(c.u8()? as u32);
-                }
-            }
-            16 => {
-                count = count.min(c.left() / 2);
-                for _ in 0..count {
-                    sizes.push(c.u16()? as u32);
-                }
-            }
+        let count = c.u32()? as usize;
+        let count = match field {
+            4 => count.min(c.left() * 2),
+            8 => count.min(c.left()),
+            16 => count.min(c.left() / 2),
             _ => return Err(Error::Invalid("compact sample size field")),
-        }
+        };
+        (Sizes::Compact(stz2, field), count)
     } else {
         return Ok(Vec::new());
-    }
+    };
 
-    // decode times
-    let mut dts: Vec<i64> = Vec::new();
-    if let Some(stts) = child(stbl, b"stts") {
-        let mut c = Cur::new(stts);
+    // decode times, as runs: how many there are decides the count before anything is allocated
+    let mut stts: Vec<(u32, i64)> = Vec::new();
+    if let Some(table) = child(stbl, b"stts") {
+        let mut c = Cur::new(table);
         c.full()?;
         let n = (c.u32()? as usize).min(c.left() / 8);
-        let mut t = 0i64;
-        'outer: for _ in 0..n {
-            let k = c.u32()?;
-            let delta = c.u32()? as i64;
-            for _ in 0..k {
-                if dts.len() >= count.min(SAMPLES_MAX) {
-                    break 'outer;
-                }
-                dts.push(t);
-                t += delta;
-            }
+        stts.reserve(n);
+        for _ in 0..n {
+            stts.push((c.u32()?, c.u32()? as i64));
         }
     }
-    count = count.min(dts.len()).min(SAMPLES_MAX);
-    if constant.is_some() {
-        sizes = vec![constant.unwrap(); count];
+    let cap = count.min(SAMPLES_MAX);
+    let dts_len = stts.iter().fold(0usize, |total, &(k, _)| total.saturating_add(k as usize).min(cap));
+    count = count.min(dts_len).min(SAMPLES_MAX);
+
+    // sizes and decode times together; presentation time starts as decode time, and every
+    // sample is a sync sample unless a table below says which ones are
+    let key_default = child(stbl, b"stss").is_none();
+    let mut out: Vec<Sample> = Vec::with_capacity(count);
+    {
+        let mut size_cur = match &sizes {
+            Sizes::Table(table) => {
+                let mut c = Cur::new(table);
+                let _ = c.full();
+                let _ = c.u32();
+                let _ = c.u32();
+                Some(c)
+            }
+            Sizes::Compact(table, _) => {
+                let mut c = Cur::new(table);
+                let _ = c.full();
+                let _ = c.skip(4);
+                let _ = c.u32();
+                Some(c)
+            }
+            Sizes::Constant(_) => None,
+        };
+        let (mut run, mut in_run, mut t) = (0usize, stts.first().map_or(0, |r| r.0), 0i64);
+        for i in 0..count {
+            let size = match &sizes {
+                Sizes::Constant(size) => *size,
+                Sizes::Table(_) => size_cur.as_mut().and_then(|c| c.u32().ok()).unwrap_or(0),
+                Sizes::Compact(_, 4) => {
+                    let c = size_cur.as_ref().unwrap();
+                    let b = c.b.get(c.p + i / 2).copied().unwrap_or(0);
+                    if i % 2 == 0 { (b >> 4) as u32 } else { (b & 15) as u32 }
+                }
+                Sizes::Compact(_, 8) => size_cur.as_mut().and_then(|c| c.u8().ok()).unwrap_or(0) as u32,
+                Sizes::Compact(_, _) => size_cur.as_mut().and_then(|c| c.u16().ok()).unwrap_or(0) as u32,
+            };
+            while in_run == 0 && run + 1 < stts.len() {
+                run += 1;
+                in_run = stts[run].0;
+            }
+            let dts = t;
+            if in_run > 0 {
+                in_run -= 1;
+                t += stts[run].1;
+            }
+            out.push(Sample { offset: 0, size, dts, pts: dts, key: key_default });
+        }
     }
-    count = count.min(sizes.len());
 
     // composition offsets
-    let mut cts = vec![0i64; count];
     if let Some(ctts) = child(stbl, b"ctts") {
         let mut c = Cur::new(ctts);
         let (v, _) = c.full()?;
@@ -1251,7 +1274,7 @@ fn samples(stbl: &[([u8; 4], &[u8])]) -> Result<Vec<Sample>> {
                 if i >= count {
                     break;
                 }
-                cts[i] = off;
+                out[i].pts += off;
                 i += 1;
             }
         }
@@ -1285,8 +1308,7 @@ fn samples(stbl: &[([u8; 4], &[u8])]) -> Result<Vec<Sample>> {
         runs.push((first.max(1) as usize, per as usize));
     }
 
-    // sync samples (none listed: every sample is one)
-    let mut key = vec![child(stbl, b"stss").is_none(); count];
+    // sync samples (none listed: every sample is one, set above)
     if let Some(stss) = child(stbl, b"stss") {
         let mut c = Cur::new(stss);
         c.full()?;
@@ -1294,12 +1316,11 @@ fn samples(stbl: &[([u8; 4], &[u8])]) -> Result<Vec<Sample>> {
         for _ in 0..n {
             let i = c.u32()? as usize;
             if (1..=count).contains(&i) {
-                key[i - 1] = true;
+                out[i - 1].key = true;
             }
         }
     }
 
-    let mut out = Vec::with_capacity(count);
     let mut i = 0usize;
     let mut run = 0usize;
     'chunks: for (ci, &base) in chunks.iter().enumerate() {
@@ -1313,16 +1334,79 @@ fn samples(stbl: &[([u8; 4], &[u8])]) -> Result<Vec<Sample>> {
             if i >= count {
                 break 'chunks;
             }
-            out.push(Sample { offset: off, size: sizes[i], dts: dts[i], pts: dts[i] + cts[i], key: key[i] });
-            off += sizes[i] as u64;
+            out[i].offset = off;
+            off += out[i].size as u64;
             i += 1;
         }
     }
+    out.truncate(i);
     Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
+    fn full_box(words: &[u32]) -> Vec<u8> {
+        let mut b = vec![0u8; 4];
+        for w in words {
+            b.extend_from_slice(&w.to_be_bytes());
+        }
+        b
+    }
+
+    #[test]
+    fn sample_tables_are_built_the_same_from_each_box() {
+        // sizes, decode times in two runs, a composition offset, one sync sample
+        let boxes: Vec<([u8; 4], Vec<u8>)> = vec![
+            (*b"stsz", full_box(&[0, 3, 10, 20, 30])),
+            (*b"stts", full_box(&[2, 2, 100, 1, 50])),
+            (*b"ctts", full_box(&[1, 3, 5])),
+            (*b"stco", full_box(&[1, 1000])),
+            (*b"stsc", full_box(&[1, 1, 3, 1])),
+            (*b"stss", full_box(&[1, 2])),
+        ];
+        let stbl: Vec<([u8; 4], &[u8])> = boxes.iter().map(|(k, b)| (*k, b.as_slice())).collect();
+        let got = super::samples(&stbl).unwrap();
+        let want = [
+            super::Sample { offset: 1000, size: 10, dts: 0, pts: 5, key: false },
+            super::Sample { offset: 1010, size: 20, dts: 100, pts: 105, key: true },
+            super::Sample { offset: 1030, size: 30, dts: 200, pts: 205, key: false },
+        ];
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn a_short_decode_time_table_truncates_a_constant_size_track() {
+        let boxes: Vec<([u8; 4], Vec<u8>)> = vec![
+            (*b"stsz", full_box(&[7, 10])),
+            (*b"stts", full_box(&[1, 2, 10])),
+            (*b"stco", full_box(&[1, 100])),
+            (*b"stsc", full_box(&[1, 1, 10, 1])),
+        ];
+        let stbl: Vec<([u8; 4], &[u8])> = boxes.iter().map(|(k, b)| (*k, b.as_slice())).collect();
+        let got = super::samples(&stbl).unwrap();
+        assert_eq!(got.len(), 2, "only the samples with decode times");
+        assert!(got.iter().all(|s| s.size == 7 && s.key), "constant size, and no sync table means every sample is one");
+        assert_eq!((got[0].offset, got[1].offset, got[1].dts), (100, 107, 10));
+    }
+
+    #[test]
+    fn compact_sample_sizes_are_read_from_nibbles() {
+        let mut stz2 = vec![0u8; 4];
+        stz2.extend_from_slice(&[0, 0, 0, 4]);
+        stz2.extend_from_slice(&3u32.to_be_bytes());
+        stz2.extend_from_slice(&[0x12, 0x30]);
+        let boxes: Vec<([u8; 4], Vec<u8>)> = vec![
+            (*b"stz2", stz2),
+            (*b"stts", full_box(&[1, 3, 10])),
+            (*b"stco", full_box(&[1, 0])),
+            (*b"stsc", full_box(&[1, 1, 3, 1])),
+        ];
+        let stbl: Vec<([u8; 4], &[u8])> = boxes.iter().map(|(k, b)| (*k, b.as_slice())).collect();
+        let got = super::samples(&stbl).unwrap();
+        assert_eq!(got.iter().map(|s| s.size).collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(got.iter().map(|s| s.offset).collect::<Vec<_>>(), [0, 1, 3]);
+    }
+
     #[test]
     fn rotation_from_the_matrix() {
         let one = 0x10000;
