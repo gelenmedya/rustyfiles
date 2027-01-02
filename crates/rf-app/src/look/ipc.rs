@@ -32,6 +32,10 @@ pub enum Msg {
     Show(PathBuf, ShowOpts),
     /// Açıksa kapat, değilse göster (rustyfiles'ta Boşluk).
     Toggle(PathBuf),
+    /// Space in the list, with the icon's centre, width and height in screen pixels.
+    Item(PathBuf, [i32; 4]),
+    /// The new row has been drawn since Follow.
+    Origin(PathBuf, [i32; 4]),
     /// Seçim değişti: açıksa bu dosyaya geç, değilse bir şey yapma.
     Follow(PathBuf),
     /// Two files side by side (Space on two selected files): left, right.
@@ -57,12 +61,12 @@ impl Msg {
     /// Messages that may open or raise a preview window in the DirectLook process and need Windows
     /// foreground permission when "Focus the window when it opens" is on (issue 4445).
     pub fn grants_foreground(&self) -> bool {
-        matches!(self, Msg::Show(..) | Msg::Toggle(..) | Msg::Compare(..))
+        matches!(self, Msg::Show(..) | Msg::Toggle(..) | Msg::Item(..) | Msg::Compare(..))
     }
 
     /// Messages that say what the preview shows now: the newest of them makes the ones before it void.
     fn says_what_shows(&self) -> bool {
-        matches!(self, Msg::Show(..) | Msg::Toggle(..) | Msg::Follow(_) | Msg::Compare(..) | Msg::Close | Msg::AfterDelete(_))
+        matches!(self, Msg::Show(..) | Msg::Toggle(..) | Msg::Item(..) | Msg::Follow(_) | Msg::Compare(..) | Msg::Close | Msg::AfterDelete(_))
     }
 
     pub fn encode(&self) -> String {
@@ -70,6 +74,8 @@ impl Msg {
         match self {
             Msg::Show(p, o) => format!("{PREFIX}show|{}|{}", opts(o), p.display()),
             Msg::Toggle(p) => format!("{PREFIX}toggle|{}", p.display()),
+            Msg::Item(p, [x, y, w, h]) => format!("{PREFIX}item|{x}|{y}|{w}|{h}|{}", p.display()),
+            Msg::Origin(p, [x, y, w, h]) => format!("{PREFIX}origin|{x}|{y}|{w}|{h}|{}", p.display()),
             Msg::Follow(p) => format!("{PREFIX}follow|{}", p.display()),
             // (U+001F, which no Windows path holds, parts the two)
             Msg::Compare(a, b) => format!("{PREFIX}compare|{}{PAIR}{}", a.display(), b.display()),
@@ -104,6 +110,16 @@ impl Msg {
                 Msg::Show(PathBuf::from(path), o)
             }
             "toggle" => Msg::Toggle(PathBuf::from(arg)),
+            "item" | "origin" => {
+                let mut parts = arg.splitn(5, '|');
+                let mut icon = [0i32; 4];
+                for n in &mut icon {
+                    *n = parts.next()?.parse().ok()?;
+                }
+                let path = PathBuf::from(parts.next()?);
+                if icon[2] <= 0 || icon[3] <= 0 || path.as_os_str().is_empty() { return None; }
+                if verb == "item" { Msg::Item(path, icon) } else { Msg::Origin(path, icon) }
+            }
             "follow" => Msg::Follow(PathBuf::from(arg)),
             "compare" => {
                 let (a, b) = arg.split_once(PAIR)?;
@@ -299,6 +315,8 @@ mod tests {
         for m in [
             Msg::Show(p.clone(), ShowOpts { topmost: true, pin: false }),
             Msg::Toggle(p.clone()),
+            Msg::Item(p.clone(), [-1030, 670, 48, 27]),
+            Msg::Origin(p.clone(), [10, -567, 18, 48]),
             Msg::Follow(p.clone()),
             Msg::Compare(p.clone(), PathBuf::from(r"D:\yedek\ş|x.mp4")),
             Msg::Close,
@@ -315,6 +333,8 @@ mod tests {
         assert_eq!(Msg::decode(r"C:\klasör"), None);
         // a pair without its second path is no message
         assert_eq!(Msg::decode("\u{1}dl:compare|C:\\a.txt"), None);
+        assert_eq!(Msg::decode("\u{1}dl:item|20|2|0|18|photo.jpg"), None);
+        assert_eq!(Msg::decode("\u{1}dl:origin|20|2|24|-1|photo.jpg"), None);
         assert_eq!(Msg::decode(""), Some(Msg::Wake));
     }
 

@@ -173,16 +173,34 @@ fn sync_tray(cx: &App) {
     }
 }
 
+fn toggle(path: std::path::PathBuf, origin: Option<[i32; 4]>, cx: &mut App) {
+    match LookManager::toggle_action_for(cx) {
+        ToggleAction::Close => {
+            LookManager::with_active(cx, |v, _, _| v.origin = origin);
+            LookManager::close(cx);
+        }
+        ToggleAction::Open | ToggleAction::Raise => {
+            super::system::app_source(cx);
+            if super::system::allowed(&path, cx) {
+                LookManager::show_from(path, ShowOpts::default(), origin, cx);
+            }
+        }
+    }
+}
+
 fn handle(msg: Msg, cx: &mut App) {
     match msg {
         Msg::Show(p, o) => LookManager::show(p, o, cx),
-        Msg::Toggle(p) => match LookManager::toggle_action_for(cx) {
-            ToggleAction::Close => LookManager::close(cx),
-            ToggleAction::Open | ToggleAction::Raise => {
-                super::system::app_source(cx);
-                super::system::show_filtered(p, ShowOpts::default(), cx);
-            }
-        },
+        Msg::Toggle(p) => toggle(p, None, cx),
+        Msg::Item(p, icon) => toggle(p, Some(icon), cx),
+        Msg::Origin(p, icon) => {
+            let path = super::native(p);
+            LookManager::with_active(cx, |v, _, _| {
+                if v.path == path && v.other.is_none() && !v.is_closing() {
+                    v.origin = Some(icon);
+                }
+            });
+        }
         Msg::Follow(p) => {
             if LookManager::is_visible(cx) {
                 super::system::follow(p, cx);
@@ -202,9 +220,13 @@ fn handle(msg: Msg, cx: &mut App) {
             // rustyfiles' settings too: language, theme, and whether it has a tray icon
             let settings = crate::settings::Settings::load();
             let changed = crate::settings::window_theme_changed(cx.global::<crate::settings::Settings>(), &settings);
+            let motion_changed = settings.animations != cx.global::<crate::settings::Settings>().animations;
             cx.set_global(settings);
+            cx.set_reduce_motion(!crate::settings::animations());
             if changed {
                 crate::settings::apply_window_theme(cx);
+            }
+            if changed || motion_changed {
                 cx.refresh_windows();
             }
             sync_tray(cx);
@@ -233,12 +255,12 @@ fn handle(msg: Msg, cx: &mut App) {
 /// DirectLook leaves too unless it serves the whole system or shows a preview. Issue 440 made it leave when a preview closed with
 /// rustyfiles gone, but one that had shown nothing stayed for good after rustyfiles crashed or was ended (seven stayed behind seven
 /// ended test copies, 2026-12-13).
-fn watch_parent(args: &[String], tx: futures::channel::mpsc::UnboundedSender<Msg>) {
-    let Some(pid) = parent_of(args) else { return };
-    let _ = std::thread::Builder::new().name("look-parent".into()).spawn(move || {
+fn watch_parent(args: &[String], tx: futures::channel::mpsc::UnboundedSender<Msg>) -> Option<std::thread::JoinHandle<()>> {
+    let pid = parent_of(args)?;
+    std::thread::Builder::new().name("look-parent".into()).spawn(move || {
         rf_win::single_instance::wait_for_process(pid);
         let _ = tx.unbounded_send(Msg::ParentGone);
-    });
+    }).ok()
 }
 
 /// The pid after `--parent`.
@@ -276,7 +298,8 @@ pub fn main() {
     };
     let (tx, mut rx) = futures::channel::mpsc::unbounded::<Msg>();
     let _ = AGAIN.set(tx.clone());
-    watch_parent(&raw, tx.clone());
+    let parent = watch_parent(&raw, tx.clone());
+    let multi = std::env::var_os("RUSTYFILES_MULTI_INSTANCE").is_some();
     {
         let tx = tx.clone();
         rf_win::single_instance::serve_app(&app_name(), move |m| {
@@ -296,6 +319,7 @@ pub fn main() {
     crate::run_ui(rf_ui::Interface::Viewer, move |cx| {
         // rustyfiles'ın ayarları: yalnız dil, tema, tarih biçimi için okunur, asla yazılmaz
         cx.set_global(crate::settings::Settings::load());
+        cx.set_reduce_motion(!crate::settings::animations());
         crate::configure_text_encoding();
         crate::settings::apply_window_theme(cx);
         crate::theme::follow_system_accent(cx);
@@ -323,9 +347,10 @@ pub fn main() {
             })
             .detach();
         }
-        cx.on_window_closed(|cx, _| {
+        cx.on_window_closed(move |cx, _| {
             if !LookManager::is_visible(cx) {
-                let stays = cx.global::<LookSettings>().stays_alone();
+                // A test copy has no return pipe. Keep the decoder process warm until its parent exits.
+                let stays = cx.global::<LookSettings>().stays_alone() || (multi && parent.as_ref().is_some_and(|p| !p.is_finished()));
                 std::thread::spawn(move || {
                     let told = rf_win::single_instance::send_to(&rf_win::single_instance::instance_name(), &ToApp::LookClosed.encode());
                     // rustyfiles is gone and nothing else needs DirectLook (issue 440): it leaves too

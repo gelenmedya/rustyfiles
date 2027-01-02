@@ -165,6 +165,13 @@ pub trait Viewer: 'static {
     fn take_loaded(&mut self, _loaded: Loaded) {}
     fn prepare(&mut self, f: &Probe, cx: &mut App) -> Prepared;
     fn render(&mut self, window: &mut Window, cx: &mut App) -> AnyElement;
+    fn zoom_on_open(&self, _cx: &App) -> bool {
+        false
+    }
+    fn closing_changed(&self, _closing: bool, _cx: &mut App) {}
+    fn has_picture(&self, _cx: &App) -> bool {
+        true
+    }
     fn more_menu(&self, _cx: &App) -> Vec<MoreItem> {
         vec![]
     }

@@ -3218,6 +3218,8 @@ pub struct FolderView {
     /// The range the selection is exactly, when it is one (see `RangeSel`).
     range_sel: Option<RangeSel>,
     name_targets: HashMap<u32, NameTargets>,
+    look_entry: Option<u32>,
+    look_icon: std::rc::Rc<std::cell::RefCell<Option<(PathBuf, Bounds<Pixels>)>>>,
     /// Where the selection box reaches now (window px, inside the list's area) and how far the pointer is past the area's top
     /// (negative) or bottom (positive) edge, which scrolls the list (`marquee_moved`).
     marquee_at: Point<Pixels>,
@@ -3704,6 +3706,8 @@ impl FolderView {
             marquee: None,
             range_sel: None,
             name_targets: HashMap::new(),
+            look_entry: None,
+            look_icon: Default::default(),
             marquee_at: Point::default(),
             marquee_over: 0.,
             marquee_scrolling: false,
@@ -3915,6 +3919,7 @@ impl FolderView {
     }
 
     pub fn navigate(&mut self, to: Location, cx: &mut Context<Self>) {
+        self.look_icon.borrow_mut().take();
         // a pinned folder of a network share (Home's tile, a bookmark) is no path: the window connects the share first (issue 6358)
         #[cfg(target_os = "linux")]
         if let Some(address) = to.path().and_then(crate::workspace::network_pin::in_pin) {
@@ -9295,12 +9300,13 @@ impl FolderView {
                 let animated = im.frame_count() > 1;
                 let pic = img(im).w(fw).h(fh).flex_shrink_0().object_fit(ObjectFit::Contain).when(is_thumb && own.is_none(), |i| i.rounded(px(4.)));
                 let pic = if animated { pic.id(("anim-icon", ei as usize)).into_any_element() } else { pic.into_any_element() };
+                let pic = self.track_look_icon(Some(ei), pic, fw, fh);
                 // (a small picture at its own size: the app's mark goes to the tile's corner, on the picture's own it would cover it)
                 (pic, visual_px, if own.is_some() { (visual_px, visual_px) } else { (fw, fh) })
             }
             None => {
                 let side = visual_px * icon::TILE_FALLBACK;
-                (icons::loading_icon(side, p.dark, (!placeholder).then_some(cat)), side, (visual_px, visual_px))
+                (self.track_look_icon(Some(ei), icons::loading_icon(side, p.dark, (!placeholder).then_some(cat)), side, side), side, (visual_px, visual_px))
             }
         };
         let wave = sound.and_then(|path| crate::sound_tiles::tile(path, e, visual_px, &p, cx.entity_id(), cx));
@@ -9716,6 +9722,7 @@ impl FolderView {
             .overflow_hidden()
             .rounded(px(4.))
             .child(div().size_full().when(dim, |d| d.opacity(0.6)).child(visual))
+            .children(self.look_marker(Some(ei)).filter(|_| !placeholder))
             .when(cat == Category::Video || (&*self.entries[ei as usize].ext == "gif" && !self.entries[ei as usize].is_dir() && cx.global::<crate::settings::Settings>().gif_badge), |d| {
                 d.child(
                     div()
@@ -11822,9 +11829,46 @@ impl FolderView {
 
     /// The icon of a row of a list (Details, Columns).
     fn row_picture(&self, icons: &icons::RowIcons, ei: u32, animated_row: Option<usize>, cx: &mut Context<Self>) -> AnyElement {
-        self.drive_root(ei)
+        let picture = self.drive_root(ei)
             .and_then(|root| icons.drive(&self.images, root, cx))
-            .unwrap_or_else(|| icons.render(&self.images, self.parent_of(ei), &self.entries[ei as usize], animated_row, cx))
+            .unwrap_or_else(|| icons.render(&self.images, self.parent_of(ei), &self.entries[ei as usize], animated_row, cx));
+        self.track_look_icon(Some(ei), picture, icons.side, icons.side)
+    }
+
+    // Use the laid-out icon so grouping, scrolling and the different grid sizes need no separate maths.
+    fn look_marker(&self, entry: Option<u32>) -> Option<AnyElement> {
+        if !cfg!(windows) { return None; }
+        let path = match entry {
+            Some(ei) if self.look_entry == Some(ei) => self.path_of(ei)?,
+            Some(_) => return None,
+            None => self.home_selected.clone()?,
+        };
+        let icon = self.look_icon.clone();
+        Some(canvas(move |bounds, window, _| {
+            // A row can be laid out behind a heading or just outside the scroll area.
+            let visible = bounds.intersect(&window.content_mask().bounds);
+            if visible.size.width > px(0.) && visible.size.height > px(0.) && visible.contains(&bounds.center()) {
+                *icon.borrow_mut() = Some((path, visible));
+            }
+        }, |_, _, _, _| {}).absolute().inset_0().size_full().into_any_element())
+    }
+
+    fn track_look_icon(&self, entry: Option<u32>, picture: AnyElement, w: Pixels, h: Pixels) -> AnyElement {
+        let Some(marker) = self.look_marker(entry) else { return picture };
+        div().relative().w(w).h(h).flex_shrink_0().flex().items_center().justify_center().child(picture).child(marker).into_any_element()
+    }
+
+    pub(crate) fn preview_origin(&self, path: &Path, window: &Window) -> Option<[i32; 4]> {
+        let icon = self.look_icon.borrow();
+        let (shown, bounds) = icon.as_ref()?;
+        if path != shown { return None; }
+        let center = bounds.center();
+        let physical = |n: Pixels| (f32::from(n) * window.scale_factor()).round() as i32;
+        #[cfg(windows)]
+        let [x, y, _, _] = rf_win::look::win::client_rect(crate::look::window::hwnd_of(window))?;
+        #[cfg(not(windows))]
+        let (x, y) = (0, 0);
+        Some([x + physical(center.x), y + physical(center.y), physical(bounds.size.width).max(1), physical(bounds.size.height).max(1)])
     }
 
     /// The icon the list shows for `path`, one of the selected rows, once it has come (Windows' icon of its type).
@@ -15722,7 +15766,10 @@ impl FolderView {
                     // (with Windows' icons, nothing of ours stands in for one still on its way)
                     .child(match picture {
                         None if use_win => div().size(px(16.)).flex_shrink_0().into_any_element(),
-                        picture => home_icon(picture, icons::icon_for(cat), 16., Some(theme::kind_color(cat, p.dark))),
+                        picture => {
+                            let icon = home_icon(picture, icons::icon_for(cat), 16., Some(theme::kind_color(cat, p.dark)));
+                            if selected && !is_dir { self.track_look_icon(None, icon, px(16.), px(16.)) } else { icon }
+                        }
                     })
                     .child(crate::rtl::at_start(div().w(px(260.)).flex_shrink_0().overflow_hidden().text_ellipsis().whitespace_nowrap(), crate::rtl::display_text(&shown)))
                     .child(crate::rtl::at_start(
@@ -18399,6 +18446,10 @@ pub(crate) fn open_in_background_sorted(path: PathBuf, key: SortKey, ascending: 
 
 impl Render for FolderView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.look_icon.borrow_mut().take();
+        if cfg!(windows) {
+            self.look_entry = preview_entry_in(&self.visible, &self.selected, self.cursor, self.focus_walk, &self.entries);
+        }
         // The width is measured after the list was laid out with it: without this every new size of the window was laid out with the
         // width before it, and then drawn a second time.
         let now = window.viewport_size();

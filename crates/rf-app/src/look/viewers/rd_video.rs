@@ -149,6 +149,10 @@ impl RdVideo {
         self.win.as_ref().expect("window present until drop")
     }
 
+    pub(crate) fn set_visible(&self, visible: bool) {
+        self.w().set_visible(visible);
+    }
+
     pub fn state(&self) -> WindowState {
         self.w().state()
     }

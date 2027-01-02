@@ -375,6 +375,7 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     let s = cx.global::<Settings>().clone();
     let window_changed = window_theme_changed(&old, &s);
     let directlook_reload = window_changed
+        || s.animations != old.animations
         || s.run_in_background != old.run_in_background
         || s.hide_tray_icon != old.hide_tray_icon
         || s.middle_drag_scroll != old.middle_drag_scroll

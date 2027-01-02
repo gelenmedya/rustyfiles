@@ -2300,8 +2300,8 @@ fn step_quick_look(forward: bool, cx: &mut App) {
     }
     let showing = LOOK_FOLLOWED.lock().unwrap().clone();
     let Some((handle, view)) = look_owner(showing.as_deref(), cx) else { return };
-    let done = handle
-        .update(cx, |_, _, cx| {
+    let _ = handle
+        .update(cx, |_, window, cx| {
             // (over the files whose type DirectLook does not preview: landing on one would close the preview, issue 6176)
             let filter = crate::look::system::LookFilter::from_settings(crate::look::config::get(cx));
             view.update(cx, |v, cx| {
@@ -2318,13 +2318,28 @@ fn step_quick_look(forward: bool, cx: &mut App) {
                 #[cfg(windows)]
                 if v.cloud_file().is_some() { cx.emit(FolderEvent::CloudFollow); }
             });
-            view.read(cx).preview_target()
-        })
-        .ok();
-    if let Some((path, e)) = done.flatten() {
-        *LOOK_FOLLOWED.lock().unwrap() = Some(path.clone());
-        crate::archive_view::look_send(path, e.size, true);
+            if let Some((path, e)) = view.read(cx).preview_target() {
+                *LOOK_FOLLOWED.lock().unwrap() = Some(path.clone());
+                follow_in_list(&view, path, e.size, window);
+            }
+        });
+}
+
+// Send the file at once. Its row may only scroll into view during this frame.
+fn follow_in_list(view: &Entity<FolderView>, path: PathBuf, size: u64, window: &mut Window) {
+    if cfg!(windows) && crate::archive_view::split_inside(&path).is_none() {
+        let view = view.downgrade();
+        let file = path.clone();
+        window.on_next_frame(move |window, cx| {
+            if let Some(view) = view.upgrade()
+                && LOOK_FOLLOWED.lock().unwrap().as_ref() == Some(&file)
+                && let Some(icon) = view.read(cx).preview_origin(&file, window)
+            {
+                crate::look::ipc::send(crate::look::ipc::Msg::Origin(file, icon), false);
+            }
+        });
     }
+    crate::archive_view::look_send(path, size, true);
 }
 
 /// Delete in DirectLook (`ToApp::Delete`): the file it shows, when that is still the item under the cursor of the list it was opened
@@ -4950,7 +4965,7 @@ impl Workspace {
                     crate::open_main_window_in_front_at(Some(loc), Some(WindowBounds::Windowed(b)), cx);
                 });
             }
-            FolderEvent::QuickLook => this.toggle_quick_look(cx),
+            FolderEvent::QuickLook => this.toggle_quick_look(window, cx),
             #[cfg(windows)]
             FolderEvent::CloudDirectLook => {
                 if emitter.entity_id() == this.active_tab().entity_id() {
@@ -6370,12 +6385,12 @@ impl Workspace {
             return;
         }
         if list.read(cx).can_preview() || crate::folder_view::QUICK_LOOK_OPEN.load(std::sync::atomic::Ordering::Relaxed) {
-            self.toggle_quick_look(cx);
+            self.toggle_quick_look(window, cx);
         }
     }
 
     /// Boşluk: DirectLook'a (ayrı süreç) aç/kapat iletisi. DirectLook kapalıyken bir şey yapmaz.
-    fn toggle_quick_look(&mut self, cx: &mut Context<Self>) {
+    fn toggle_quick_look(&mut self, window: &Window, cx: &mut Context<Self>) {
         use std::sync::atomic::Ordering;
         // (the preview plays the sound itself)
         crate::sound_tiles::stop(cx);
@@ -6431,7 +6446,8 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let target = self.active_tab().read(cx).preview_target().map(|(p, e)| (p, e.size));
+        let target = tab.preview_target().map(|(p, e)| (p, e.size));
+        let origin = target.as_ref().and_then(|(path, _)| tab.preview_origin(path, window));
         match (open, target) {
             (true, None) => return self.close_direct_look(cx),
             // (a type the user left out of DirectLook: Space does nothing, issue 6179)
@@ -6440,7 +6456,11 @@ impl Workspace {
                 *LOOK_FOLLOWED.lock().unwrap() = Some(path.clone());
                 // an item inside an archive is extracted first; DirectLook decides whether to
                 // close a visible preview or raise one buried behind this window / minimized (issue 4764)
-                crate::archive_view::look_send(path, size, false);
+                if let Some(origin) = origin && crate::archive_view::split_inside(&path).is_none() {
+                    crate::look::ipc::send(crate::look::ipc::Msg::Item(path, origin), true);
+                } else {
+                    crate::archive_view::look_send(path, size, false);
+                }
                 if !open {
                     crate::folder_view::QUICK_LOOK_OPEN.store(true, Ordering::Relaxed);
                 }
@@ -17363,7 +17383,7 @@ impl Render for Workspace {
                 let mut last = LOOK_FOLLOWED.lock().unwrap();
                 if last.as_ref() != Some(&path) {
                     *last = Some(path.clone());
-                    crate::archive_view::look_send(path, e.size, true);
+                    follow_in_list(self.active_tab(), path, e.size, window);
                 }
             }
         }

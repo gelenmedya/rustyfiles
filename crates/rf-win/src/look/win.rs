@@ -40,6 +40,59 @@ pub fn work_area_of(hwnd: isize) -> [f32; 4] {
     unsafe { work_of(MonitorFromWindow(h(hwnd), MONITOR_DEFAULTTONEAREST)) }
 }
 
+pub fn work_area_at(x: i32, y: i32) -> [f32; 4] {
+    unsafe { work_of(MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST)) }
+}
+
+/// The drawable rectangle in screen pixels. The invisible resize border is wider at the bottom.
+pub fn client_rect(hwnd: isize) -> Option<[i32; 4]> {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+    let mut size = RECT::default();
+    let mut at = POINT::default();
+    unsafe {
+        GetClientRect(h(hwnd), &mut size).ok()?;
+        ClientToScreen(h(hwnd), &mut at).ok().ok()?;
+    }
+    Some([at.x, at.y, at.x + size.right, at.y + size.bottom])
+}
+
+pub fn monitor_rect(hwnd: isize) -> Option<[i32; 4]> {
+    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe { GetMonitorInfoW(MonitorFromWindow(h(hwnd), MONITOR_DEFAULTTONEAREST), &mut info).ok().ok()?; }
+    let r = info.rcMonitor;
+    Some([r.left, r.top, r.right, r.bottom])
+}
+
+pub fn media_frame(hwnd: isize, moving: bool) {
+    use windows::Win32::Graphics::Dwm::{DWMNCRP_USEWINDOWSTYLE, DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DwmSetWindowAttribute};
+    if moving {
+        crate::window::set_no_system_frame(hwnd);
+        return;
+    }
+    let set = |attr, value: u32| unsafe {
+        let _ = DwmSetWindowAttribute(h(hwnd), attr, &value as *const u32 as _, std::mem::size_of::<u32>() as u32);
+    };
+    set(DWMWA_NCRENDERING_POLICY, DWMNCRP_USEWINDOWSTYLE.0 as u32);
+    set(DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT);
+    set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT.0 as u32);
+}
+
+pub fn show_without_focus(hwnd: isize) {
+    use windows::Win32::UI::WindowsAndMessaging::SWP_SHOWWINDOW;
+    unsafe {
+        let _ = SetWindowPos(h(hwnd), None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+}
+
+// Keep the same drawing surface and leave the keyboard with the list.
+pub fn move_preview(hwnd: isize, x: i32, y: i32) {
+    unsafe {
+        let _ = SetWindowPos(h(hwnd), None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
+    }
+}
+
 /// Başka bir sürecin (ör. DirectLook'tan çağrılan rustyfiles) pencereyi öne alabilmesine izin verir;
 /// yoksa Windows ön plan kilidi yüzünden pencere yalnız görev çubuğunda yanıp söner.
 pub fn allow_any_foreground() {

@@ -59,6 +59,15 @@ fn load_image(f: &Probe) -> LoadedImage {
 }
 
 impl Viewer for ImageViewer {
+    fn zoom_on_open(&self, _cx: &App) -> bool {
+        true
+    }
+    fn has_picture(&self, cx: &App) -> bool {
+        self.view.as_ref().is_some_and(|v| {
+            let v = v.read(cx);
+            v.thumb.is_some() || v.frame.is_some()
+        })
+    }
     fn name(&self) -> &'static str {
         "image"
     }
@@ -898,6 +907,7 @@ impl Render for ImageView {
         }
         let (ox, oy) = self.offset;
         let image = self.frame.clone().or_else(|| self.thumb.clone());
+        let preview = crate::look::window::preview_transform(window, cx, layout.map_or(area, |(_, _, shown)| shown), image.is_some());
         let label = self.label_until.filter(|t| Instant::now() < *t).and(layout).map(|(z, ..)| crate::i18n::pct(z * 100.0));
 
         let mut root = div()
@@ -905,7 +915,7 @@ impl Render for ImageView {
             .relative()
             .size_full()
             .overflow_hidden()
-            .bg(bg)
+            .when(preview.is_none() || matches!(self.state, State::Failed(_)), |d| d.bg(bg))
             .on_scroll(cx.listener(|v, ev: &ScrollEvent, window, cx| {
                 // the wheel held and moved takes the picture along, as the left button does; it does not zoom
                 if rf_ui::wheel_pan::sending() {
@@ -955,6 +965,10 @@ impl Render for ImageView {
             }));
 
         if let (Some(img_src), Some((_, _, shown))) = (image, layout) {
+            // Leave the user's zoom and pan alone when the window opens or closes.
+            let (scale, dx, dy) = preview.unwrap_or((1.0, 0., 0.));
+            let (ox, oy) = (dx + ox * scale + area.0 * (1.0 - scale) * 0.5, dy + oy * scale + area.1 * (1.0 - scale) * 0.5);
+            let shown = (shown.0 * scale, shown.1 * scale);
             if self.has_alpha && !self.inverted {
                 root = root.child(
                     div()
@@ -1010,7 +1024,7 @@ impl Render for ImageView {
                     .children(self.exif.iter().map(|(k, v)| h_flex().gap_2().child(div().opacity(0.7).child(k.clone())).child(v.clone()))),
             );
         }
-        root.when(self.loading_words && matches!(self.state, State::Loading) && self.thumb.is_none(), |d| {
+        root.when(preview.is_none() && self.loading_words && matches!(self.state, State::Loading) && self.thumb.is_none(), |d| {
             d.child(div().absolute().inset_0().flex().items_center().justify_center().text_color(fg).opacity(0.6).child(t!("Yükleniyor…")))
         })
     }

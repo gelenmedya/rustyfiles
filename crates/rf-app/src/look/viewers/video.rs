@@ -189,6 +189,39 @@ fn open_media(path: &std::path::Path) -> Opened {
 }
 
 impl Viewer for VideoViewer {
+    fn zoom_on_open(&self, cx: &App) -> bool {
+        self.view.as_ref().is_some_and(|v| {
+            let v = v.read(cx);
+            v.video && !v.no_poster
+        })
+    }
+    fn has_picture(&self, cx: &App) -> bool {
+        self.view.as_ref().is_some_and(|v| v.read(cx).image.is_some())
+    }
+    fn closing_changed(&self, closing: bool, cx: &mut App) {
+        #[cfg(windows)]
+        if let Some(view) = &self.view {
+            view.update(cx, |v, _| {
+                // Fold the frame already on screen. Reversing Space resumes only a playing clip.
+                if let Some(player) = v.player.as_mut() {
+                    if closing {
+                        v.resume_on_reopen = v.starting.take().is_some() || player.state().playing;
+                        if v.resume_on_reopen { player.pause(); }
+                    } else if std::mem::take(&mut v.resume_on_reopen) {
+                        player.play();
+                    }
+                }
+                if !closing { return; }
+                if v.rd_mode {
+                    v.rd_rect = None;
+                    if let Some(rd) = &v.rd { rd.set_visible(false); }
+                }
+                if v.mf && v.mf_rect.take().is_some() {
+                    rf_win::preview_host::detach_for_hide();
+                }
+            });
+        }
+    }
     fn name(&self) -> &'static str {
         "video"
     }
@@ -436,6 +469,8 @@ pub struct MediaView {
     player: Option<Player>,
     state: PlayerState,
     image: Option<Arc<RenderImage>>,
+    no_poster: bool,
+    resume_on_reopen: bool,
     /// Bir önceki kare: GPU dokusu bir kare sonra bırakılır (o an çizimde olabilir).
     previous: Option<Arc<RenderImage>>,
     shown_pts: f64,
@@ -508,6 +543,8 @@ impl MediaView {
             player: None,
             state: PlayerState::default(),
             image: None,
+            no_poster: false,
+            resume_on_reopen: false,
             previous: None,
             shown_pts: f64::NAN,
             converting: false,
@@ -515,7 +552,7 @@ impl MediaView {
             volume,
             muted,
             looping,
-            controls: true,
+            controls: !(cfg!(windows) && s.look_transition && crate::settings::animations()),
             hovered_controls: false,
             over_bar: false,
             bar: Default::default(),
@@ -549,6 +586,24 @@ impl MediaView {
             _tasks: Vec::new(),
         };
         v.start_kind(kind, cx);
+        #[cfg(windows)]
+        if (v.mf || v.rd_mode) && cx.global::<LookSettings>().look_transition && crate::settings::animations() {
+            // The native player has a window of its own. Move only a cached picture, never decode the movie twice.
+            let job = cx.background_spawn(async move {
+                let pic = rf_win::thumbs::get_image(&path, 320, rf_win::thumbs::Kind::CachedThumbnail).ok()?;
+                bgra_image(pic.width, pic.height, pic.data)
+            });
+            v._tasks.push(cx.spawn(async move |this, cx| {
+                let poster = job.await;
+                let _ = this.update(cx, |v, cx| {
+                    if v.mf || v.rd_mode {
+                        v.no_poster = poster.is_none();
+                        v.image = poster;
+                        cx.notify();
+                    }
+                });
+            }));
+        }
         if !v.video && v.failed.is_none() {
             v.load_audio_info(cx);
         }
@@ -648,6 +703,7 @@ impl MediaView {
             Err(e) => {
                 log::info!("look: rustdecoder cannot play {}: {e}; falling back", self.path.display());
                 self.rd_mode = false;
+                self.no_poster = false;
                 self.rd_rect = None;
                 if let Some(kind) = self.rd_fallback.take() {
                     self.opened_at = Instant::now();
@@ -1248,7 +1304,9 @@ impl Render for MediaView {
         // GPU stretching the picture (a 1080p clip full screen on 4K was scaled to 33 MB a frame)
         let k = ((vw / (dw * scale)).min(vh / (dh * scale))).min(1.0);
         self.target = (((dw * scale * k) as u32).max(2), ((dh * scale * k) as u32).max(2));
-        let controls = self.controls || self.mf;
+        // Keep the decoder target fixed as the first picture grows.
+        let preview = crate::look::window::preview_transform(window, cx, (dw, dh), self.image.is_some() || self.no_poster);
+        let controls = preview.is_none() && (self.controls || self.mf);
         if std::mem::take(&mut self.want_fullscreen) {
             window.toggle_fullscreen();
         }
@@ -1256,13 +1314,15 @@ impl Render for MediaView {
             .id("look-media")
             .relative()
             .size_full()
-            .bg(black())
-            .on_mouse_move(cx.listener(|v, ev: &MouseMoveEvent, _, cx| {
+            .when(preview.is_none(), |d| d.bg(black()))
+            .on_mouse_move(cx.listener(move |v, ev: &MouseMoveEvent, window, cx| {
                 // a drag of the timeline whose button-up never arrived
                 if v.scrub.is_some() && ev.pressed_button != Some(MouseButton::Left) {
                     v.end_scrub(ev.position, cx);
                 }
-                v.show_controls(cx);
+                if preview.is_none() && crate::look::window::pointer_moved(window, cx) {
+                    v.show_controls(cx);
+                }
             }))
             .on_scroll(cx.listener(|v, ev: &ScrollEvent, _, cx| {
                 // (the wheel held and moved is no turn of it: the volume stays)
@@ -1317,17 +1377,19 @@ impl Render for MediaView {
             .absolute()
             .size_full(),
         );
-        if self.rd_mode {
+        if preview.is_none() && self.rd_mode {
             if self.rd_rect != Some(rect) {
                 self.rd_rect = Some(rect);
                 if let Some(rd) = &self.rd {
                     rd.reposition(rect);
+                    #[cfg(windows)]
+                    rd.set_visible(true);
                 } else if !self.rd_opening && self.rd_fallback.is_some() {
                     let owner = crate::look::window::hwnd_of(window);
                     self.rd_open(owner, rect, cx);
                 }
             }
-        } else if self.mf {
+        } else if preview.is_none() && self.mf {
             if self.mf_rect != Some(rect) {
                 let first = self.mf_rect.is_none();
                 self.mf_rect = Some(rect);
@@ -1350,11 +1412,13 @@ impl Render for MediaView {
                 });
             }
         } else if let Some(img) = self.image.clone() {
+            let (zoom, dx, dy) = preview.unwrap_or((1., 0., 0.));
+            let (dw, dh) = (dw * zoom, dh * zoom);
             root = root.child(
                 gpui::img(img)
                     .absolute()
-                    .left(px(((aw - dw) / 2.0).floor()))
-                    .top(px(((ah - dh) / 2.0).floor()))
+                    .left(px((dx + (aw - dw) / 2.0).round()))
+                    .top(px((dy + (ah - dh) / 2.0).round()))
                     .w(px(dw))
                     .h(px(dh))
                     .object_fit(ObjectFit::Fill),

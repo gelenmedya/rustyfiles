@@ -2,7 +2,7 @@
 //! durunca gizlenir), eylem düğmeleri, tam ekran, sabitleme.
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rf_ui::{Icon, IconName as L, tokens::icon};
 use rf_ui::tokens::{space, typography};
@@ -73,6 +73,16 @@ pub struct LookWindow {
     /// The fade's own count: it moves only for a file shown after a pause, not while the arrows step through a folder (issue 1949:
     /// each picture started from invisible again, and stepping fast blinked).
     fade_gen: u64,
+    pub(super) origin: Option<[i32; 4]>,
+    destination: Option<PreviewFrame>,
+    pending_move: Option<Task<()>>,
+    pointer_at_open: Option<(i32, i32)>,
+    motion: Option<(Option<Instant>, f32)>,
+    progress: f32,
+    shift: (f32, f32),
+    waiting: Option<Task<()>>,
+    moving: bool,
+    closing: Option<Task<()>>,
     last_load: Option<std::time::Instant>,
     /// Otomatik yeniden yükleme: dosyanın klasörü izlenir.
     _watch: Option<rf_win::watch::DirWatch>,
@@ -91,6 +101,87 @@ pub struct LookWindow {
     user_size: Option<(f32, f32)>,
     /// Az önce biz boyutladık: bu süre içindeki boyut değişikliği bizimdir, kullanıcının değil.
     resizing_until: Option<std::time::Instant>,
+}
+
+const ZOOM_TIME: Duration = Duration::from_millis(200);
+// At zero the folder already shows the thumbnail. Start the first visible frame just beyond it.
+const FIRST_STEP: f32 = 0.08;
+
+#[derive(Clone, Copy)]
+struct PreviewFrame {
+    client: [i32; 4],
+    outer: [i32; 4],
+    monitor: [i32; 4],
+    moved: (i32, i32),
+}
+
+impl PreviewFrame {
+    #[cfg(windows)]
+    fn read(hwnd: isize) -> Option<Self> {
+        Some(Self {
+            client: rf_win::look::win::client_rect(hwnd)?,
+            outer: rf_win::window::rect(hwnd)?.0,
+            monitor: rf_win::look::win::monitor_rect(hwnd)?,
+            moved: (0, 0),
+        })
+    }
+
+    // Move the drawing inside the window first. Only the part beyond its edge needs a native move.
+    fn offset(&self, [x, y, w, h]: [i32; 4], progress: f32) -> ((i32, i32), (f32, f32)) {
+        let axis = |i: usize, center: i32, side: i32| {
+            let (lo, hi) = (self.client[i], self.client[i + 2]);
+            let half = side.min(hi - lo) / 2;
+            let center = center.clamp(self.monitor[i], self.monitor[i + 2]);
+            let over = center - center.clamp(lo + half, hi - half);
+            let min = (self.monitor[i] - self.outer[i]).min(0);
+            let max = (self.monitor[i + 2] - self.outer[i + 2]).max(0);
+            let native = (over.clamp(min, max) as f32 * (1. - progress)).round() as i32;
+            let local = (center as f32 - (lo + hi) as f32 * 0.5) * (1. - progress) - native as f32;
+            (native, local)
+        };
+        let (dx, left) = axis(0, x, w);
+        let (dy, top) = axis(1, y, h);
+        ((dx, dy), (left, top))
+    }
+}
+
+fn preview_zoom(from: f32, closing: bool, elapsed: Duration) -> f32 {
+    if closing {
+        let t = (elapsed.as_secs_f32() / ZOOM_TIME.as_secs_f32()).min(1.0);
+        from * (1.0 - t * t * (3.0 - 2.0 * t))
+    } else {
+        rf_ui::motion::fade(from, 1.0, elapsed, ZOOM_TIME, true)
+    }
+}
+
+pub(crate) fn preview_transform(window: &Window, cx: &mut App, shown: (f32, f32), ready: bool) -> Option<(f32, f32, f32)> {
+    if !cfg!(windows) || window.is_fullscreen() { return None; }
+    let root = window.root::<LookWindow>().flatten()?;
+    let v = root.read(cx);
+    if !v.moving || v.other.is_some() { return None; }
+    let dpi = window.scale_factor();
+    let start = v.origin.map_or(0.76, |[_, _, w, h]| {
+        (w as f32 / (shown.0 * dpi).max(1.)).min(h as f32 / (shown.1 * dpi).max(1.)).min(1.)
+    });
+    let transform = (start + (1. - start) * v.progress, v.shift.0 / dpi, v.shift.1 / dpi);
+    // The child is notified when its decoder delivers a picture. Wake the parent just then.
+    if ready && v.waiting.is_some() {
+        cx.notify(root.entity_id());
+    }
+    Some(transform)
+}
+
+fn pointer_position() -> Option<(i32, i32)> {
+    #[cfg(windows)]
+    { rf_win::window::cursor_pos() }
+    #[cfg(not(windows))]
+    { None }
+}
+
+// Windows reports mouse movement when the preview moves under a stationary pointer.
+pub(crate) fn pointer_moved(window: &Window, cx: &App) -> bool {
+    window.root::<LookWindow>().flatten().and_then(|v| v.read(cx).pointer_at_open)
+        .is_none_or(|at| pointer_position() != Some(at))
 }
 
 /// Decision for the fallback foreground watcher that runs while a preview has not yet been active
@@ -289,6 +380,7 @@ impl LookWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let moving = super::zoom_enabled(viewer.as_ref(), cx);
         let mut subs = vec![cx.observe_window_activation(window, |this: &mut Self, window, cx| {
             if window.is_window_active() {
                 this.was_active = true;
@@ -389,6 +481,16 @@ impl LookWindow {
             hwnd,
             load_gen: 0,
             fade_gen: 0,
+            origin: None,
+            destination: None,
+            pending_move: None,
+            pointer_at_open: None,
+            motion: None,
+            progress: 1.0,
+            shift: (0., 0.),
+            waiting: None,
+            moving,
+            closing: None,
             last_load: None,
             _watch: None,
             _watch_task: None,
@@ -405,11 +507,150 @@ impl LookWindow {
         let b = window.bounds();
         v.programmatic = (f32::from(b.size.width), f32::from(b.size.height));
         v.apply(prepared, false, window, cx);
+        if v.can_zoom(window, cx) {
+            v.motion = Some((None, 0.0));
+            v.progress = 0.0;
+            v.pointer_at_open = pointer_position();
+        }
+        #[cfg(windows)]
+        {
+            let view = cx.weak_entity();
+            window.on_window_should_close(cx, move |window, cx| {
+                view.update(cx, |v, cx| !v.begin_close(window, cx)).unwrap_or(true)
+            });
+        }
         v
+    }
+
+    fn set_moving(&mut self, moving: bool, window: &mut Window, cx: &App) {
+        if self.moving == moving { return; }
+        self.moving = moving;
+        #[cfg(windows)]
+        rf_win::look::win::media_frame(self.hwnd, moving);
+        window.set_background_appearance(if moving {
+            WindowBackgroundAppearance::Transparent
+        } else {
+            super::backdrop(cx.global::<LookSettings>())
+        });
+    }
+
+    fn can_zoom(&self, window: &Window, cx: &App) -> bool {
+        super::zoom_enabled(self.viewer.as_ref(), cx) && !window.is_fullscreen() && !window.is_maximized() && !rf_win::window::is_minimized(self.hwnd)
+    }
+
+    pub(crate) fn is_closing(&self) -> bool {
+        self.closing.is_some()
+    }
+
+    pub(crate) fn reopen(&mut self, cx: &mut Context<Self>) {
+        if self.closing.take().is_some() {
+            self.viewer.closing_changed(false, cx);
+            self.motion = Some((Some(Instant::now()), self.progress));
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.begin_close(window, cx) {
+            window.remove_window();
+        }
+    }
+
+    fn begin_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.is_closing() {
+            return true;
+        }
+        if self.progress == 0.0 || !self.can_zoom(window, cx) || !self.viewer.has_picture(cx) {
+            return false;
+        }
+        self.waiting = None;
+        self.viewer.closing_changed(true, cx);
+        self.set_moving(true, window, cx);
+        self.motion = Some((Some(Instant::now()), self.progress));
+        let duration = ZOOM_TIME.mul_f32(self.progress);
+        // A covered window may get no more frames. Reopening cancels this task.
+        let handle = window.window_handle();
+        self.closing = Some(cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(duration).await;
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+            cx.update(super::LookManager::report_windows);
+        }));
+        cx.notify();
+        true
+    }
+
+    fn place(&mut self, cx: &mut Context<Self>) {
+        self.shift = (0., 0.);
+        #[cfg(windows)]
+        if self.origin.is_some() || self.destination.is_some() {
+            if self.destination.is_none() {
+                self.destination = PreviewFrame::read(self.hwnd);
+            }
+            if let Some(frame) = self.destination.as_mut() {
+                let (delta, shift) = self.origin.map_or(((0, 0), (0., 0.)), |icon| frame.offset(icon, self.progress));
+                self.shift = shift;
+                if delta != frame.moved {
+                    frame.moved = delta;
+                    let hwnd = self.hwnd;
+                    let (x, y) = (frame.outer[0] + delta.0, frame.outer[1] + delta.1);
+                    // SetWindowPos sends WM_MOVE synchronously. Let GPUI finish drawing first.
+                    self.pending_move = Some(cx.spawn(async move |view, _| {
+                        if view.upgrade().is_some() { rf_win::look::win::move_preview(hwnd, x, y); }
+                    }));
+                }
+            }
+        }
+        if self.progress == 1.0 { self.destination = None; }
+    }
+
+    fn animate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((start, from)) = self.motion else {
+            if !self.is_closing() { self.set_moving(false, window, cx); }
+            return;
+        };
+        let closing = self.is_closing();
+        let distance = if closing { from } else { 1.0 - from };
+        let enabled = self.can_zoom(window, cx);
+        let ready = start.is_some() || self.viewer.has_picture(cx);
+        let first = if self.origin.is_some() && !closing && from == 0.0 { FIRST_STEP } else { 0.0 };
+        if enabled && !ready && self.last_load.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {
+            if self.waiting.is_none() {
+                self.progress = first;
+                self.place(cx);
+                // One deadline for a failed or stalled decoder. The picture normally wakes us first.
+                self.waiting = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_millis(500)).await;
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                }));
+            }
+            return;
+        }
+        self.waiting = None;
+        let start = start.unwrap_or_else(|| {
+            let now = Instant::now();
+            self.motion = Some((Some(now), from));
+            now
+        });
+        let elapsed = if distance > 0.0 { start.elapsed().div_f32(distance) } else { ZOOM_TIME };
+        if enabled && ready && elapsed < ZOOM_TIME {
+            self.progress = preview_zoom(from.max(first), closing, elapsed);
+            window.request_animation_frame();
+        } else {
+            self.progress = if closing { 0.0 } else { 1.0 };
+            self.motion = None;
+            if !closing { self.set_moving(false, window, cx); }
+        }
+        self.place(cx);
     }
 
     /// Dosyayı yeniden okur ve gösterir. `resize`: yeni dosya, pencere içeriğe göre boyutlanır.
     fn reload_viewer(&mut self, resize: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_closing() && self.motion.take().is_some() {
+            self.progress = 1.0;
+            self.waiting = None;
+            self.set_moving(false, window, cx);
+            self.place(cx);
+        }
         self.viewer.cleanup();
         self._loading = None;
         self._load_abort = None;
@@ -434,6 +675,7 @@ impl LookWindow {
     /// thread: reading a video's index or a PDF there can take seconds, and the window has to
     /// keep answering meanwhile. It says it is opening until the viewer is ready.
     pub(crate) fn load_in_background(&mut self, resize: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let first = self.viewer.name() == "opening" && !self.busy;
         self.viewer.cleanup();
         self.viewer = Box::new(Opening);
         self.busy = true;
@@ -453,6 +695,14 @@ impl LookWindow {
                 let mut prepared = viewer.prepare(&probe, cx);
                 name_after(&mut prepared, &path, &probe);
                 this.viewer = viewer;
+                if first && this.can_zoom(window, cx) {
+                    // The loading message was not a file change, even if it stayed up a while.
+                    let start = Instant::now();
+                    this.last_load = Some(start);
+                    this.set_moving(true, window, cx);
+                    this.motion = Some((None, 0.0));
+                    this.progress = 0.0;
+                }
                 this.apply(prepared, resize, window, cx);
             });
         }));
@@ -567,6 +817,7 @@ impl LookWindow {
     }
 
     pub(crate) fn set_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.origin = None;
         self.path = path;
         self.other = None;
         // Another picture in the same window keeps the window as it is: stepping through a folder resized (and re-centred) it on every
@@ -579,6 +830,7 @@ impl LookWindow {
 
     /// Shows two files side by side; the next `set_path` goes back to one.
     pub(crate) fn set_pair(&mut self, left: PathBuf, right: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.origin = None;
         self.path = left;
         self.other = Some(right);
         self.reload_viewer(true, window, cx);
@@ -598,7 +850,11 @@ impl LookWindow {
     /// The pointer moved over the content. The bar that lies over a picture or a video comes when the pointer enters the window's top
     /// strip, where the bar is; it used to come with every movement anywhere in the window and stay for a second and a half.
     fn pointer_moved(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.overlay_titlebar || self.chrome_shown || at.y < px(0.) || at.y >= theme::TITLEBAR_H {
+        if self.pointer_at_open.is_some() && self.pointer_at_open == pointer_position() {
+            return;
+        }
+        self.pointer_at_open = None;
+        if self.motion.is_some() || !self.overlay_titlebar || self.chrome_shown || at.y < px(0.) || at.y >= theme::TITLEBAR_H {
             return;
         }
         self.chrome_shown = true;
@@ -648,7 +904,7 @@ impl LookWindow {
     /// or from the list (`Msg::Key`).
     pub(crate) fn viewer_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         if key == "q" {
-            window.remove_window();
+            self.close(window, cx);
         } else if self.viewer.keys(cx).contains(&key) && self.viewer.on_key(key, &Modifiers::default(), window, cx) {
             cx.notify();
         }
@@ -923,18 +1179,22 @@ fn file_title(p: &std::path::Path) -> SharedString {
 impl Render for LookWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         super::trace::mark("pencere çizildi");
+        self.animate(window, cx);
         // (a pinned preview is not the one the list's keys go to)
         if !self.pinned {
             crate::look::app::tell_keys(self.keys_for_list(cx));
         }
         crate::preview::tips_frame(window, cx);
         let p = Palette::for_window(window).on_material(super::backdrop(cx.global::<LookSettings>()), window);
-        let overlay = self.overlay_titlebar;
-        let show_bar = !overlay || self.chrome_shown || self.more_open;
+        let media = super::zoom_enabled(self.viewer.as_ref(), cx);
+        let overlay = self.overlay_titlebar || self.moving;
+        let show_bar = !overlay || (self.motion.is_none() && (self.chrome_shown || self.more_open));
         let selection = rf_ui::selection::Selection::for_window(window, cx).viewer();
         let content = self.render_content(selection.clone(), window, cx);
-        // geçiş: yeni içerik kısa bir solmayla gelir
-        let content = if cx.global::<LookSettings>().look_transition {
+        // Show the first frame at once. Stepping through pictures must not restart the fade (issue 1949).
+        let content = if self.motion.is_some() || media {
+            content
+        } else if cx.global::<LookSettings>().look_transition {
             div()
                 .size_full()
                 .child(content)
@@ -947,6 +1207,7 @@ impl Render for LookWindow {
         let more = self.more_open.then(|| self.render_more(&p, cx).into_any_element());
         div()
             .id("look-root")
+            .when(self.origin.is_some() && self.progress < 0.16, |d| d.opacity(self.progress / 0.16))
             // a press in the preview while Space is held: letting Space go does not close it (issue 404)
             .capture_any_mouse_down(|_, _, _| crate::look::app::pointer_used())
             .relative()
@@ -954,7 +1215,7 @@ impl Render for LookWindow {
             .track_focus(&self.focus)
             .text_color(p.text)
             .when(!overlay, |d| d.bg(p.window_bg))
-            .when_some(cx.global::<LookSettings>().look_backdrop_color, |d, c| d.bg(rgb(c)))
+            .when_some(cx.global::<LookSettings>().look_backdrop_color.filter(|_| !self.moving), |d, c| d.bg(rgb(c)))
             // (the first child: it hears the wheel's press before everything else)
             .children(rf_ui::wheel_pan::in_window(window, cx))
             .child(selection.clone())
@@ -975,7 +1236,7 @@ impl Render for LookWindow {
                         v.delete_shown(true, cx);
                     } else if k == "w" && m.control && !m.alt && !m.shift && !m.platform {
                         // Ctrl+W closes what is being looked at, as in a browser or an image viewer (issue 2292)
-                        window.remove_window();
+                        v.close(window, cx);
                     } else if ctrl && matches!(k, "c" | "insert") {
                         selection.copy(cx);
                     }
@@ -988,7 +1249,7 @@ impl Render for LookWindow {
                         return;
                     }
                     CloseAction::CloseWindow => {
-                        window.remove_window();
+                        v.close(window, cx);
                         return;
                     }
                     CloseAction::Pass => {}
@@ -1050,6 +1311,48 @@ impl Render for LookWindow {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_preview_opens_and_closes_without_jumping_when_reversed() {
+        use super::{preview_zoom, Duration, ZOOM_TIME};
+        let mid = preview_zoom(0.0, false, ZOOM_TIME / 2);
+        assert!(mid > 0.5 && mid < 1.0);
+        assert_eq!(preview_zoom(mid, true, Duration::ZERO), mid);
+        let back = preview_zoom(mid, true, ZOOM_TIME / 2);
+        assert!(back < mid && back > 0.0);
+        assert_eq!(preview_zoom(back, false, Duration::ZERO), back);
+        assert_eq!(preview_zoom(back, false, ZOOM_TIME), 1.0);
+        assert_eq!(preview_zoom(1.0, true, ZOOM_TIME), 0.0);
+    }
+
+    #[test]
+    fn the_picture_moves_inside_the_window_before_the_window_moves() {
+        for left in [-1920, 0] {
+            let frame = super::PreviewFrame {
+                client: [left + 481, 246, left + 1439, 786],
+                outer: [left + 473, 246, left + 1447, 794],
+                monitor: [left, 0, left + 1920, 1080],
+                moved: (0, 0),
+            };
+            for x in [left + 10, left + 720, left + 1910] {
+                for y in [10, 490, 1070] {
+                    for (w, h) in [(16, 16), (180, 120), (52, 148), (1400, 800)] {
+                        for step in 0..=12 {
+                            let p = step as f32 / 12.;
+                            let ((dx, dy), (sx, sy)) = frame.offset([x, y, w, h], p);
+                            assert!(frame.outer[0] + dx >= left && frame.outer[2] + dx <= left + 1920);
+                            assert!(frame.outer[1] + dy >= 0 && frame.outer[3] + dy <= 1080);
+                            assert!((dx as f32 + sx - (x - left - 960) as f32 * (1. - p)).abs() < 0.01);
+                            assert!((dy as f32 + sy - (y - 516) as f32 * (1. - p)).abs() < 0.01);
+                            if (x == left + 720 && y == 490 && w < 200) || step == 12 {
+                                assert_eq!((dx, dy), (0, 0));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     use super::{BAR_AWAY_LOOKS, BarAway, CloseAction, OpenerWatch, close_action, closes, opener_watch_step, should_reload, size_changes};
 
     #[test]

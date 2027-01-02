@@ -43,6 +43,10 @@ fn rect(r: [f32; 4]) -> Rect {
     Rect { x: r[0], y: r[1], w: r[2], h: r[3] }
 }
 
+fn zoom_enabled(viewer: &dyn viewer::Viewer, cx: &App) -> bool {
+    cfg!(windows) && cx.global::<LookSettings>().look_transition && viewer.zoom_on_open(cx) && crate::settings::animations()
+}
+
 fn backdrop(s: &LookSettings) -> WindowBackgroundAppearance {
     // (opaque with "ClearType text" while rustyfiles' material is Solid)
     crate::theme::cleartype_material(match s.look_backdrop {
@@ -112,16 +116,22 @@ impl LookManager {
     }
 
     pub fn show(path: PathBuf, opts: ShowOpts, cx: &mut App) {
+        Self::show_from(path, opts, None, cx);
+    }
+
+    fn show_from(path: PathBuf, opts: ShowOpts, origin: Option<[i32; 4]>, cx: &mut App) {
         trace::start();
         let path = native(path);
         let focus_on_open = cx.global::<LookSettings>().look_focus_on_open;
         if opts.pin {
             Self::pin_current(cx);
         } else if Self::with_active(cx, |v, w, cx| {
+            v.reopen(cx);
             // Raising a covered or minimized preview of the same file keeps its playback and scroll position.
             if should_reload_on_show(&v.path, v.other.is_some(), &path) {
                 v.set_path(path.clone(), w, cx);
             }
+            v.origin = origin;
             if focus_on_open {
                 w.activate_window();
             }
@@ -140,16 +150,15 @@ impl LookManager {
         {
             return;
         }
-        Self::open(path, opts, None, cx);
+        Self::open(path, opts, None, origin, cx);
         if opts.pin {
             Self::pin_current(cx);
         }
     }
 
     /// `other`: a second file, compared with `path` (see [`LookManager::compare`]).
-    fn open(path: PathBuf, opts: ShowOpts, other: Option<PathBuf>, cx: &mut App) {
+    fn open(path: PathBuf, opts: ShowOpts, other: Option<PathBuf>, origin: Option<[i32; 4]>, cx: &mut App) {
         let s = cx.global::<LookSettings>().clone();
-        let work = rect(rf_win::look::win::work_area_at_cursor());
         // a file in a slow place (a network drive) opens off the UI thread, in the window (two compared files always do)
         let slow = other.is_none() && viewer::opens_slowly(&path);
         let (viewer, prepared): (Box<dyn viewer::Viewer>, _) = match &other {
@@ -157,6 +166,11 @@ impl LookManager {
             None if slow => (Box::new(window::Opening), window::Opening::prepared(&path)),
             None => window::prepare_viewer(&path, cx),
         };
+        let zoom = zoom_enabled(viewer.as_ref(), cx);
+        #[cfg(windows)]
+        let work = rect(origin.filter(|_| zoom).map_or_else(rf_win::look::win::work_area_at_cursor, |[x, y, ..]| rf_win::look::win::work_area_at(x, y)));
+        #[cfg(not(windows))]
+        let work = rect(rf_win::look::win::work_area_at_cursor());
         let size = geometry::fit(prepared.preferred, work, prepared.fit_ratio);
         let r = geometry::first_rect(size, work);
         let topmost = opts.topmost || s.look_topmost;
@@ -169,14 +183,20 @@ impl LookManager {
                 (f32::from(b.origin.x) - work.x).abs() < 2.0 && (f32::from(b.origin.y) - work.y).abs() < 2.0
             })
             .map(|d| d.id());
-        let options = gpui::WindowOptions {
+        let mut options = gpui::WindowOptions {
             display_id,
             window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(r.x), px(r.y)), size: gpui::size(px(r.w), px(r.h)) })),
             window_min_size: Some(gpui::size(px(geometry::MIN_SIZE.0), px(geometry::MIN_SIZE.1))),
-            window_background: backdrop(&s),
+            window_background: if zoom { WindowBackgroundAppearance::Transparent } else { backdrop(&s) },
+            // Set the owner and remove the frame before Windows gets a chance to maximize the preview.
+            show: !zoom,
             focus: s.look_focus_on_open,
             ..rf_ui::title_bar::window_options()
         };
+        // Normally the list keeps focus, so GPUI would show only every other frame at 60 Hz.
+        if zoom {
+            options.inactive_frame_interval = Some(std::time::Duration::from_micros(16_666));
+        }
         // (a name of its own on Linux: the compositor's rules can float the preview instead of tiling it beside the list, issue 2)
         #[cfg(target_os = "linux")]
         let options = gpui::WindowOptions { app_id: Some("com.rustyfiles.directlook".into()), ..options };
@@ -185,16 +205,25 @@ impl LookManager {
             let hwnd = window::hwnd_of(window);
             rf_win::menu_theme::follow(hwnd);
             rf_win::look::win::set_show_in_taskbar(hwnd, show_in_taskbar);
+            #[cfg(windows)]
+            if zoom {
+                rf_win::look::win::media_frame(hwnd, true);
+            }
             if topmost {
                 rf_win::look::win::set_topmost(hwnd, true);
             }
             cx.new(|cx| {
                 let mut w = LookWindow::new(path, topmost, viewer, prepared, window, cx);
                 w.other = other;
+                w.origin = origin;
                 w
             })
         }) {
             Ok(h) => {
+                #[cfg(windows)]
+                if zoom && !s.look_focus_on_open {
+                    let _ = h.update(cx, |v, _, _| rf_win::look::win::show_without_focus(v.hwnd));
+                }
                 if s.look_focus_on_open {
                     // ShowWindow(SW_SHOW) alone may not activate a window opened by a background
                     // process; activate_window() presents, shows, and calls SetForegroundWindow
@@ -243,6 +272,7 @@ impl LookManager {
         let (left, right) = (native(left), native(right));
         let focus_on_open = cx.global::<LookSettings>().look_focus_on_open;
         if Self::with_active(cx, |v, w, cx| {
+            v.reopen(cx);
             if v.path != left || v.other.as_ref() != Some(&right) {
                 v.set_pair(left.clone(), right.clone(), w, cx);
             }
@@ -260,12 +290,11 @@ impl LookManager {
         {
             return;
         }
-        Self::open(left, ShowOpts::default(), Some(right), cx);
+        Self::open(left, ShowOpts::default(), Some(right), None, cx);
     }
 
     pub fn close(cx: &mut App) {
-        Self::with_active(cx, |_, w, _| w.remove_window());
-        Self::global(cx).active = None;
+        Self::with_active(cx, LookWindow::close);
         Self::report_windows(cx);
     }
 
@@ -273,7 +302,7 @@ impl LookManager {
     /// are handles on the drive), the pinned ones too (issue 4225).
     pub fn release_drive(letter: char, cx: &mut App) {
         if Self::current_path(cx).is_some_and(|p| crate::workspace::on_drive(&p, letter)) {
-            Self::close(cx);
+            Self::with_active(cx, |_, w, _| w.remove_window());
         }
         let pinned = std::mem::take(&mut Self::global(cx).pinned);
         let mut kept = Vec::new();
@@ -381,7 +410,7 @@ impl LookManager {
     }
 
     pub fn is_visible(cx: &mut App) -> bool {
-        Self::with_active(cx, |_, _, _| ()).is_some()
+        Self::with_active(cx, |v, _, _| !v.is_closing()).unwrap_or(false)
     }
 
     /// Decides whether Space should open, raise (minimized or behind an overlapping foreground
@@ -390,7 +419,7 @@ impl LookManager {
     /// back). A preview behind the foreground window but beside it (non-overlapping) stays visible
     /// and closes as before.
     pub fn toggle_action_for(cx: &mut App) -> ToggleAction {
-        let Some(hwnd) = Self::with_active(cx, |v, _, _| v.hwnd) else {
+        let Some(hwnd) = Self::with_active(cx, |v, _, _| (!v.is_closing()).then_some(v.hwnd)).flatten() else {
             return ToggleAction::Open;
         };
         let minimized = rf_win::window::is_minimized(hwnd);
