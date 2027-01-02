@@ -79,6 +79,11 @@ impl CloudPreview {
             crate::seer::space(path);
             return;
         }
+        if action == Some(Action::Space) && settings.space_winshun {
+            copies.retain();
+            crate::winshun::space(path);
+            return;
+        }
         let open = QUICK_LOOK_OPEN.load(Ordering::Relaxed);
         let explicit = matches!(action, Some(Action::Space | Action::DirectLook));
         if !settings.directlook_enabled || !explicit && !open { return; }
@@ -149,7 +154,7 @@ impl Workspace {
     pub(super) fn request_cloud_preview(&mut self, action: Action, cx: &mut Context<Self>) {
         let Some((key, entry)) = self.cloud_key(cx) else { return };
         let settings = cx.global::<crate::settings::Settings>();
-        if action == Action::Space && !settings.space_quicklook && !settings.space_seer && !settings.directlook_enabled { return; }
+        if action == Action::Space && !settings.space_quicklook && !settings.space_seer && !settings.space_winshun && !settings.directlook_enabled { return; }
         if let Some(preview) = &mut self.cloud_preview && preview.key == key && matches!(preview.state, State::Ready(_)) {
             preview.show(Some(action), cx);
             cx.notify();

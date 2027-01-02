@@ -9172,25 +9172,29 @@ pub(crate) enum SpaceOpens {
     DirectLook,
     QuickLook,
     Seer,
+    WinShun,
 }
 
 impl SpaceOpens {
-    pub(crate) const ALL: [SpaceOpens; 3] = [SpaceOpens::DirectLook, SpaceOpens::QuickLook, SpaceOpens::Seer];
+    pub(crate) const ALL: [SpaceOpens; 4] = [SpaceOpens::DirectLook, SpaceOpens::QuickLook, SpaceOpens::Seer, SpaceOpens::WinShun];
 
     pub(crate) fn of(s: &Settings) -> Self {
         if s.space_quicklook {
             SpaceOpens::QuickLook
         } else if s.space_seer {
             SpaceOpens::Seer
+        } else if s.space_winshun {
+            SpaceOpens::WinShun
         } else {
             SpaceOpens::DirectLook
         }
     }
 
-    /// Writes the choice as the file list expects it: at most one of the two on.
+    /// Writes the choice as the file list expects it: at most one of the three on.
     pub(crate) fn write(self, s: &mut Settings) {
         s.space_quicklook = self == SpaceOpens::QuickLook;
         s.space_seer = self == SpaceOpens::Seer;
+        s.space_winshun = self == SpaceOpens::WinShun;
     }
 
     pub(crate) fn name(self) -> &'static str {
@@ -9198,6 +9202,7 @@ impl SpaceOpens {
             SpaceOpens::DirectLook => "DirectLook",
             SpaceOpens::QuickLook => "QuickLook",
             SpaceOpens::Seer => "Seer",
+            SpaceOpens::WinShun => "WinShun",
         }
     }
 
@@ -9206,6 +9211,7 @@ impl SpaceOpens {
             SpaceOpens::DirectLook => L::Eye,
             SpaceOpens::QuickLook => L::ScanEye,
             SpaceOpens::Seer => L::Search,
+            SpaceOpens::WinShun => L::ScanEye,
         }
     }
 }
@@ -9224,6 +9230,7 @@ mod space_opens_tests {
             o.write(&mut s);
             assert_eq!(SpaceOpens::of(&s), o);
             assert!(!(s.space_quicklook && s.space_seer));
+            assert!(u8::from(s.space_quicklook) + u8::from(s.space_seer) + u8::from(s.space_winshun) <= 1);
         }
         assert_eq!(SpaceOpens::of(&Settings::default()), SpaceOpens::DirectLook);
         assert_eq!(SpaceOpens::of(&Settings { space_quicklook: true, space_seer: true, ..Default::default() }), SpaceOpens::QuickLook);
@@ -9266,6 +9273,7 @@ fn look(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             SpaceOpens::QuickLook if s.quicklook_path.is_empty() && !crate::quicklook::installed() => t!("QuickLook kurulu değil: Microsoft Store'dan ya da GitHub'dan (QL-Win/QuickLook) kurulabilir."),
             SpaceOpens::QuickLook => t!("Dosyalar QuickLook'a gönderilir ve açık önizleme seçimi izler. DirectLook'u yukarıdan kapatabilirsiniz."),
             SpaceOpens::Seer => t!("Seer ayrı bir uygulamadır, 1218.io'dan ya da Microsoft Store'dan alınır. Açık bir önizleme seçimi izler."),
+            SpaceOpens::WinShun => t!("Dosyalar WinShun'a gönderilir: WinShun kendi önizlemesini açar, aynı dosyaya tekrar basınca kapanır. DirectLook'u yukarıdan kapatabilirsiniz."),
             SpaceOpens::DirectLook => t!("Boşluk seçili dosyayı DirectLook'ta önizler. QuickLook ya da Seer kuruluysa onlar da seçilebilir."),
         })
         .to_string()
@@ -9280,7 +9288,7 @@ fn look(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 SpaceOpens::ALL.iter().map(|o| (*o, o.name().to_string())).collect(),
                 |p, _, o| crate::settings_cards::icon_preview(p, o.icon()),
                 true,
-                vec!["space_quicklook", "space_seer"],
+                vec!["space_quicklook", "space_seer", "space_winshun"],
                 |s, v| v.write(s),
             ))
             .into_any_element(),

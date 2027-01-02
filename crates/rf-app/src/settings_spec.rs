@@ -777,6 +777,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("directlook_enabled", Some(DirectLook), Hero),
     p("space_quicklook", Some(DirectLook), Top),
     p("space_seer", Some(DirectLook), Top),
+    p("space_winshun", Some(DirectLook), Top),
     p("quicklook_path", Some(DirectLook), Child),
     p("look_pictures_open", Some(DirectLook), Top),
     // 1.8 search/hypersearch
@@ -1688,6 +1689,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("open_rules", "Dosya türlerine göre programlar", Shown::Name),
     ("space_quicklook", "Boşluk şunu açsın", Shown::Name),
     ("space_seer", "Boşluk şunu açsın", Shown::Name),
+    ("space_winshun", "Boşluk şunu açsın", Shown::Name),
     ("quick_search_keys", "HyperSearch kısayolu", Shown::Name),
     ("quick_search_preview_keys", "HyperSearch'te önizleme kısayolu", Shown::Name),
     ("quick_search_bar_moved", "Çubuğun yeri", Shown::Name),
@@ -1882,7 +1884,7 @@ fn said(field: &str, s: &Settings) -> Option<String> {
             let parts = [(s.accent_active_tab, t!("Seçili sekme")), (s.accent_address_bar, t!("Adres çubuğu")), (s.accent_commandbar, t!("Komut çubuğu"))];
             or(&parts.iter().filter(|(on, _)| *on).map(|(_, part)| *part).collect::<Vec<_>>().join(", "), t!("Kapalı"))
         }
-        "space_quicklook" | "space_seer" => crate::settings_view::SpaceOpens::of(s).name().to_string(),
+        "space_quicklook" | "space_seer" | "space_winshun" => crate::settings_view::SpaceOpens::of(s).name().to_string(),
         "beta_updates" => crate::settings_view::update_channels().into_iter().find(|(v, _)| *v == s.beta_updates)?.1,
         "theme" => match s.theme {
             ThemePref::System => t!("Sistem ayarını kullan").to_string(),
@@ -2220,7 +2222,7 @@ pub(crate) mod tests {
         "theme_folder", "backdrop", "selection_fade_ms", "toolbar_hidden", "toolbar_extra", "toolbar_order", "toolbar_right_order",
         "toolbar_look", "toolbar_commands", "history_excluded", "sidebar_hidden", "hidden_drives", "hidden_places", "home_hidden",
         "home_split_drives", "home_drives_list", "recent_excluded_exts", "recent_paused_exts", "seasonal_desktop_snow",
-        "seasonal_snow_smooth", "open_rules", "space_quicklook", "space_seer", "quick_search_keys", "quick_search_preview_keys",
+        "seasonal_snow_smooth", "open_rules", "space_quicklook", "space_seer", "space_winshun", "quick_search_keys", "quick_search_preview_keys",
         "quick_search_bar_moved", "index_drives", "index_clouds", "index_excluded", "index_let_in", "usb_stop_hotkey_keys",
         "beta_updates", "dismissed_update", "terminal_path", "terminal_profile", "git_path", "dock_app_menu_hidden", "dock_status_order", "dock_status_hidden",
         "dock_cc_hidden",

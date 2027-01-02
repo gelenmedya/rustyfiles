@@ -2474,6 +2474,8 @@ pub struct Settings {
     pub quicklook_path: String,
     /// Space hands the file to Seer (1218.io) instead of DirectLook (`seer`).
     pub space_seer: bool,
+    /// Space hands the file to WinShun (LingCore/WinShun) instead of DirectLook (`winshun`).
+    pub space_winshun: bool,
     /// A double click (or Enter) on a picture shows it in DirectLook instead of handing it to the system's photo viewer, so a
     /// folder of pictures can be flipped through with the preview's arrows.
     pub look_pictures_open: bool,
@@ -3626,6 +3628,7 @@ impl Default for Settings {
             space_quicklook: false,
             quicklook_path: String::new(),
             space_seer: false,
+            space_winshun: false,
             look_pictures_open: false,
             directlook_enabled: true,
             quick_search: true,
