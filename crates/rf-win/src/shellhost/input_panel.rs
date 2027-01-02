@@ -3,7 +3,7 @@
 use std::sync::Mutex;
 
 use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize, IServiceProvider};
+use windows::Win32::System::Com::{CLSCTX_INPROC_HANDLER, CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize, IServiceProvider};
 use windows::core::{GUID, HRESULT, IUnknown_Vtbl, Interface, Result};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,6 +216,85 @@ fn standard_control_of(thread: u32) -> Option<HWND> {
         let _ = EnumThreadWindows(thread, Some(top), LPARAM(&mut look as *mut Look as isize));
     }
     look.found
+}
+
+windows_core::imp::define_interface!(ITipInvocation, ITipInvocation_Vtbl, 0x37c994e7_432b_4834_a2f7_dce1f13b834b);
+
+#[repr(C)]
+pub struct ITipInvocation_Vtbl {
+    base__: IUnknown_Vtbl,
+    toggle: unsafe extern "system" fn(*mut std::ffi::c_void, HWND) -> HRESULT,
+}
+
+/// `UIHostNoLaunch`: the touch keyboard's own object, which exists only while its program (`TabTip.exe`) runs.
+const TOUCH_KEYBOARD: GUID = GUID::from_u128(0x4ce576fa_83dc_4f88_951c_9d0782b4e376);
+
+/// The PC has a screen that answers to touch.
+pub fn has_touch_screen() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_MAXIMUMTOUCHES};
+    unsafe { GetSystemMetrics(SM_MAXIMUMTOUCHES) > 0 }
+}
+
+/// Opens Windows' touch keyboard, or closes it when it is open: what the button on Windows' own taskbar does (issue 2418).
+/// Waits on Windows, up to some seconds when the keyboard's program has to be started. Call on a thread of its own.
+pub fn toggle_touch_keyboard() -> Result<()> {
+    // SAFETY: this thread owns the COM initialization and drops its interfaces before uninitializing it.
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        let result = toggle_or_start();
+        CoUninitialize();
+        result
+    }
+}
+
+unsafe fn toggle_or_start() -> Result<()> {
+    use std::time::Duration;
+    use windows::Win32::Foundation::REGDB_E_CLASSNOTREG;
+    use windows::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
+    let find = || unsafe { CoCreateInstance::<_, ITipInvocation>(&TOUCH_KEYBOARD, None, CLSCTX_INPROC_HANDLER | CLSCTX_LOCAL_SERVER) };
+    let toggle = |tip: ITipInvocation| unsafe { (tip.vtable().toggle)(tip.as_raw(), GetDesktopWindow()).ok() };
+    match find() {
+        Ok(tip) => return toggle(tip),
+        Err(e) if e.code() != REGDB_E_CLASSNOTREG => return Err(e),
+        Err(_) => {}
+    }
+    // Windows starts the program with the first touch on a text box, so after a sign-in it may not run yet.
+    unsafe { start_touch_keyboard()? };
+    let mut tip = find();
+    for _ in 0..30 {
+        if tip.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        tip = find();
+    }
+    // (some versions of Windows show the keyboard when its program starts: another toggle would close it again)
+    std::thread::sleep(Duration::from_millis(400));
+    if unsafe { touch_keyboard_open() } { Ok(()) } else { toggle(tip?) }
+}
+
+unsafe fn touch_keyboard_open() -> bool {
+    use windows::Win32::UI::Shell::{FrameworkInputPane, IFrameworkInputPane};
+    let place = unsafe { CoCreateInstance::<_, IFrameworkInputPane>(&FrameworkInputPane, None, CLSCTX_INPROC_SERVER).and_then(|p| p.Location()) };
+    place.is_ok_and(|r| r.right > r.left && r.bottom > r.top)
+}
+
+/// Through the shell: the program asks for rights (`uiAccess`) a plain process start is refused.
+unsafe fn start_touch_keyboard() -> Result<()> {
+    use windows::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::PCWSTR;
+    // (rustyfiles is 64-bit, as this folder is)
+    let common = std::env::var_os("CommonProgramFiles").unwrap_or_else(|| r"C:\Program Files\Common Files".into());
+    let file = crate::wide::wide(std::path::Path::new(&common).join(r"microsoft shared\ink\TabTip.exe").as_os_str());
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpFile: PCWSTR(file.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    unsafe { ShellExecuteExW(&mut info) }
 }
 
 #[cfg(test)]
