@@ -1396,11 +1396,35 @@ fn list_text_style(window: &Window, cx: &App) -> gpui::TextStyle {
     gpui::TextStyle { font_family: cx.global::<rf_ui::Theme>().font_family.clone(), ..window.text_style() }
 }
 
+/// After a file's name: from a tag's dot to its name (as in the File tag column), and from one tag to the next.
+const TAG_GAP: f32 = 4.;
+const TAG_APART: f32 = 10.;
+
+/// How wide each tag's name is drawn in the `room` after a file's name, 0 for a dot alone: whole, or cut at `least` px and more. The
+/// file's name comes first, so there may be no room at all.
+fn tag_name_widths(names: &[f32], room: f32, least: f32) -> Vec<f32> {
+    let mut left = room - names.len() as f32 * 8. - names.len().saturating_sub(1) as f32 * TAG_APART;
+    names
+        .iter()
+        .map(|&w| {
+            // (a pixel short is whole: the column is as wide as whole pixels)
+            let got = if w <= left - TAG_GAP + 1. { w } else { left - TAG_GAP };
+            if got <= 0. || got < w.min(least) {
+                return 0.;
+            }
+            left -= got + TAG_GAP;
+            got
+        })
+        .collect()
+}
+
 /// The marks a Details row draws after the name, inside the Name column.
 #[derive(Default)]
 struct NameMarks {
     lock: bool,
     tags: usize,
+    /// The width of the tags' names together, 0 where the dots stand alone (`FolderView::names_tags`).
+    tag_names: f32,
     git: bool,
     compare: bool,
     sync: bool,
@@ -1411,7 +1435,9 @@ impl NameMarks {
     fn room(&self, rem: f32, gap: f32) -> f32 {
         [
             self.lock.then_some(12.),
-            (self.tags > 0).then(|| self.tags as f32 * 8. + (self.tags - 1) as f32 * rem * 0.125),
+            (self.tags > 0).then(|| {
+                if self.tag_names > 0. { self.tags as f32 * (8. + TAG_GAP + TAG_APART) - TAG_APART + self.tag_names } else { self.tags as f32 * 8. + (self.tags - 1) as f32 * rem * 0.125 }
+            }),
             // (the letter in the small text, no wider than that text is high)
             self.git.then_some(rem * 0.75 + rem * 0.5),
             self.compare.then_some(13. + rem * 0.25),
@@ -13540,6 +13566,74 @@ impl FolderView {
         }
     }
 
+    /// What the Name column of a Details row holds beside the name and its marks, and the gap between its parts, as the row sets them:
+    /// the padding, the checkbox, the icon, and a gap after the icon and the name each.
+    fn name_chrome(&self, rem: f32, s: &crate::settings::Settings) -> (f32, f32) {
+        let (pad, gap) = if s.windows_file_explorer_theme { (22. + rem * 0.5, rem * 0.375) } else { (rem, rem * 0.5) };
+        let checkbox = if s.show_checkboxes { 16. + gap } else { 0. };
+        (pad + checkbox + f32::from(icons::row_icon_side(self.row_h())) + 2. * gap, gap)
+    }
+
+    /// The marks after the name of the item `i`, its tags as dots alone.
+    fn name_marks(&self, i: u32, cols: &Cols, compared: Option<&rf_core::panecompare::Marks>, cx: &App) -> NameMarks {
+        let e = &self.entries[i as usize];
+        NameMarks {
+            lock: e.attrs & rf_core::attrs::ENCRYPTED != 0,
+            tags: if cols.tags { 0 } else { self.path_of(i).map_or(0, |p| cx.global::<crate::tags::Tags>().0.tags_of(&p).len()) },
+            tag_names: 0.,
+            git: !cols.git && self.git.as_ref().is_some_and(|g| self.parent_of(i).is_some_and(|d| rf_win::git::state_for_child(g, d, &e.name).is_some())),
+            compare: compared.is_some_and(|m| self.compare_mark_of(m, i).is_some()),
+            sync: !cols.sync && sync_width(e) > 0.,
+        }
+    }
+
+    /// The tags of the item `i`: each one's colour and name.
+    fn tag_labels(&self, i: u32, cx: &App) -> Vec<(u32, String)> {
+        let store = &cx.global::<crate::tags::Tags>().0;
+        let Some(path) = self.path_of(i) else { return Vec::new() };
+        store.tags_of(&path).iter().filter_map(|id| store.def(*id)).map(|d| (d.color, crate::i18n::td(&d.name).to_string())).collect()
+    }
+
+    /// The tags with their names for the Details row of the item `ei`, in the room its whole `name` leaves in the Name column. `None`
+    /// when no tag's name fits: the dots stand alone then, as they do in a folder without the File tag column.
+    fn named_tags(&self, ei: u32, name: &str, cols: &Cols, compared: Option<&rf_core::panecompare::Marks>, window: &Window, cx: &Context<Self>) -> Option<Div> {
+        // (a name being typed needs the room itself)
+        if !self.names_tags(cx) || self.renaming.as_ref().is_some_and(|(i, _)| *i == ei) {
+            return None;
+        }
+        let labels = self.tag_labels(ei, cx);
+        if labels.is_empty() {
+            return None;
+        }
+        let (style, size) = (list_text_style(window, cx), crate::settings::list_text_px(window));
+        let width = |t: &str| f32::from(window.text_system().layout_line(t, size, &[style.to_run(t.len())], None).width);
+        let rem = f32::from(window.rem_size());
+        let (chrome, gap) = self.name_chrome(rem, cx.global::<crate::settings::Settings>());
+        let others = NameMarks { tags: 0, ..self.name_marks(ei, cols, compared, cx) }.room(rem, gap);
+        let names: Vec<f32> = labels.iter().map(|(_, t)| width(t)).collect();
+        // (cut, a name needs about three letters and the dots after them to say anything)
+        // (4 px of air, as `fit_name_col` leaves)
+        let shown = tag_name_widths(&names, self.name_now(cx) - chrome - 4. - width(name) - others - gap, f32::from(size) * 2.5);
+        shown.iter().any(|w| *w > 0.).then(|| {
+            // (were the room still short of a pixel, these names give it and not the file's)
+            let row = h_flex().gap(px(TAG_APART)).min_w_0().flex_shrink(1000.).text_color(Palette::for_window(window).text_secondary);
+            row.children(labels.into_iter().zip(names).zip(shown).map(|(((color, t), whole), w)| {
+                h_flex()
+                    .min_w_0()
+                    .flex_shrink(1.)
+                    .gap(px(TAG_GAP))
+                    .child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(crate::tags::color(color)))
+                    .when(w > 0., |d| d.child(Self::held_text(t, cx).when(w < whole, |d| d.max_w(px(w)))))
+            }))
+        })
+    }
+
+    /// Whether a file's tags are written after its name, not only dotted: search results, a tag's page and a library have no File tag
+    /// column (issue 5034). Turning that column off leaves the dots alone here too.
+    fn names_tags(&self, cx: &App) -> bool {
+        self.is_search() && self.col_prefs(cx).tags
+    }
+
     /// A double click on the Name column's right edge: as wide as the longest name shown (its icon and padding included), within the
     /// room there is; the other columns keep their widths.
     fn fit_name_col(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -13553,14 +13647,13 @@ impl FolderView {
         let rem = f32::from(window.rem_size());
         let s = cx.global::<crate::settings::Settings>();
         let ext = ExtDisplay::from_settings(s);
-        // the cell's padding, its gap, and the checkbox, as the row sets them
-        let (pad, gap) = if s.windows_file_explorer_theme { (22. + rem * 0.5, rem * 0.375) } else { (rem, rem * 0.5) };
-        let checkbox = if s.show_checkboxes { 16. + gap } else { 0. };
+        let (chrome, gap) = self.name_chrome(rem, s);
         // (the longest names by their letters: measuring every one of 100 000 would hold the frame)
         let mut longest: Vec<u32> = self.visible.iter().copied().filter(|&i| (i as usize) < self.entries.len()).collect();
         longest.sort_by_cached_key(|&i| std::cmp::Reverse(self.entries[i as usize].shown().chars().count()));
         let cols = self.visible_cols(cx);
         let compared = self.compare_marks(cx);
+        let names_tags = self.names_tags(cx);
         let widest = longest
             .iter()
             .take(400)
@@ -13568,18 +13661,16 @@ impl FolderView {
                 let e = &self.entries[i as usize];
                 let name = self.row_label(e, ext, self.renamed.as_ref());
                 let text = f32::from(window.text_system().layout_line(&name, size, &[style.to_run(name.len())], None).width);
-                let marks = NameMarks {
-                    lock: e.attrs & rf_core::attrs::ENCRYPTED != 0,
-                    tags: if cols.tags { 0 } else { self.path_of(i).map_or(0, |p| cx.global::<crate::tags::Tags>().0.tags_of(&p).len()) },
-                    git: !cols.git && self.git.as_ref().is_some_and(|g| self.parent_of(i).is_some_and(|d| rf_win::git::state_for_child(g, d, &e.name).is_some())),
-                    compare: compared.as_ref().is_some_and(|m| self.compare_mark_of(m, i).is_some()),
-                    sync: !cols.sync && sync_width(e) > 0.,
-                };
+                let mut marks = self.name_marks(i, &cols, compared.as_deref(), cx);
+                if names_tags && marks.tags > 0 {
+                    let width = |t: String| f32::from(window.text_system().layout_line(&t, size, &[style.to_run(t.len())], None).width);
+                    marks.tag_names = self.tag_labels(i, cx).into_iter().map(|(_, t)| width(t)).sum();
+                }
                 text + marks.room(rem, gap)
             })
             .fold(0., f32::max);
-        // the icon and the name have a gap after them each, and a little air
-        let want = (widest + f32::from(icons::row_icon_side(self.row_h())) + 2. * gap + pad + checkbox + 4.).round();
+        // (and a little air)
+        let want = (widest + chrome + 4.).round();
         let most = f32::from(self.content_width) - 20. - self.gutter() - 60.;
         let w = want.clamp(120., most.max(120.));
         self.name_live = None;
@@ -13956,7 +14047,8 @@ impl FolderView {
                 }
                 cell
             });
-            let tag_dots = (!col_tags).then_some(()).and(self.path_of(ei)).and_then(|path| {
+            let tag_names = self.named_tags(ei, &name, &vis, compare_marks.as_deref(), window, cx);
+            let tag_dots = (!col_tags && tag_names.is_none()).then_some(()).and(self.path_of(ei)).and_then(|path| {
                 let store = &cx.global::<crate::tags::Tags>().0;
                 let ids = store.tags_of(&path);
                 (!ids.is_empty()).then(|| {
@@ -14150,7 +14242,7 @@ impl FolderView {
                         // (the badges leave their room to a rename box that has outgrown the column)
                         // encrypted: an archive member that needs a password, or an EFS file
                         .children((grow == 0. && e.attrs & rf_core::attrs::ENCRYPTED != 0).then(|| Icon::new(L::Lock).size(icon::XS).text_color(p.text_secondary)))
-                        .children(tag_dots.filter(|_| grow == 0.))
+                        .children(tag_names.or(tag_dots).filter(|_| grow == 0.))
                         .children(git_badge.filter(|_| grow == 0.))
                         .children(compare_marks.as_ref().filter(|_| grow == 0.).and_then(|m| self.compare_mark_of(m, ei)).map(|m| compare::badge(m, vi)))
                         // (not while the rename box is there: it took half the column with the box, which then showed only part
@@ -17030,6 +17122,20 @@ mod tile_tests {
         assert_eq!(NameMarks { tags: 3, ..Default::default() }.room(16., 8.), 36.);
         // every mark brings its own gap
         assert_eq!(NameMarks { lock: true, git: true, ..Default::default() }.room(16., 8.), 20. + 28.);
+        // two tags with their names: a dot and a gap before each name, and more between the two (issue 5034)
+        assert_eq!(NameMarks { tags: 2, tag_names: 70., ..Default::default() }.room(16., 8.), 16. + 8. + 10. + 70. + 8.);
+    }
+
+    /// (issue 5034)
+    #[test]
+    fn the_names_of_tags_take_only_the_room_the_files_name_leaves() {
+        use super::tag_name_widths as widths;
+        assert_eq!(widths(&[40., 30.], 104., 35.), [40., 30.], "exactly what `NameMarks::room` gives them");
+        assert_eq!(widths(&[40., 60.], 114., 35.), [40., 40.], "the last one is cut");
+        assert_eq!(widths(&[40., 30.], 103.5, 35.), [40., 30.], "half a pixel of rounding cuts nothing");
+        assert_eq!(widths(&[40., 60.], 100., 35.), [40., 0.], "too little of it: its dot alone");
+        assert_eq!(widths(&[90., 20.], 60., 35.), [0., 20.], "a short name still fits after a long one that does not");
+        assert_eq!(widths(&[40.], -20., 35.), [0.], "the file's name is cut already");
     }
 
     #[test]
