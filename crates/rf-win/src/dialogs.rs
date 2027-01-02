@@ -106,7 +106,7 @@ pub fn set_start_with_windows(exe: &Path, on: bool) -> windows::core::Result<()>
 }
 
 /// The sign-in task's name: one per user (the root folder of the Task Scheduler is shared by every account of the PC).
-fn sign_in_task_name() -> String {
+pub(crate) fn sign_in_task_name() -> String {
     format!("rustyfiles start ({})", std::env::var("USERNAME").unwrap_or_default())
 }
 

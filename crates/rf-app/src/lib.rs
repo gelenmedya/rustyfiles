@@ -1665,7 +1665,37 @@ fn run_ui(interface: rf_ui::Interface, launch: impl FnOnce(&mut App) + 'static) 
     });
 }
 
+#[cfg(windows)]
+fn unregister_integrations() -> anyhow::Result<()> {
+    // Test profiles leave Windows alone. Take the same lock as dialog_registration so another copy cannot change
+    // rustyfiles-exe.txt between checking the owner and removing the registration (discussion 7662).
+    if std::env::var_os("RUSTYFILES_CONFIG_DIR").is_some() {
+        return Ok(());
+    }
+    let lock = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join(r"rustyfiles-dialog\.lock"));
+    let _lock = if let Some(path) = lock && path.try_exists()? {
+        let lock = FileLock::take(&path);
+        anyhow::ensure!(lock.0.is_some(), "Another copy is changing the Open and Save dialogs");
+        Some(lock)
+    } else {
+        None
+    };
+    rf_win::unregister::for_this_copy()
+}
+
 pub fn main() {
+    // Scoop needs the result before removing this copy. Do not start the updater, open a window or load the profile (discussion 7662).
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--unregister-integrations") {
+        if std::env::args_os().nth(2).is_some() {
+            std::process::exit(2);
+        }
+        if let Err(e) = unregister_integrations() {
+            eprintln!("{e:#}");
+            std::process::exit(1);
+        }
+        std::process::exit(0);
+    }
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     rf_win::memory::configure_heap();
     // (a Dock started in a process group of its own passed "Ctrl+C off" on to every cmd it opened, issue 3318)
