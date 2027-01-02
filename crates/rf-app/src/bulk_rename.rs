@@ -123,7 +123,7 @@ pub struct BulkRename {
     results: Vec<Result<String, RenameError>>,
     meta_ready: bool,
     applying: bool,
-    errors: Vec<String>,
+    errors: Vec<(String, String)>,
     _subs: Vec<Subscription>,
     _task: Option<Task<()>>,
     /// The popup material it stands on when it is a window of its own (`None`: the card inside the caller's window).
@@ -151,6 +151,7 @@ pub(crate) fn can_bulk_rename(paths: &[PathBuf]) -> bool {
 /// Opens the page for `paths` over `window`: as a window of its own on the same glass when `window` shows HyperGlass (its handle comes
 /// back too, and the caller only dims itself), else as a card for the caller to lay over itself.
 pub fn open(paths: Vec<PathBuf>, window: &mut Window, cx: &mut App) -> (Entity<BulkRename>, Option<AnyWindowHandle>) {
+    crate::dialog_motion::make_room(cx);
     let owner_hwnd = crate::look::window::hwnd_of(window);
     if crate::settings::glass_available() && crate::glass::shown(owner_hwnd) {
         match open_windowed(paths.clone(), owner_hwnd, window, cx) {
@@ -458,7 +459,7 @@ impl BulkRename {
 
 /// Renames the batch and records it for Ctrl+Z; returns the (old, new) paths of what was renamed, for the tags and pins to follow, and one
 /// message per failure.
-pub(crate) fn run_plan(dir: &std::path::Path, pairs: &[(String, String)]) -> (Vec<(PathBuf, PathBuf)>, Vec<String>) {
+pub(crate) fn run_plan(dir: &std::path::Path, pairs: &[(String, String)]) -> (Vec<(PathBuf, PathBuf)>, Vec<(String, String)>) {
     let (done, errors) = rename_all(dir, pairs);
     let paths = in_folder(dir, &done);
     if !done.is_empty() {
@@ -473,8 +474,8 @@ pub(crate) fn in_folder(dir: &std::path::Path, pairs: &[(String, String)]) -> Ve
 }
 
 /// Executes the swap-safe plan without recording it (undo and redo of a batch run it too); returns the (old, new) pairs that were
-/// renamed and one message per failure.
-pub(crate) fn rename_all(dir: &std::path::Path, pairs: &[(String, String)]) -> (Vec<(String, String)>, Vec<String>) {
+/// renamed and, for each failure, the names and the reason.
+pub(crate) fn rename_all(dir: &std::path::Path, pairs: &[(String, String)]) -> (Vec<(String, String)>, Vec<(String, String)>) {
     let pid = std::process::id();
     let tmp = |i: usize| {
         let mut n = 0;
@@ -501,13 +502,13 @@ pub(crate) fn rename_all(dir: &std::path::Path, pairs: &[(String, String)]) -> (
     let mut run = |s: rename::Step, dead: &mut HashSet<String>| {
         if let Err(e) = rf_win::fileops::rename_no_replace(&dir.join(&s.from), &dir.join(&s.to)) {
             let shown = orig_of_tmp.get(&s.from).unwrap_or(&s.from);
-            errors.push(format!("{shown} → {}: {e}", s.to));
+            errors.push((format!("{shown} → {}", s.to), e.to_string()));
             if orig_of_tmp.contains_key(&s.to) {
                 dead.insert(s.to.clone());
             } else if let Some(orig) = orig_of_tmp.get(&s.from) {
                 // moving back in failed: put the file back under its original name without replacing anything
                 if let Err(re) = rf_win::fileops::rename_no_replace(&dir.join(&s.from), &dir.join(orig)) {
-                    errors.push(format!("{orig} (kept as {}): {re}", s.from));
+                    errors.push((format!("{orig} (kept as {})", s.from), re.to_string()));
                 }
             }
         } else if !temp_names.contains(&s.to) {
@@ -951,10 +952,10 @@ impl Render for BulkRename {
                 .bg(p.danger.opacity(0.10))
                 .text_xs()
                 .text_color(p.danger)
-                .children(self.errors.iter().take(6).map(|e| div().child(crate::i18n::td(e))))
+                .children(self.errors.iter().take(6).map(|(names, why)| div().child(crate::i18n::td(&format!("{names}: {why}")))))
         });
 
-        rf_ui::a11y::dialog(v_flex().id("bulk-rename"), t!("Toplu yeniden adlandır"), Some(about.into()))
+        let card = rf_ui::a11y::dialog(v_flex().id("bulk-rename"), t!("Toplu yeniden adlandır"), Some(about.into()))
             .overflow_hidden()
             .map(|d| match self.surface {
                 // (the window has the size, the round corners and the shadow)
@@ -990,7 +991,23 @@ impl Render for BulkRename {
             .child(list_head)
             .child(list)
             .children(errors_box)
-            .child(footer)
+            .child(footer);
+        if self.surface.is_some() {
+            return card.with_animation("bulk-in", crate::dialog_motion::enter(), |el, t| el.opacity(t)).into_any_element();
+        }
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(hsla(0., 0., 0., 0.3))
+            // the pointer over the dialog is not over the folder behind it: without this the rows under it kept their hover, and
+            // their details cards (a folder's name, dates and path) opened over the dialog (issue 3048); the other dialogs' veils do it too
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(card.with_animation("bulk-in", crate::dialog_motion::enter(), |el, t| el.opacity(t).mt(px(10. * (1. - t)))))
+            .into_any_element()
     }
 }
 

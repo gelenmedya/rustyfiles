@@ -5653,23 +5653,7 @@ impl Workspace {
     /// the test `every_dialog_is_drawn_beside_the_workspace` finds one that does not. (Only while the window is drawn: it makes elements.
     /// Elsewhere there is `dialog_keyboard.open`.)
     fn dialogs(&self, window: &Window, cx: &App) -> Vec<AnyElement> {
-        let bulk = self.bulk.clone().filter(|_| self.bulk_window.is_none()).map(|br| {
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(hsla(0., 0., 0., 0.3))
-                // the pointer over the dialog is not over the folder behind it: without this the rows under it kept their hover, and
-                // their details cards (a folder's name, dates and path) opened over the dialog (issue 3048); the other dialogs' veils do it too
-                .occlude()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(br)
-                .into_any_element()
-        });
+        let bulk = self.bulk.clone().filter(|_| self.bulk_window.is_none()).map(IntoElement::into_any_element);
         [
             crate::prompt::current(window, cx),
             crate::prop_chooser::overlay(window, cx),
@@ -6491,10 +6475,12 @@ impl Workspace {
         let (br, own_window) = crate::bulk_rename::open(paths, window, cx);
         self._bulk_sub = Some(cx.subscribe_in(&br, window, |this, _, ev: &BulkRenameEvent, window, cx| match ev {
             BulkRenameEvent::Close => {
-                this.bulk = None;
+                let bulk = this.bulk.take();
                 this._bulk_sub = None;
                 if let Some(own) = this.bulk_window.take() {
                     let _ = own.update(cx, |_, w, _| w.remove_window());
+                } else if let Some(bulk) = bulk {
+                    crate::dialog_motion::leave(window.window_handle(), bulk.into(), cx);
                 }
                 this.with_tab(cx, |v, cx| v.soft_reload(cx));
                 this.focus_active(window, cx);
@@ -11776,7 +11762,9 @@ impl Workspace {
                     (crate::i18n::t("Zorla durdur").into(), crate::prompt::Kind::Danger),
                     (crate::i18n::t("İptal").into(), crate::prompt::Kind::Normal),
                 ];
-                let rx = crate::prompt::pick_rich_with_default(crate::i18n::t("Güvenle çıkar"), message, None, labels, 1, window, cx);
+                // (which drive: with several plugged in, the question did not say. A long name is cut, so the title stays one line)
+                let title = format!("{}: {} ({}:)", crate::i18n::t("Güvenle çıkar"), crate::status_center::short_name(&label, 24), letter.to_ascii_uppercase());
+                let rx = crate::prompt::pick_with_default(rf_ui::IconName::Usb, title, message, labels, 1, window, cx);
                 Some((rx, label))
             });
             let Ok(Some((rx, label))) = asked else { return };
@@ -11800,7 +11788,7 @@ impl Workspace {
                     cx.defer(move |cx| restore_drive(letter, cx));
                     log::warn!("sidebar: {letter}: force stop failed: {e}");
                     if !e.is_empty() {
-                        crate::prompt::notice(crate::i18n::t("Güvenle çıkar"), e, window, cx);
+                        crate::prompt::notice(crate::prompt::Tone::Error, crate::i18n::t("Güvenle çıkar"), e, window, cx);
                     }
                 }
             });
@@ -11830,7 +11818,7 @@ impl Workspace {
                     Err(e) => {
                         log::warn!("sidebar: {letter}: reconnect failed: {e}");
                         if !e.is_empty() {
-                        crate::prompt::notice(crate::i18n::t("Bağlantı kesildi"), e, window, cx);
+                        crate::prompt::notice(crate::prompt::Tone::Error, crate::i18n::t("Bağlantı kesildi"), e, window, cx);
                     }
                     }
                 }
@@ -15127,7 +15115,7 @@ fn tell_editor_failed(failed: futures::channel::oneshot::Receiver<(String, Strin
         // (the sender is dropped when the editor started)
         let Ok((program, why)) = failed.await else { return };
         let (title, text) = editor_failed_text(&program, &why);
-        let _ = handle.update(cx, |_, window, cx| crate::prompt::notice(title, text, window, cx));
+        let _ = handle.update(cx, |_, window, cx| crate::prompt::notice(crate::prompt::Tone::Error, title, text, window, cx));
     })
     .detach();
 }
@@ -15518,7 +15506,7 @@ fn hand_to_teracopy(
             if let Err(e) = done {
                 log::warn!("drop: TeraCopy did not start: {e:#}");
                 let text = format!("{}: {e}", t!("TeraCopy başlatılamadı"));
-                let _ = handle.update(cx, |_, window, cx| crate::prompt::notice("TeraCopy", text, window, cx));
+                let _ = handle.update(cx, |_, window, cx| crate::prompt::notice(crate::prompt::Tone::Error, "TeraCopy", text, window, cx));
             }
             after(Vec::new(), cx);
         });
@@ -16351,6 +16339,7 @@ impl Render for Workspace {
         }
         self.end_tab_drag_hints(cx);
         let dialogs = self.dialogs(window, cx);
+        let leaving = crate::dialog_motion::leaving(window, cx);
         let dialog_closed = self.dialog_keyboard.open && dialogs.is_empty();
         let list = self.tabs.get(self.active).map(|t| t.view().read(cx).focus.downgrade());
         let now = window.focused(cx).map(|f| f.downgrade());
@@ -17941,7 +17930,11 @@ impl Render for Workspace {
         // The menus and drop-down lists drawn inside the window. With a dialog open they lie above it: they can be its own.
         let lists = [crate::fluent_menu::current(window, cx).map(IntoElement::into_any_element), crate::select_box::overlay(window, cx)];
         if dialogs.is_empty() {
-            return workspace.children(lists.into_iter().flatten()).into_any_element();
+            let workspace = workspace.children(lists.into_iter().flatten());
+            return match leaving {
+                Some(leaving) => div().relative().size_full().child(workspace).child(deferred(leaving).with_priority(3)).into_any_element(),
+                None => workspace.into_any_element(),
+            };
         }
         // Above the sidebar peek and the suggestions.
         let layer = div()
@@ -20350,11 +20343,13 @@ mod dialog_layer_tests {
     /// screen tells before somebody presses one. No test here has a real window, so this one reads the source.
     #[test]
     fn every_dialog_is_drawn_beside_the_workspace() {
-        const ELSEWHERE: [&str; 3] = [
+        const ELSEWHERE: [&str; 4] = [
             // no dialogs: they close when a shortcut takes the keyboard (issue 6437)
             "command_palette", "quick_jump",
             // in the list through its tab (`bin_settings_dialog`)
             "recycle_settings_view",
+            // in the list as `self.bulk`
+            "bulk_rename",
         ];
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let read = |path: &Path| std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");

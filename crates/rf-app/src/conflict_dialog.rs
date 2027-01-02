@@ -79,6 +79,7 @@ pub fn show_shared(list: Vec<Conflict>, reply: Rc<RefCell<Option<Reply>>>, windo
     let r2 = reply.clone();
     let shown = target.update(cx, move |_, window, cx| {
         crate::hover_tip::dismiss(cx);
+        crate::dialog_motion::make_room(cx);
         // one at a time: an older question still open is answered "cancel"
         if let Some(Some((_, old, _, popup))) = cx.try_global::<Host>().map(|h| h.0.clone()) {
             old.update(cx, |v, _| v.send(None));
@@ -212,8 +213,11 @@ pub fn current(window: &Window, cx: &App) -> Option<AnyElement> {
 }
 
 fn close(window: &mut Window, cx: &mut App) {
-    let Some(Some((owner, _, restore, popup))) = cx.try_global::<Host>().map(|h| h.0.clone()) else { return };
+    let Some(Some((owner, view, restore, popup))) = cx.try_global::<Host>().map(|h| h.0.clone()) else { return };
     cx.set_global(Host(None));
+    if popup.is_none() {
+        crate::dialog_motion::leave(owner, view.into(), cx);
+    }
     let here = window.window_handle();
     if let Some(popup) = popup {
         if popup == here {
@@ -655,7 +659,7 @@ impl Render for ConflictView {
                     .children(single)
                     .child(v_flex().min_h_0().flex_1().child(body))
                     .child(div().px_6().py_4().mt_3().bg(p.hover).border_t_1().border_color(p.divider).child(footer))
-                    .with_animation("conflict-in", Animation::new(std::time::Duration::from_millis(160)).with_easing(ease_out_quint()), move |el, t| {
+                    .with_animation("conflict-in", crate::dialog_motion::enter(), move |el, t| {
                         if windowed { el.opacity(t) } else { el.opacity(t).mt(px(10. * (1. - t))) }
                     }),
             )

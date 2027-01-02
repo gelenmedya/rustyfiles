@@ -182,7 +182,7 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut LookSettings)) {
     if let Some((p, e)) = failed {
         let text = format!("{}\n\n{}: {e}", t!("DirectLook ayarları kaydedilemedi. Taşınabilir sürüm, yazılabilir bir klasörde olmalı (Program Files'ın dışında)."), p.display());
         if let Some(w) = cx.active_window() {
-            let _ = w.update(cx, |_, window, cx| crate::prompt::notice(t!("DirectLook"), text, window, cx));
+            let _ = w.update(cx, |_, window, cx| crate::prompt::notice(crate::prompt::Tone::Error, t!("DirectLook"), text, window, cx));
         }
     }
 }

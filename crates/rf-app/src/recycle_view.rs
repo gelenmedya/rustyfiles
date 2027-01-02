@@ -958,10 +958,10 @@ impl RecycleView {
         let reading = self.load_gen;
         let query = self.query(cx);
         let me = cx.entity().downgrade();
-        crate::prompt::show(
+        crate::prompt::show_with_symbol(
+            L::Trash,
             recycle_text::delete_title(),
             Some(recycle_text::delete_message(facts, name.as_deref())),
-            None,
             vec![
                 crate::prompt::Button::new(t!("Kalıcı olarak sil"), crate::prompt::Kind::Danger, move |_, _, cx| {
                     // Sorting the last batch may have completed while the prompt was open. The same
@@ -1013,12 +1013,15 @@ impl RecycleView {
         if self.settings.is_some() {
             return;
         }
+        crate::dialog_motion::make_room(cx);
         let store: Store = std::sync::Arc::new(rf_win::recycle_settings::SystemBinSettings);
         let restore = window.focused(cx);
         let dlg = cx.new(|cx| BinSettingsDialog::new(store, window, cx));
         self._settings_sub = Some(cx.subscribe_in(&dlg, window, move |this, _, ev: &BinDialogEvent, window, cx| {
             let BinDialogEvent::Closed(saved) = ev;
-            this.settings = None;
+            if let Some(dlg) = this.settings.take() {
+                crate::dialog_motion::leave(window.window_handle(), dlg.into(), cx);
+            }
             this.status = match saved {
                 Some(rf_core::recycle_bin::SaveOutcome::Saved { .. }) => Some((t!("Geri Dönüşüm Kutusu ayarları kaydedildi").to_string(), false)),
                 Some(rf_core::recycle_bin::SaveOutcome::Unchanged) => Some((t!("Ayarlarda değişiklik yok").to_string(), false)),
@@ -1948,10 +1951,10 @@ mod tests {
 /// shows Windows' progress window (issue 870). `on_yes` runs when the user agrees.
 pub(crate) fn confirm_empty(window: &mut Window, cx: &mut App, on_yes: impl Fn(&mut App) + 'static) {
     let on_yes = std::rc::Rc::new(on_yes);
-    crate::prompt::show(
+    crate::prompt::show_with_symbol(
+        L::Trash,
         t!("Geri Dönüşüm Kutusu boşaltılsın mı?"),
         Some(t!("Kutudaki tüm öğeler kalıcı olarak silinecek. Bu geri alınamaz.").to_string()),
-        None,
         vec![
             crate::prompt::Button::new(t!("Boşalt"), crate::prompt::Kind::Danger, move |_, _, cx| {
                 on_yes(cx);

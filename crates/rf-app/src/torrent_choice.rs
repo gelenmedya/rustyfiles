@@ -196,6 +196,7 @@ pub fn open(name: String, files: Vec<(String, u64)>, suggested: Vec<usize>, repl
         close(window, cx);
     }
     crate::hover_tip::dismiss(cx);
+    crate::dialog_motion::make_room(cx);
     let restore = window.focused(cx);
     let view = cx.new(|cx| ChoiceView { tree: Tree::new(&files, &suggested), name: name.into(), reply: Some(reply), error: None, scroll: UniformListScrollHandle::new(), focus: cx.focus_handle() });
     let focus = view.read(cx).focus.clone();
@@ -206,10 +207,13 @@ pub fn open(name: String, files: Vec<(String, u64)>, suggested: Vec<usize>, repl
 
 /// Takes the layer away. It never touches the view itself: it is called from the view's own handlers, while the view is being
 /// updated (updating it again there panicked: Escape and Cancel closed rustyfiles). An answer not given by then is "cancelled",
-/// given when the view goes (`Drop`), so the download's thread never waits for ever.
+/// given right after those handlers and not when the picture of the dialog has faded, or when the view goes (`Drop`), so the
+/// download's thread never waits for ever.
 fn close(window: &mut Window, cx: &mut App) {
-    let Some(Some((_, _, restore))) = cx.try_global::<Host>().map(|h| h.0.clone()) else { return };
+    let Some(Some((owner, view, restore))) = cx.try_global::<Host>().map(|h| h.0.clone()) else { return };
     cx.set_global(Host(None));
+    crate::dialog_motion::leave(owner, view.clone().into(), cx);
+    cx.defer(move |cx| view.update(cx, |v, _| v.answer(None)));
     if let Some(f) = restore {
         window.focus(&f, cx);
     }
@@ -425,7 +429,8 @@ impl Render for ChoiceView {
                                 close(window, cx);
                             })))
                             .child(button("tc-download", t!("İndir").into(), true).on_click(cx.listener(|v, _, window, cx| v.download(window, cx)))),
-                    ),
+                    )
+                    .with_animation("torrent-choice-in", crate::dialog_motion::enter(), |el, t| el.opacity(t).mt(px(10. * (1. - t)))),
             )
     }
 }

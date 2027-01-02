@@ -40,7 +40,7 @@ pub(crate) fn show(window: &mut Window, cx: &mut App) {
         if !matches!(state.accounts, Accounts::Ready(_)) { return; }
         if state.configuring {
             drop(state);
-            return prompt::notice(title(), busy().into(), window, cx);
+            return prompt::notice(prompt::Tone::Warning, title(), busy().into(), window, cx);
         }
         state.generation
     };
@@ -63,8 +63,8 @@ pub(crate) fn show(window: &mut Window, cx: &mut App) {
             if current(generation).is_err() { return; }
             match result {
                 Ok(list) if !list.is_empty() => choose(generation, list, window, cx),
-                Ok(_) => prompt::notice(title(), t!("Bu hyperdrive sürümünde desteklenen sağlayıcı bulunamadı.").into(), window, cx),
-                Err(_) => prompt::notice(title(), t!("hyperdrive sağlayıcıları okunamadı. Hesapları yenileyip tekrar deneyin.").into(), window, cx),
+                Ok(_) => prompt::notice(prompt::Tone::Warning, title(), t!("Bu hyperdrive sürümünde desteklenen sağlayıcı bulunamadı.").into(), window, cx),
+                Err(_) => prompt::notice(prompt::Tone::Error, title(), t!("hyperdrive sağlayıcıları okunamadı. Hesapları yenileyip tekrar deneyin.").into(), window, cx),
             }
         });
     }).detach();
@@ -136,12 +136,12 @@ pub(crate) fn reconnect(name: String, window: &mut Window, cx: &mut App) {
         let state = MANAGER.lock();
         if let Err(why) = removable(&state, state.generation, &name) {
             drop(state);
-            return prompt::notice(reconnect_label(), why.into(), window, cx);
+            return prompt::notice(prompt::Tone::Warning, reconnect_label(), why.into(), window, cx);
         }
         state.generation
     };
     if let Err(why) = start(generation, Setup::again(name), window, cx) {
-        prompt::notice(reconnect_label(), why, window, cx);
+        prompt::notice(prompt::Tone::Warning, reconnect_label(), why, window, cx);
     }
 }
 
@@ -154,7 +154,7 @@ pub(crate) fn remove(name: String, window: &mut Window, cx: &mut App) {
         let state = MANAGER.lock();
         if let Err(why) = removable(&state, state.generation, &name) {
             drop(state);
-            return prompt::notice(remove_label(), why.into(), window, cx);
+            return prompt::notice(prompt::Tone::Warning, remove_label(), why.into(), window, cx);
         }
         state.generation
     };
@@ -180,7 +180,7 @@ pub(crate) fn remove(name: String, window: &mut Window, cx: &mut App) {
                         Ok(()) => crate::settings::update(cx, |s| { s.hyperdrive_letters.remove(&name); }),
                         Err(e) => {
                             log::warn!("hyperdrive: an account could not be removed: {e:?}");
-                            prompt::notice(remove_label(), t!("hyperdrive hesabı kaldırılamadı.").into(), window, cx);
+                            prompt::notice(prompt::Tone::Error, remove_label(), t!("hyperdrive hesabı kaldırılamadı.").into(), window, cx);
                         }
                     }
                     cx.refresh_windows();

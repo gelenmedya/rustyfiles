@@ -259,11 +259,13 @@ fn a_junction_to_a_protected_place_is_refused_like_the_place_itself() {
 fn skipped_files_are_named_by_reason() {
     use rf_win::organize::{Skip, Why};
     let skip = |n: &str, why| Skip { path: PathBuf::from(format!(r"C:\x\{n}")), why };
-    let lines = super::skipped_lines(&[skip("a.zip", Why::InUse), skip("b.zip", Why::InUse), skip("c.txt", Why::Hidden), skip("d.zip", Why::InUse), skip("e.zip", Why::InUse), skip("f.zip", Why::InUse)]);
-    assert_eq!(lines.len(), 2, "one line per reason: {lines:?}");
-    assert!(lines[0].contains("a.zip, b.zip, d.zip +2"), "{lines:?}");
-    assert!(lines[1].contains("c.txt"), "{lines:?}");
-    assert!(super::skipped_lines(&[]).is_empty());
+    let failed = [rf_win::organize::Failure { path: PathBuf::from(r"C:\x\z.txt"), message: "Access is denied.".into() }];
+    let rows = super::left_out(&failed, &[skip("a.zip", Why::InUse), skip("c.txt", Why::Hidden), skip("b.zip", Why::InUse)]);
+    assert_eq!(rows[0], ("z.txt".to_string(), "Access is denied.".to_string()), "what failed comes first");
+    let at = |n: &str| rows.iter().position(|(name, _)| name == n).unwrap();
+    assert_eq!((rows.len(), at("b.zip")), (4, at("a.zip") + 1), "the same reason together: {rows:?}");
+    assert_eq!(rows[at("a.zip")].1, rows[at("b.zip")].1);
+    assert!(super::left_out(&[], &[]).is_empty());
 }
 
 #[test]

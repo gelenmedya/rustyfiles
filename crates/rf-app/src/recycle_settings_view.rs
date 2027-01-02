@@ -380,7 +380,8 @@ impl Render for BinSettingsDialog {
                             .border_color(p.divider)
                             .child(button("bin-save", t!("Kaydet"), true, ready).on_click(cx.listener(|this, _, _, cx| this.save(cx))))
                             .child(button("bin-cancel", t!("İptal"), false, true).on_click(cx.listener(|this, _, _, cx| this.close(None, cx)))),
-                    ),
+                    )
+                    .with_animation("bin-settings-in", crate::dialog_motion::enter(), |el, t| el.opacity(t).mt(px(10. * (1. - t)))),
             )
     }
 }

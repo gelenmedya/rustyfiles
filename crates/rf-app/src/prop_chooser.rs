@@ -29,6 +29,7 @@ pub fn open_for(target: Option<WeakEntity<crate::folder_view::FolderView>>, wind
         return;
     }
     crate::hover_tip::dismiss(cx);
+    crate::dialog_motion::make_room(cx);
     let restore = window.focused(cx);
     let view = cx.new(|cx| ChooserView::new(target, window, cx));
     view.read(cx).input.clone().update(cx, |s, cx| s.focus(window, cx));
@@ -37,8 +38,9 @@ pub fn open_for(target: Option<WeakEntity<crate::folder_view::FolderView>>, wind
 }
 
 pub fn close(window: &mut Window, cx: &mut App) {
-    let Some(Some((_, _, restore))) = cx.try_global::<Host>().map(|h| h.0.clone()) else { return };
+    let Some(Some((owner, view, restore))) = cx.try_global::<Host>().map(|h| h.0.clone()) else { return };
     cx.set_global(Host(None));
+    crate::dialog_motion::leave(owner, view.into(), cx);
     if let Some(f) = restore {
         window.focus(&f, cx);
     }
@@ -292,7 +294,8 @@ impl Render for ChooserView {
                                     .child(t!("Bitti"))
                                     .on_click(cx.listener(|_, _, window, cx| close(window, cx))),
                             ),
-                    ),
+                    )
+                    .with_animation("prop-chooser-in", crate::dialog_motion::enter(), |el, t| el.opacity(t).mt(px(10. * (1. - t)))),
             )
     }
 }
