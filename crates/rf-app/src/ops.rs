@@ -1041,7 +1041,7 @@ impl FolderView {
         if self.shell_read_only(cx) {
             return;
         }
-        let target = if self.selected_is_single_dir() { self.selection_paths().into_iter().next() } else { None };
+        let target = if self.selected_is_single_dir() { self.first_selection_path() } else { None };
         match target.or_else(|| self.current_dir()) {
             Some(dir) => self.paste_to(dir, window, cx),
             None => {}
@@ -2785,7 +2785,7 @@ impl FolderView {
     /// Windows' own chooser for the selected file. An item inside an archive is extracted
     /// first so the chooser is given a real file (issue 2995).
     pub fn open_with(&self, cx: &mut App) {
-        if let Some(p) = self.selection_paths().into_iter().next() {
+        if let Some(p) = self.first_selection_path() {
             crate::archive_view::with_real_items(cx, vec![p], move |real| {
                 if let Some(p) = real.into_iter().next() {
                     rf_win::sta::run(move |_| {
