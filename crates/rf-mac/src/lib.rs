@@ -12,7 +12,7 @@ use std::sync::{Arc, RwLock};
 
 use rayon::prelude::*;
 use rf_core::entry::{Entry, EntryKind, attrs};
-use rf_core::sort::{SortDir, SortKey, SortSpec};
+use rf_core::sort::{SortDir, SortKey, SortSpec, SortThen};
 
 uniffi::setup_scaffolding!();
 
@@ -350,7 +350,16 @@ impl Folder {
                 None => spec.compare(ea, eb),
             }
         };
-        if small { idx.sort_unstable_by(cmp) } else { idx.par_sort_unstable_by(cmp) }
+        if !matches!(column, SortColumn::Size) {
+            // only the size has rules of its own (above): the shared sort reads each name once, not at
+            // every comparison. Items equal in both columns go by name, in the second one's direction.
+            let keys = then.map_or(Vec::new(), |t| vec![(t.key, t.dir), (SortKey::Name, t.dir)]);
+            spec.sort_indices_then(&SortThen::from_list(spec.key, &keys), &self.entries, &mut idx);
+        } else if small {
+            idx.sort_unstable_by(cmp);
+        } else {
+            idx.par_sort_unstable_by(cmp);
+        }
         *self.order.write().unwrap() = idx;
         // a re-arranged listing (a new folder, a re-sort, a filter) starts the type-ahead text
         // over: letters typed in the old order must not look anything up in the new one (issue 2347)
@@ -906,6 +915,46 @@ mod tests {
         let names: Vec<String> = (0..f.count()).map(|r| f.item(r).unwrap().name).collect();
         assert_eq!(names, ["a.dmg", "b.dmg", "c.docx", "d.docx"]);
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn every_column_sorts_as_its_comparison_does() {
+        // few values and many ties, with letters, digits, capitals and accents in the names; past
+        // 10,000 items the sort runs on all cores
+        for count in [500usize, 12_000] {
+            let entries: Vec<Entry> = (0..count)
+                .map(|n| {
+                    let i = n * 7919 % count;
+                    let word = ["Report", "report", "Écran", "ılık", "写真", "a10b"][i % 6];
+                    let name = format!("{word} {}{i}.{}", ["", "0", "00"][i % 3], ["txt", "jpg", "PDF"][i % 4 % 3]);
+                    let kind = if i % 11 == 0 { EntryKind::Dir } else { EntryKind::File };
+                    Entry::new(&name, kind, (i % 5) as u64, (i % 13) as i64, (i % 17) as i64, 0)
+                })
+                .collect();
+            let f = Folder::from_entries(PathBuf::from("/tmp"), entries.clone());
+            let columns = [SortColumn::Name, SortColumn::Modified, SortColumn::Created, SortColumn::Size, SortColumn::Kind];
+            let dir = |ascending| if ascending { SortDir::Asc } else { SortDir::Desc };
+            for column in columns {
+                for then in std::iter::once(None).chain(columns.into_iter().filter(|c| *c != column).map(Some)) {
+                    for (ascending, then_ascending, folders_first) in [(true, true, true), (false, true, false), (true, false, false), (false, false, true)] {
+                        f.arrange(column, ascending, folders_first, true, String::new(), then, then_ascending);
+                        let first = SortSpec { key: column.into(), dir: dir(ascending), dirs_first: folders_first, files_first: false };
+                        let mut expected: Vec<u32> = (0..count as u32).collect();
+                        expected.sort_by(|&a, &b| {
+                            let (a, b) = (&entries[a as usize], &entries[b as usize]);
+                            match then {
+                                Some(c) => {
+                                    let second = SortSpec { key: c.into(), dir: dir(then_ascending), dirs_first: false, files_first: false };
+                                    first.compare_key(a, b).then_with(|| second.compare(a, b))
+                                }
+                                None => first.compare(a, b),
+                            }
+                        });
+                        assert!(*f.order.read().unwrap() == expected, "{count} items by {column:?} {ascending}, then {then:?} {then_ascending}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
