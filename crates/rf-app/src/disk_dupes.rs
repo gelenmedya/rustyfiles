@@ -81,6 +81,9 @@ pub struct DupesView {
     state: State,
     /// Per group, per file: ticked to go to the Recycle Bin.
     ticks: Vec<Vec<bool>>,
+    /// The summary totals (wasted bytes, ticked count, ticked bytes), kept and refreshed only when they can
+    /// change instead of recounting every group on every frame.
+    totals: (u64, usize, u64),
     rows: Vec<Row>,
     scroll: UniformListScrollHandle,
     /// One line on what the last action did ("2 files changed since the search and were left alone").
@@ -96,7 +99,7 @@ impl EventEmitter<DiskEvent> for DupesView {}
 
 impl DupesView {
     pub fn new(parent: WeakEntity<DiskUsageView>) -> Self {
-        Self { parent, state: State::Idle, ticks: Vec::new(), rows: Vec::new(), scroll: UniformListScrollHandle::new(), note: None, checking: false, moved: false, _poll: None }
+        Self { parent, state: State::Idle, ticks: Vec::new(), totals: (0, 0, 0), rows: Vec::new(), scroll: UniformListScrollHandle::new(), note: None, checking: false, moved: false, _poll: None }
     }
 
     fn min_bytes(cx: &App) -> u64 {
@@ -109,6 +112,7 @@ impl DupesView {
         self.note = None;
         self.moved = false;
         self.ticks.clear();
+        self.totals = (0, 0, 0);
         self.rows.clear();
         self._poll = Some(cx.spawn(async move |this, cx| {
             loop {
@@ -127,6 +131,7 @@ impl DupesView {
                         v.ticks = out.groups.iter().map(|g| spare_system(&g.files, keep_newest(&g.files))).collect();
                         v.note = nothing_ticked(&v.ticks).then(|| nothing_ticked_note().to_string());
                         v.state = State::Done { folder, out };
+                        v.refresh_totals();
                         v.rebuild_rows();
                     }
                     cx.notify();
@@ -159,6 +164,22 @@ impl DupesView {
         }
     }
 
+    fn refresh_totals(&mut self) {
+        self.totals = match &self.state {
+            State::Done { out, .. } => {
+                let wasted: u64 = out.groups.iter().map(|g| g.wasted()).sum();
+                let (ticked, ticked_bytes) = out
+                    .groups
+                    .iter()
+                    .zip(&self.ticks)
+                    .flat_map(|(g, t)| ticked_copies(g, t))
+                    .fold((0usize, 0u64), |(n, bytes), (_, frees)| (n + 1, bytes + frees));
+                (wasted, ticked, ticked_bytes)
+            }
+            _ => (0, 0, 0),
+        };
+    }
+
     fn outcome(&self) -> Option<&Outcome> {
         match &self.state {
             State::Done { out, .. } => Some(out),
@@ -175,6 +196,7 @@ impl DupesView {
         } else {
             self.note = Some(t!("Her dosyanın bir kopyası kalır: sonuncusu işaretlenemez.").to_string());
         }
+        self.refresh_totals();
         cx.notify();
     }
 
@@ -186,6 +208,7 @@ impl DupesView {
                 .map(|g| spare_system(&g.files, if newest { keep_newest(&g.files) } else { keep_oldest(&g.files) }))
                 .collect();
             self.note = nothing_ticked(&self.ticks).then(|| nothing_ticked_note().to_string());
+            self.refresh_totals();
             cx.notify();
         }
     }
@@ -195,10 +218,11 @@ impl DupesView {
         if let State::Done { out, .. } = &self.state {
             for (g, t) in out.groups.iter().zip(self.ticks.iter_mut()) {
                 if let Some(k) = keep_in(&g.files, folder) {
-                    *t = spare_system(&g.files, k);
+                    *t = k;
                 }
             }
             self.note = None;
+            self.refresh_totals();
             cx.notify();
         }
     }
@@ -318,6 +342,7 @@ impl DupesView {
         });
         self.ticks = kept_ticks;
         self.moved = true;
+        self.refresh_totals();
         self.rebuild_rows();
         cx.notify();
     }
@@ -369,10 +394,19 @@ pub(crate) fn keep_oldest(files: &[Dup]) -> Vec<bool> {
     (0..files.len()).map(|i| i != keep).collect()
 }
 
-/// Ticks that keep every copy in `folder` (directly in it) and tick the others; `None` when the group has no copy there.
+/// Keep every copy directly in the chosen folder. A group with no copy there keeps its previous selection.
 pub(crate) fn keep_in(files: &[Dup], folder: &Path) -> Option<Vec<bool>> {
-    let inside: Vec<bool> = files.iter().map(|d| d.path.parent() == Some(folder)).collect();
-    inside.iter().any(|&i| i).then(|| inside.iter().map(|&i| !i).collect())
+    let outside: Vec<bool> = files.iter().map(|d| d.path.parent() != Some(folder)).collect();
+    if !outside.contains(&false) {
+        return None;
+    }
+    // A program may clear its cache (#3251). If that is all the folder holds, keep a personal copy too.
+    let ticks = if files.iter().zip(&outside).any(|(d, &away)| !away && !d.protected) {
+        outside
+    } else {
+        keep_newest(files)
+    };
+    Some(spare_system(files, ticks))
 }
 
 /// The ticks with every protected copy left unticked ([`Dup::protected`]: under Windows, Program Files, ProgramData or AppData, in the bin,
@@ -405,8 +439,8 @@ pub(crate) fn may_tick(ticks: &[bool], i: usize) -> bool {
 }
 
 fn btn(id: &'static str, p: &Palette, label: impl Into<SharedString>, primary: bool, enabled: bool) -> Stateful<Div> {
-    div()
-        .id(id)
+    let label: SharedString = label.into();
+    rf_ui::a11y::menu_button(div().id(id), label.clone(), enabled)
         .h(px(30.))
         .px_3()
         .flex()
@@ -418,7 +452,7 @@ fn btn(id: &'static str, p: &Palette, label: impl Into<SharedString>, primary: b
         .when(!primary, |d| d.bg(p.hover).border_1().border_color(p.border).text_color(p.text))
         .when(enabled, |d| d.cursor_pointer().tab_index(0).active(|s| s.opacity(0.8)).when(!primary, |d| d.hover(|s| s.bg(p.pressed))))
         .when(!enabled, |d| d.opacity(0.5))
-        .child(label.into())
+        .child(label)
 }
 
 impl Render for DupesView {
@@ -481,10 +515,7 @@ impl DupesView {
 
     fn render_done(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let State::Done { out, folder } = &self.state else { unreachable!() };
-        let wasted: u64 = out.groups.iter().map(|g| g.wasted()).sum();
-        let (ticked, ticked_bytes) = out.groups.iter().zip(&self.ticks)
-            .flat_map(|(g, t)| ticked_copies(g, t))
-            .fold((0usize, 0u64), |(n, bytes), (_, frees)| (n + 1, bytes + frees));
+        let (wasted, ticked, ticked_bytes) = self.totals;
         let mut summary = if out.groups.is_empty() && self.moved {
             t!("Kopyalar Geri Dönüşüm Kutusu'na taşındı.").to_string()
         } else if out.groups.is_empty() {
@@ -576,8 +607,7 @@ impl DupesView {
                             1 => Some(t!("+1 sabit bağlantı").to_string()),
                             n => Some(t!("+{n} sabit bağlantı").replace("{n}", &n.to_string())),
                         };
-                        h_flex()
-                            .id(("dup-file", i))
+                        rf_ui::a11y::checkbox(h_flex().id(("dup-file", i)), name.clone(), on)
                             .w_full()
                             .h(px(ROW_H))
                             .px_2()
@@ -711,6 +741,18 @@ mod tests {
         // a folder with no copy changes nothing; one only below it is not in it
         assert_eq!(keep_in(&g, Path::new(r"C:\none")), None);
         assert_eq!(keep_in(&g, Path::new(r"C:\")), None);
+    }
+
+    #[test]
+    fn keeping_a_cache_folder_also_keeps_a_personal_copy() {
+        let cache = Path::new(r"C:\AppData\Cache");
+        let mut files = vec![guarded(r"C:\AppData\Cache\a", 9), dup(r"C:\Photos\a", 1)];
+        assert_eq!(keep_in(&files, cache), Some(vec![false, false]));
+        files.push(dup(r"D:\Photos\a", 2));
+        assert_eq!(keep_in(&files, cache), Some(vec![false, true, false]));
+        assert_eq!(keep_in(&files, Path::new(r"C:\Photos")), Some(vec![false, false, true]));
+        files[1].links.push(r"C:\Photos\b".into());
+        assert_eq!(keep_in(&files, cache), Some(vec![false, false, true]));
     }
 
     #[test]

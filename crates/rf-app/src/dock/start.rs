@@ -258,9 +258,10 @@ pub struct StartView {
     /// Whether the field shows the short placeholder of the island's row (the field stands there) and not the panel's own sentence.
     placeholder_short: bool,
     query: String,
-    /// What the user opened most for these letters before is a file or a folder (`quick_search::best_is_a_file`): Enter waits for
-    /// the files, which arrive after the other rows.
-    best_is_file: bool,
+    /// What lifts an item for the current query, made once when the query changed and shared by the local rows and every rebuild
+    /// of the entries: what the user opened most for these letters before being a file or a folder is in it too, and Enter waits
+    /// for the files then, which arrive after the other rows.
+    ranking: quick_search::Ranking,
     /// The page shown when nothing is typed; the panel opens on the home page every time.
     page: Page,
     /// The keyboard cursor on the home page (a pinned tile or a recommended entry) and on the all-apps page (an app).
@@ -305,7 +306,8 @@ pub struct StartView {
     files: Vec<Item>,
     files_state: Files,
     files_req: u64,
-    entries: Vec<Entry>,
+    /// Shared, so a frame of the results borrows the rows by reference instead of cloning them all.
+    entries: std::rc::Rc<Vec<Entry>>,
     selection: Selection,
     sel_ix: usize,
     pending: Option<How>,
@@ -578,7 +580,7 @@ impl StartView {
             input,
             placeholder_short: false,
             query: String::new(),
-            best_is_file: false,
+            ranking: quick_search::Ranking::default(),
             page: Page::Home,
             spot: None,
             cursor: None,
@@ -610,7 +612,7 @@ impl StartView {
             files: Vec::new(),
             files_state: Files::Idle,
             files_req: 0,
-            entries: Vec::new(),
+            entries: std::rc::Rc::new(Vec::new()),
             selection: Selection::First,
             sel_ix: 0,
             pending: None,
@@ -757,11 +759,18 @@ impl StartView {
     pub fn show_power_menu(&mut self, cx: &mut Context<Self>) {
         if self.open() && self.shown {
             self.app_menu = None;
-            self.power_hi = 0;
-            self.set_power(PowerMenu::Open, cx);
+            self.open_power_at_shut_down(cx);
         } else {
             self.power_on_shown = true;
         }
+    }
+
+    /// The power menu as Alt+F4 opens it: "Shut down" is the row Enter takes, as in the box Windows shows for these keys. (Opened with
+    /// its button, the menu begins at the top.)
+    fn open_power_at_shut_down(&mut self, cx: &mut Context<Self>) {
+        self.set_power(PowerMenu::Open, cx);
+        self.power_hi = power::shut_down_row(&self.power_items);
+        cx.notify();
     }
 
     /// Opens the text-box right-click menu for the search field at `screen_pos` (logical screen coords).
@@ -786,8 +795,7 @@ impl StartView {
         self.sync_placeholder(window, cx);
         self.focus_field(window, cx);
         if std::mem::take(&mut self.power_on_shown) {
-            self.power_hi = 0;
-            self.set_power(PowerMenu::Open, cx);
+            self.open_power_at_shut_down(cx);
         }
         cx.notify();
     }
@@ -849,7 +857,7 @@ impl StartView {
         self.local.clear();
         self.files.clear();
         self.files_state = Files::Idle;
-        self.entries.clear();
+        self.entries = std::rc::Rc::new(Vec::new());
         self.selection = Selection::First;
         self.sel_ix = 0;
         self.detail = detail::Detail::default();
@@ -996,7 +1004,7 @@ impl StartView {
         self.query = q.clone();
         self.alphabet = None;
         self.suggestion_cursor = None;
-        self.best_is_file = quick_search::best_is_a_file(&q);
+        self.ranking = quick_search::Ranking::for_query(&q);
         super::panel::set_typed(&q, cx);
         self.cursor = None;
         self.spot = None;
@@ -1011,7 +1019,7 @@ impl StartView {
             self.local.clear();
             self.files.clear();
             self.files_state = Files::Idle;
-            self.entries.clear();
+            self.entries = std::rc::Rc::new(Vec::new());
             cx.notify();
             return;
         }
@@ -1029,7 +1037,8 @@ impl StartView {
         let (engine, bookmarks) = (s.web_search, s.quick_search_bookmarks);
         // (the pinned shortcuts are in no app list: they are looked through beside it, issue 4730)
         let pinned: Vec<AppEntry> = self.pin_apps.iter().filter(|a| startpins::own_link(&a.id).is_some()).cloned().collect();
-        let work = cx.background_spawn(async move { quick_search::search_start(&query, engine, bookmarks, &pinned) });
+        let ranking = self.ranking.clone();
+        let work = cx.background_spawn(async move { quick_search::search_start(&query, engine, bookmarks, &pinned, &ranking) });
         self._search = Some(cx.spawn(async move |this, cx| {
             let local = work.await;
             let _ = this.update(cx, |me, cx| {
@@ -1114,7 +1123,7 @@ impl StartView {
     }
 
     fn rebuild_entries(&mut self) {
-        self.entries = search::entries(&self.query, &self.local, &self.files, self.files_state);
+        self.entries = std::rc::Rc::new(search::entries(&self.query, &self.ranking, &self.local, &self.files, self.files_state));
         self.sel_ix = self.selection.index(&self.entries);
     }
 
@@ -1127,7 +1136,7 @@ impl StartView {
     }
 
     fn must_wait(&self) -> bool {
-        self.local_for != self.generation || search::enter_must_wait(&self.selection, &self.entries, self.files_state, self.best_is_file)
+        self.local_for != self.generation || search::enter_must_wait(&self.selection, &self.entries, self.files_state, self.ranking.best_is_a_file())
     }
 
     fn move_selection(&mut self, up: bool) {
@@ -1251,7 +1260,7 @@ impl StartView {
         Self::let_it_come_forward();
         std::thread::spawn(move || {
             // (the path is not logged: it can be a document from the user's recent files)
-            super::panel_parts::open_now("start: a file or folder could not be opened", move || rf_win::openrules::open(&path));
+            super::panel_parts::open_now("start: a file or folder could not be opened", move || rf_win::openrules::open_and_note(&path));
         });
     }
 
@@ -2237,8 +2246,7 @@ impl StartView {
                 Entry::Item(Item { target: Target::App { id, name }, .. }) => Some(AppEntry { id: id.clone(), name: name.clone() }),
                 _ => None,
             };
-            let mut row = h_flex()
-                .id(("start-result", ix))
+            let mut row = rf_ui::a11y::option(h_flex().id(("start-result", ix)), title.clone(), sel)
                 .group("start-result")
                 .relative()
                 .h(px(RESULT_H))
@@ -2254,14 +2262,13 @@ impl StartView {
                     v_flex()
                         .flex_1()
                         .min_w_0()
-                        .child(div().text_sm().truncate().child(title))
+                        .child(div().text_sm().truncate().child(title.clone()))
                         .when(!detail.is_empty(), |d| d.child(div().text_xs().text_color(tertiary).truncate().child(detail))),
                 )
                 // The small arrow at the row's end: this row's details beside the list, without opening it (a click on the row itself
                 // opens it). It shows on the row under the pointer and stays on the selected one, pointing at the pane.
                 .child(
-                    div()
-                        .id(("start-result-more", ix))
+                    rf_ui::a11y::button(div().id(("start-result-more", ix)), title.clone())
                         .size(px(24.))
                         .flex_shrink_0()
                         .flex()
@@ -2364,8 +2371,7 @@ impl StartView {
         let head = super::grow_host::head_layout(cx).map(|l| l.head);
         let power_right = head.map_or(PAD, |h| h.side);
         let item = move |id: (&'static str, usize), icon: L, label: &'static str, hot: bool| {
-            h_flex()
-                .id(id)
+            rf_ui::a11y::menu_item(h_flex().id(id), label, true, None, None, hot)
                 .h(px(MENU_ROW))
                 .px(px(10.))
                 .gap_3()
@@ -2459,8 +2465,7 @@ impl StartView {
                 let yes_on = self.confirm_yes;
                 let field = pal.field_fill().hsla();
                 let answer = |id: &'static str, label: &'static str, yes: bool, hot: bool, faint: bool, cx: &mut Context<Self>| {
-                    div()
-                        .id(id)
+                    rf_ui::a11y::menu_button(div().id(id), label, !faint)
                         .flex_1()
                         .h(px(34.))
                         .flex()

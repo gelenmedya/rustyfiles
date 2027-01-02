@@ -107,10 +107,12 @@ impl Drop for PickSession {
 /// credentials, and any local path could be opened).
 fn is_pick_pipe(pipe: &str) -> bool {
     const PREFIX: &str = r"\\.\pipe\rustyfiles-pick-";
-    pipe.len() > PREFIX.len()
+    // A multi-byte character across byte 25 is rejected instead of panicking on the slice (issue 9028).
+    let Some((prefix, rest)) = pipe.split_at_checked(PREFIX.len()) else { return false };
+    !rest.is_empty()
         && pipe.len() < 200
-        && pipe[..PREFIX.len()].eq_ignore_ascii_case(PREFIX)
-        && pipe[PREFIX.len()..].chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        && prefix.eq_ignore_ascii_case(PREFIX)
+        && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
 /// `--pick <pipe>` (or the same message from a second launch): read the request, open the window.
@@ -228,8 +230,7 @@ fn windows_dialog_button(s: &PickSession, p: &Palette, cx: &mut Context<Workspac
     let app = s.req.app.trim().trim_end_matches(".exe").trim_end_matches(".EXE").to_string();
     let tip: SharedString = format!("{} {app}", t!("Bundan sonra Windows'un penceresini kullan:")).into();
     Some(
-        div()
-            .id("pick-windows-dialog")
+        rf_ui::a11y::button(div().id("pick-windows-dialog"), tip.clone())
             .size(px(36.))
             .flex()
             .flex_shrink_0()
@@ -272,8 +273,7 @@ fn start_pin(ws: &Workspace, s: &PickSession, p: &Palette, cx: &mut Context<Work
     };
     let (accent, icon_color) = (p.accent, p.text_secondary);
     Some(
-        div()
-            .id("pick-start-pin")
+        rf_ui::a11y::toggle_button(div().id("pick-start-pin"), tip.clone(), here)
             .size(px(36.))
             .flex()
             .flex_shrink_0()
@@ -468,6 +468,32 @@ mod size_tests {
         assert!(!super::is_pick_pipe(r"C:\Users\me\secret.txt"));
         assert!(!super::is_pick_pipe(r"\\.\pipe\rustyfiles-pick-..\x"));
         assert!(!super::is_pick_pipe(r"\\.\pipe\other"));
+    }
+
+    /// Issue 9028: a multi-byte UTF-8 character across byte 25 is rejected instead of panicking.
+    #[test]
+    fn a_multibyte_character_at_the_pipe_prefix_boundary_is_rejected() {
+        assert!(!super::is_pick_pipe(concat!(r"\\.\pipe\rustyfiles-pick", "é")));
+        assert!(!super::is_pick_pipe(&"é".repeat(15)));
+        assert!(!super::is_pick_pipe(&format!("{}€", "a".repeat(23))));
+        assert!(!super::is_pick_pipe(&format!("{}€", "a".repeat(24))));
+        assert!(!super::is_pick_pipe(&format!("{}😀", "a".repeat(22))));
+        assert!(!super::is_pick_pipe(&format!("{}😀", "a".repeat(24))));
+        assert!(!super::is_pick_pipe(r"\\.\pipe\rustyfiles-pick-é"));
+    }
+
+    #[test]
+    fn the_pipe_check_handles_case_lengths_and_other_prefixes() {
+        assert!(super::is_pick_pipe(r"\\.\PIPE\RUSTYFILES-PICK-1234-0-abcd"));
+        assert!(super::is_pick_pipe(r"\\.\Pipe\RustyFiles-Pick-A-9"));
+        assert!(super::is_pick_pipe(r"\\.\pipe\rustyfiles-pick-a"));
+        assert!(super::is_pick_pipe(&format!(r"\\.\pipe\rustyfiles-pick-{}", "a".repeat(174))));
+        assert!(!super::is_pick_pipe(&format!(r"\\.\pipe\rustyfiles-pick-{}", "a".repeat(175))));
+        assert!(!super::is_pick_pipe(""));
+        assert!(!super::is_pick_pipe("é"));
+        assert!(!super::is_pick_pipe(r"\\.\pipe\rustyfiles-pick"));
+        assert!(!super::is_pick_pipe(r"\\.\pipe\rustyfiles-pick-"));
+        assert!(!super::is_pick_pipe(r"\\.\pipe\other-long-pipe-name-1234"));
     }
 
     // (not `super::*`: GPUI's own `test` attribute would come with it)
@@ -1560,8 +1586,7 @@ pub(crate) fn footer(ws: &mut Workspace, s: &Rc<PickSession>, p: &Palette, strip
     let (gap, button_w) = footer_fit(strip_w);
     let tight = button_w < FOOTER_BUTTON_W;
     let button = |id: &'static str, label: SharedString, primary: bool| {
-        div()
-            .id(id)
+        rf_ui::a11y::button(div().id(id), label.clone())
             .h(px(36.))
             .min_w(px(button_w))
             .px_4()
@@ -1601,8 +1626,7 @@ pub(crate) fn footer(ws: &mut Workspace, s: &Rc<PickSession>, p: &Palette, strip
         .key_context(crate::actions::PICK_NAME_CTX)
         .child(uia_place(s, rf_win::picker_uia::PickerPart::Name))
         .children(suggestions(s, p));
-    let quick_jump_btn = div()
-        .id("pick-quick-jump")
+    let quick_jump_btn = rf_ui::a11y::button(div().id("pick-quick-jump"), t!("Quick jump (Ctrl+G)"))
         .size(px(36.))
         .flex()
         .flex_shrink_0()
