@@ -93,7 +93,11 @@ final class PreviewPane: FlippedView {
         layoutContent()
     }
 
-    /// `p_3 gap_3`: the picture 232 high, the name, then the property rows.
+    /// How high the picture is over the name and properties, which take `details`: all the room
+    /// they leave, and 232 when there is less: the pane scrolls then (issue 9409).
+    static func pictureHeight(pane: CGFloat, details: CGFloat) -> CGFloat { max(232, pane - details) }
+
+    /// `p_3 gap_3`: the picture, the name, then the property rows.
     private func layoutContent() {
         let details = AppSettings.previewDetails
         nameLabel.isHidden = !details
@@ -111,16 +115,17 @@ final class PreviewPane: FlippedView {
         let w = scroll.contentSize.width
         let inner = w - 24
         var y: CGFloat = 12
-        let visualH: CGFloat = 232
+        nameLabel.preferredMaxLayoutWidth = inner
+        let nh = nameLabel.sizeThatFits(NSSize(width: inner, height: 200)).height
+        let rh = layoutRows(width: inner)
+        // (a folder's icon doesn't get larger, so its details stay right under it)
+        let visualH = iconView.isHidden ? Self.pictureHeight(pane: scroll.contentSize.height, details: nh + rh + 48) : 232
         visualBox.frame = NSRect(x: 12, y: y, width: inner, height: visualH)
         quickLook?.frame = visualBox.bounds
         iconView.frame = NSRect(x: (inner - 96) / 2, y: (visualH - 96) / 2, width: 96, height: 96)
         y += visualH + 12
-        nameLabel.preferredMaxLayoutWidth = inner
-        let nh = nameLabel.sizeThatFits(NSSize(width: inner, height: 200)).height
         nameLabel.frame = NSRect(x: 12, y: y, width: inner, height: nh)
         y += nh + 12
-        let rh = layoutRows(width: inner)
         rows.frame = NSRect(x: 12, y: y, width: inner, height: rh)
         y += rh + 12
         content.frame = NSRect(x: 0, y: 0, width: w, height: max(y, scroll.contentSize.height))

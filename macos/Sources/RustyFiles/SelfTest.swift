@@ -50,6 +50,8 @@ enum SelfTest {
         check(FileListController.isDatalessFlags(0x4000_0000) && FileListController.isDatalessFlags(0x4000_0001)
                 && !FileListController.isDatalessFlags(0) && !FileListController.isDatalessFlags(0x8000_0001),
               "only the SF_DATALESS flag marks an item as online-only")
+        check(PreviewPane.pictureHeight(pane: 660, details: 230) == 430 && PreviewPane.pictureHeight(pane: 300, details: 230) == 232,
+              "the preview picture gets the room its details leave, and never less than 232 (issue 9409)")
         check(!FileListController.isOnlineOnly(a.appendingPathComponent("big.bin").path),
               "a local file is not treated as online-only")
         check(!PreviewPane.hoverDetails(a.appendingPathComponent("big.bin"), folder: false).isEmpty,
