@@ -85,6 +85,8 @@ pub struct DupesView {
     scroll: UniformListScrollHandle,
     /// One line on what the last action did ("2 files changed since the search and were left alone").
     note: Option<String>,
+    /// Which keeper the last "Keep the newest / oldest" chose, so "Select anyway" ticks the same way (issue 8148).
+    keep_newest_choice: bool,
     /// The ticked files are being checked before the Recycle Bin.
     checking: bool,
     /// Copies of these results went to the Recycle Bin (an empty list then says so, not "none found").
@@ -96,7 +98,7 @@ impl EventEmitter<DiskEvent> for DupesView {}
 
 impl DupesView {
     pub fn new(parent: WeakEntity<DiskUsageView>) -> Self {
-        Self { parent, state: State::Idle, ticks: Vec::new(), rows: Vec::new(), scroll: UniformListScrollHandle::new(), note: None, checking: false, moved: false, _poll: None }
+        Self { parent, state: State::Idle, ticks: Vec::new(), rows: Vec::new(), scroll: UniformListScrollHandle::new(), note: None, keep_newest_choice: true, checking: false, moved: false, _poll: None }
     }
 
     fn min_bytes(cx: &App) -> u64 {
@@ -107,6 +109,7 @@ impl DupesView {
         let Some((tree, under, folder)) = self.parent.upgrade().and_then(|p| p.read(cx).search_target()) else { return };
         self.state = State::Searching { scan: DupScan::start(tree, under, Self::min_bytes(cx)), folder, started: Instant::now() };
         self.note = None;
+        self.keep_newest_choice = true;
         self.moved = false;
         self.ticks.clear();
         self.rows.clear();
@@ -124,8 +127,8 @@ impl DupesView {
                         v.state = State::Idle;
                         v.note = Some(t!("Arama durduruldu.").to_string());
                     } else {
-                        v.ticks = out.groups.iter().map(|g| spare_system(&g.files, keep_newest(&g.files))).collect();
-                        v.note = nothing_ticked(&v.ticks).then(|| nothing_ticked_note().to_string());
+                        v.ticks = out.groups.iter().map(|g| choice_ticks(&g.files, true, false)).collect();
+                        v.note = None;
                         v.state = State::Done { folder, out };
                         v.rebuild_rows();
                     }
@@ -180,12 +183,23 @@ impl DupesView {
 
     fn keep_all(&mut self, newest: bool, cx: &mut Context<Self>) {
         if let State::Done { out, .. } = &self.state {
-            self.ticks = out
-                .groups
-                .iter()
-                .map(|g| spare_system(&g.files, if newest { keep_newest(&g.files) } else { keep_oldest(&g.files) }))
-                .collect();
-            self.note = nothing_ticked(&self.ticks).then(|| nothing_ticked_note().to_string());
+            self.keep_newest_choice = newest;
+            self.ticks = out.groups.iter().map(|g| choice_ticks(&g.files, newest, false)).collect();
+            self.note = None;
+            cx.notify();
+        }
+    }
+
+    /// "Select anyway" (issue 8148): the same keeper as the last "Keep the newest / oldest", but the copies in folders of
+    /// Windows and of programs are ticked too. The warning above the button says first that removing them can break a
+    /// program, and one copy of each group still stays.
+    fn select_anyway(&mut self, cx: &mut Context<Self>) {
+        if let State::Done { out, .. } = &self.state {
+            let newest = self.keep_newest_choice;
+            self.ticks = out.groups.iter().map(|g| choice_ticks(&g.files, newest, true)).collect();
+            self.note = Some(
+                t!("Windows ve program klasörlerindeki kopyalar da işaretlendi. Geri Dönüşüm Kutusu'na taşımadan önce listeyi gözden geçir.").to_string(),
+            );
             cx.notify();
         }
     }
@@ -398,14 +412,19 @@ pub(crate) fn spare_system(files: &[Dup], mut ticks: Vec<bool>) -> Vec<bool> {
     ticks
 }
 
-/// Whether there are groups and the choice ticked nothing in any of them: all their copies are protected ([`spare_system`]), and
-/// "Keep the newest" looked as if it did nothing (issue 8148). Pure.
-fn nothing_ticked(ticks: &[Vec<bool>]) -> bool {
-    !ticks.is_empty() && !ticks.iter().flatten().any(|&t| t)
+/// The ticks of "Keep the newest / oldest": the protected copies stay unticked unless the person chose "Select anyway"
+/// after its warning (issue 8148). Pure.
+fn choice_ticks(files: &[Dup], newest: bool, include_protected: bool) -> Vec<bool> {
+    let ticks = if newest { keep_newest(files) } else { keep_oldest(files) };
+    if include_protected { ticks } else { spare_system(files, ticks) }
 }
 
-fn nothing_ticked_note() -> &'static str {
-    t!("Bu kopyalar Windows'un ve programların klasörlerinde (AppData da bunlardan), bu yüzden kendiliğinden işaretlenmez. İstediklerini kendin işaretleyebilirsin.")
+/// Whether the keeper choice would tick a protected copy that is still unticked: those copies get the warning and the
+/// "Select anyway" button, so "Keep the newest" no longer looks as if it did nothing (issue 8148). Pure.
+fn protected_spared(groups: &[Group], ticks: &[Vec<bool>], newest: bool) -> bool {
+    groups.iter().zip(ticks).any(|(g, t)| {
+        choice_ticks(&g.files, newest, true).iter().zip(&g.files).zip(t).any(|((want, d), on)| *want && d.protected && !on)
+    })
 }
 
 /// Whether file `i` may be ticked: never the last unticked copy of a group (one copy always stays).
@@ -537,6 +556,25 @@ impl DupesView {
             .when(has, |d| {
                 d.child(btn("dup-recycle", p, recycle_label, true, can_recycle).when(can_recycle, |b| b.on_click(cx.listener(|v, _, window, cx| v.recycle(window, cx)))))
             });
+        let spared = has && protected_spared(&out.groups, &self.ticks, self.keep_newest_choice);
+        let warning = spared.then(|| {
+            h_flex()
+                .px_3()
+                .py_1()
+                .gap_2()
+                .items_center()
+                .border_b_1()
+                .border_color(p.divider)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(p.text_secondary)
+                        .child(t!("Bu kopyalar Windows'un ve programların klasörlerinde (AppData da bunlardan). Bunları işaretleyip kaldırırsan bir program bozulabilir.")),
+                )
+                .child(btn("dup-anyway", p, t!("Yine de işaretle"), false, true).on_click(cx.listener(|v, _, _, cx| v.select_anyway(cx))))
+        });
         let note = self.note.clone().map(|n| div().px_3().py_1().text_xs().text_color(p.text_secondary).border_b_1().border_color(p.divider).child(n));
         let body = if has {
             let pal = p;
@@ -550,7 +588,7 @@ impl DupesView {
         } else {
             div().flex_1().into_any_element()
         };
-        v_flex().size_full().child(bar).children(note).child(body)
+        v_flex().size_full().child(bar).children(warning).children(note).child(body)
     }
 
     fn render_rows(&mut self, range: std::ops::Range<usize>, p: &Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -633,7 +671,7 @@ impl DupesView {
 #[cfg(test)]
 mod tests {
     // (not `super::*`: gpui's `test` macro would take the place of `#[test]`)
-    use super::{RecycleGroup, keep_in, keep_newest, keep_oldest, may_tick, spare_system, unchanged_after_confirmation};
+    use super::{RecycleGroup, choice_ticks, keep_in, keep_newest, keep_oldest, may_tick, protected_spared, spare_system, unchanged_after_confirmation};
     use rf_win::duplicates::{Dup, Group};
     use std::path::{Path, PathBuf};
 
@@ -678,10 +716,15 @@ mod tests {
         let all = vec![guarded(r"C:\Windows\a", 1), guarded(r"C:\ProgramData\a", 2)];
         assert_eq!(spare_system(&all, keep_newest(&all)), vec![false, false]);
         assert_eq!(spare_system(&all, keep_oldest(&all)), vec![false, false]);
-        // and the page says why (issue 8148); one ticked copy in any group is enough to say nothing
-        assert!(super::nothing_ticked(&[vec![false, false], vec![false, false, false]]));
-        assert!(!super::nothing_ticked(&[vec![false, false], vec![true, false]]));
-        assert!(!super::nothing_ticked(&[]));
+        // and the page offers "Select anyway" for them, with its warning first (issue 8148)
+        let groups = [Group { size: 1, files: all.clone() }];
+        assert!(protected_spared(&groups, &[vec![false, false]], true));
+        assert!(!protected_spared(&groups, &[vec![true, false]], true));
+        assert!(!protected_spared(&[], &[], true));
+        // "Select anyway" ticks them with the same keeper, and one copy still stays
+        assert_eq!(choice_ticks(&all, true, true), vec![true, false]);
+        assert_eq!(choice_ticks(&all, false, true), vec![false, true]);
+        assert_eq!(choice_ticks(&all, true, false), vec![false, false]);
         // a program's copy is no stand-in for the person's own: the program can clear it (a picture kept only in a chat program's cache)
         let mixed = vec![dup(r"C:\Users\me\a", 1), guarded(r"C:\Program Files\App\a", 2)];
         assert_eq!(spare_system(&mixed, keep_newest(&mixed)), vec![false, false]);
