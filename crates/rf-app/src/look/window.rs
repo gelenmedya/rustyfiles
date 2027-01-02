@@ -114,8 +114,14 @@ fn opener_watch_step(front: isize, hwnd: isize, opener: isize, was_active: bool,
 
 /// Whether a plain key closes the preview. Space only when it is pressed here: held down in the list to open the preview, its
 /// repeats come to this window as soon as a click in it gives it the keyboard, and the preview closed under the pointer.
+#[cfg(test)]
 fn closes(key: &str, held: bool) -> bool {
-    key == "escape" || (key == "space" && !held)
+    closes_with_key(key, held, "space")
+}
+
+/// Same as [`closes`], honoring a custom DirectLook preview key (issue 6323).
+fn closes_with_key(key: &str, held: bool, preview_key: &str) -> bool {
+    key == "escape" || (rf_settings::is_preview_key(key, preview_key) && !held)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,7 +133,12 @@ enum CloseAction {
 
 /// With the "More" menu open, Escape dismisses the menu first instead of closing the preview window.
 /// A held Escape repeat after dismissing the menu is ignored so holding the key does not also close the preview.
+#[cfg(test)]
 fn close_action(key: &str, held: bool, more_open: bool) -> CloseAction {
+    close_action_with_key(key, held, more_open, "space")
+}
+
+fn close_action_with_key(key: &str, held: bool, more_open: bool, preview_key: &str) -> CloseAction {
     if key == "escape" {
         if more_open {
             CloseAction::CloseMenu
@@ -136,7 +147,7 @@ fn close_action(key: &str, held: bool, more_open: bool) -> CloseAction {
         } else {
             CloseAction::Pass
         }
-    } else if closes(key, held) {
+    } else if closes_with_key(key, held, preview_key) {
         CloseAction::CloseWindow
     } else {
         CloseAction::Pass
@@ -981,7 +992,8 @@ impl Render for LookWindow {
                     }
                     return;
                 }
-                match close_action(k, ev.is_held, v.more_open) {
+                let preview_key = cx.try_global::<crate::settings::Settings>().map(|s| s.preview_key.as_str()).unwrap_or("");
+                match close_action_with_key(k, ev.is_held, v.more_open, preview_key) {
                     CloseAction::CloseMenu => {
                         v.more_open = false;
                         cx.notify();
@@ -1050,7 +1062,7 @@ impl Render for LookWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::{BAR_AWAY_LOOKS, BarAway, CloseAction, OpenerWatch, close_action, closes, opener_watch_step, should_reload, size_changes};
+    use super::{BAR_AWAY_LOOKS, BarAway, CloseAction, OpenerWatch, close_action, close_action_with_key, closes, opener_watch_step, should_reload, size_changes};
 
     #[test]
     fn a_space_still_held_from_the_list_does_not_close_the_preview() {
@@ -1069,6 +1081,9 @@ mod tests {
         assert_eq!(close_action("space", false, true), CloseAction::CloseWindow);
         assert_eq!(close_action("space", true, true), CloseAction::Pass);
         assert_eq!(close_action("enter", false, true), CloseAction::Pass);
+        assert_eq!(close_action_with_key("f3", false, false, "f3"), CloseAction::CloseWindow);
+        assert_eq!(close_action_with_key("f3", true, false, "f3"), CloseAction::Pass);
+        assert_eq!(close_action_with_key("space", false, false, "f3"), CloseAction::Pass);
     }
 
     #[test]

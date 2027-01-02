@@ -4486,6 +4486,8 @@ pub const EN: &[(&str, &str)] = &[
     ("hypersnip'in kendi ayarları", "hypersnip's own settings"),
     ("Kısayol tuşu, kayıt klasörü ve hypersnip'in diğer ayarları kendi penceresindedir.", "The shortcut, the save folder and hypersnip's other settings are in its own window."),
     ("Saatin altında tarih", "Date under the clock"),
+    ("Önizleme tuşu", "Preview key"),
+    ("Dosya listesinde, Geri Dönüşüm Kutusu'nda ve DirectLook penceresinde önizlemeyi açıp kapatan tuş.", "The key that opens and closes the preview in the file list, Recycle Bin, and DirectLook window."),
     ("Kapalıyken Dock'un saati tek satırdır; tarih, saatin üzerine gelince ve takvimde görünür.", "When off, the Dock's clock is one line. The date shows when you hover over the clock, and in the calendar."),
     ("Dock'ta arama", "Search on the Dock"),
     ("rustyfiles masaüstü (duvar kâğıdı ve simgeler)", "rustyfiles desktop (wallpaper and icons)"),

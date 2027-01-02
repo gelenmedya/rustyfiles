@@ -9286,6 +9286,34 @@ fn look(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             ))
             .into_any_element(),
     );
+    let current_preview_key: &'static str = match rf_settings::effective_preview_key(&s.preview_key).as_str() {
+        "f3" => "f3",
+        "f4" => "f4",
+        "v" => "v",
+        "p" => "p",
+        _ => "space",
+    };
+    v.push(card(
+        p,
+        L::Keyboard,
+        t!("Önizleme tuşu"),
+        Some(t!("Dosya listesinde, Geri Dönüşüm Kutusu'nda ve DirectLook penceresinde önizlemeyi açıp kapatan tuş.")),
+        dropdown(
+            "preview-key",
+            p,
+            current_preview_key,
+            vec![
+                ("space", "Space".to_string()),
+                ("f3", "F3".to_string()),
+                ("f4", "F4".to_string()),
+                ("v", "V".to_string()),
+                ("p", "P".to_string()),
+            ],
+            |s, v| {
+                s.preview_key = if v == "space" { String::new() } else { v.to_string() };
+            },
+        ),
+    ));
     v.push(card(
         p,
         L::ScanEye,

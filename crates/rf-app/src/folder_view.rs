@@ -10947,7 +10947,8 @@ impl FolderView {
     /// Space held to peek (QuickLook's "hold to preview"): released after a long press, the
     /// preview it opened closes. A short press keeps toggling as before.
     fn on_key_up(&mut self, ev: &KeyUpEvent, cx: &mut Context<Self>) {
-        if ev.keystroke.key != "space" {
+        let preview_key = &cx.global::<crate::settings::Settings>().preview_key;
+        if !rf_settings::is_preview_key(&ev.keystroke.key, preview_key) {
             return;
         }
         let Some(pressed) = self.space_hold.take() else { return };
@@ -10987,7 +10988,8 @@ impl FolderView {
             return;
         }
         let now = Instant::now();
-        if ev.keystroke.key == "space" {
+        let is_preview = rf_settings::is_preview_key(&ev.keystroke.key, &cx.global::<crate::settings::Settings>().preview_key);
+        if is_preview {
             self.space_key_at = Some(now);
         }
         // A key of the preview on the screen (a video's K, J, L): it goes there and the keyboard stays here
@@ -11026,8 +11028,8 @@ impl FolderView {
                 }
             }
         }
-        // Space: Quick Look — unless a type-ahead name is being typed ("my file")
-        if ev.keystroke.key == "space" && !m.shift && !tc_list {
+        // Space (or custom preview key): Quick Look — unless a type-ahead name is being typed ("my file")
+        if is_preview && !m.shift && !tc_list {
             let typing = !self.typeahead.0.is_empty() && now.duration_since(self.typeahead.1) <= std::time::Duration::from_millis(900);
             if !typing {
                 // holding Space repeats the key: one toggle per press
