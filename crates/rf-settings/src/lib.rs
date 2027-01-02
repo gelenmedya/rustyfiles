@@ -1382,6 +1382,8 @@ pub struct Settings {
     /// while still respecting per-app pinned folders (issue 5544).
     /// Off by default to preserve per-app remembered folders.
     pub dialog_auto_jump: bool,
+    /// Start on Home when the program does not name a folder. Pins and the active folder still come first (issue 8041).
+    pub dialog_start_home: bool,
     /// The folders open in rustyfiles' windows come into our Open / Save window as tabs (issue 226). Off: only the tab it starts in (issue 7446).
     pub dialog_open_tabs: bool,
     pub sidebar_open: bool,
@@ -3248,6 +3250,7 @@ impl Default for Settings {
             picker_place: None,
             dialog_placement: DialogPlacement::default(),
             dialog_auto_jump: false,
+            dialog_start_home: false,
             dialog_open_tabs: true,
             sidebar_open: true,
             sidebar_rail: false,
@@ -5194,6 +5197,16 @@ mod preview_pdf_tests {
 #[cfg(test)]
 mod dialog_auto_jump_tests {
     use super::Settings;
+
+    #[test]
+    fn starting_on_home_is_off_by_default_and_survives_a_reload() {
+        assert!(!Settings::default().dialog_start_home);
+        assert!(!Settings::parse_lenient("").unwrap().dialog_start_home);
+        assert!(!Settings::parse_lenient("dialog_start_home = 1").unwrap().dialog_start_home);
+        let s = Settings { dialog_start_home: true, ..Default::default() };
+        let saved = toml::to_string_pretty(&s).unwrap();
+        assert!(Settings::parse_lenient(&saved).unwrap().dialog_start_home);
+    }
 
     #[test]
     fn dialog_auto_jump_defaults_off_and_round_trips() {

@@ -586,14 +586,14 @@ fn is_usable_active_folder(path: &Path) -> bool {
 /// The folders the window may start in, in priority order (the first valid one wins):
 /// 1. The folder pinned for this app (`dialog_folders`).
 /// 2. When `dialog_auto_jump` is on (`active` is `Some`), the active rustyfiles folder (ahead of any folder set by the calling app).
-/// 3. When the app named no folder itself (`folder_from_app == Some(false)`), the folder it last finished in (`dialog_last_folders`).
+/// 3. When the app named no folder itself, Home if requested, otherwise the folder it last finished in.
 /// 4. The folder sent by the calling app (`req.folder`). Pure.
 ///
 /// WHY (HANO on Discord, 2026-12-05: "possible to have the file save the previous folder for open and save dialogs?"). Windows' own
 /// dialog keeps, per program, the folder it was last used in, and starts there when the program asks for no folder. rustyfiles'
 /// window read that memory (the DLL's `GetFolder` fallback) but a pick made in it never updated it, so an app kept opening where
 /// Windows' dialog had last been, days ago.
-fn start_folders(pinned: Option<String>, active: Option<String>, last: Option<String>, req: &Request) -> Vec<StartCandidate> {
+fn start_folders(pinned: Option<String>, active: Option<String>, last: Option<String>, req: &Request, start_home: bool) -> Vec<StartCandidate> {
     let mut out: Vec<StartCandidate> = Vec::new();
     if let Some(p) = pinned {
         out.push(StartCandidate { path: p, require_confirmed: false });
@@ -602,6 +602,10 @@ fn start_folders(pinned: Option<String>, active: Option<String>, last: Option<St
         out.push(StartCandidate { path: a, require_confirmed: true });
     }
     if req.folder_from_app == Some(false) {
+        // Windows can supply a previous folder too. Skip both suggestions so the window falls back to Home (issue 8041).
+        if start_home {
+            return out;
+        }
         if let Some(l) = last {
             out.push(StartCandidate { path: l, require_confirmed: false });
         }
@@ -650,9 +654,9 @@ fn resolve_start_folder(candidates: Vec<StartCandidate>, check: impl Fn(&Path, s
 }
 
 fn start_folder_candidates(req: &Request, cx: &App) -> Vec<StartCandidate> {
-    let (pinned, last, auto_jump) = cx.try_global::<crate::settings::Settings>().map_or((None, None, false), |s| {
+    let (pinned, last, auto_jump, start_home) = cx.try_global::<crate::settings::Settings>().map_or((None, None, false, false), |s| {
         let key = app_key(req);
-        (s.dialog_folders.get(&key).cloned(), s.dialog_last_folders.get(&key).cloned(), s.dialog_auto_jump)
+        (s.dialog_folders.get(&key).cloned(), s.dialog_last_folders.get(&key).cloned(), s.dialog_auto_jump, s.dialog_start_home)
     });
     let active = if auto_jump {
         crate::workspace::active_folder(cx)
@@ -661,7 +665,7 @@ fn start_folder_candidates(req: &Request, cx: &App) -> Vec<StartCandidate> {
     } else {
         None
     };
-    start_folders(pinned, active, last, req)
+    start_folders(pinned, active, last, req, start_home)
 }
 
 /// Whether the pointer moves to the OK button when the dialog opens. Only Save: in an Open dialog the first file is
@@ -1872,14 +1876,28 @@ mod start_folder_tests {
         candidates.into_iter().map(|c| c.path).collect()
     }
 
+    #[test]
+    fn starting_on_home_skips_remembered_folders_but_keeps_explicit_choices() {
+        let last = || Some(r"D:\Last".to_string());
+        let default = req(Some(r"C:\Default"), Some(false));
+        let c = start_folders(None, None, last(), &default, true);
+        assert!(c.is_empty());
+        assert_eq!(resolve_start_folder(c, |_, _| Some(true)), Location::Home);
+        let c = start_folders(Some(r"E:\Pinned".into()), Some(r"F:\Active".into()), last(), &default, true);
+        assert_eq!(paths(c.clone()), [r"E:\Pinned", r"F:\Active"]);
+        assert_eq!(resolve_start_folder(c, |_, _| Some(false)), Location::Home);
+        assert_eq!(paths(start_folders(None, None, last(), &req(Some(r"C:\App"), Some(true)), true)), [r"C:\App"]);
+        assert_eq!(paths(start_folders(None, None, last(), &req(Some(r"C:\Old"), None), true)), [r"C:\Old"]);
+    }
+
     /// HANO on Discord: an app that names no folder of its own starts where the last pick for it ended.
     #[test]
     fn the_last_folder_comes_before_a_default_but_not_before_the_apps_choice_or_a_pin() {
         let last = || Some(r"D:\Projects".to_string());
-        assert_eq!(paths(start_folders(None, None, last(), &req(Some(r"C:\Users\me\Documents"), Some(false)))), [r"D:\Projects", r"C:\Users\me\Documents"]);
-        assert_eq!(paths(start_folders(None, None, last(), &req(Some(r"C:\Work"), Some(true)))), [r"C:\Work"], "the app's own folder wins");
-        assert_eq!(paths(start_folders(Some(r"E:\Pinned".into()), None, last(), &req(None, Some(false)))), [r"E:\Pinned", r"D:\Projects"]);
-        assert_eq!(paths(start_folders(None, None, last(), &req(Some(r"C:\Old"), None))), [r"C:\Old"], "an older DLL: as before");
+        assert_eq!(paths(start_folders(None, None, last(), &req(Some(r"C:\Users\me\Documents"), Some(false)), false)), [r"D:\Projects", r"C:\Users\me\Documents"]);
+        assert_eq!(paths(start_folders(None, None, last(), &req(Some(r"C:\Work"), Some(true)), false)), [r"C:\Work"], "the app's own folder wins");
+        assert_eq!(paths(start_folders(Some(r"E:\Pinned".into()), None, last(), &req(None, Some(false)), false)), [r"E:\Pinned", r"D:\Projects"]);
+        assert_eq!(paths(start_folders(None, None, last(), &req(Some(r"C:\Old"), None), false)), [r"C:\Old"], "an older DLL: as before");
     }
 
     /// Issue 5544: auto-jump puts the active rustyfiles folder ahead of the app's own folder and last/default folders,
@@ -1889,32 +1907,32 @@ mod start_folder_tests {
         let active = || Some(r"F:\ActiveTab".to_string());
         let last = || Some(r"D:\LastUsed".to_string());
         // Common case: app gave only a default folder -> active rustyfiles folder comes first
-        let c = start_folders(None, active(), last(), &req(Some(r"C:\Users\me\Documents"), Some(false)));
+        let c = start_folders(None, active(), last(), &req(Some(r"C:\Users\me\Documents"), Some(false)), false);
         assert_eq!(paths(c.clone()), [r"F:\ActiveTab", r"D:\LastUsed", r"C:\Users\me\Documents"]);
         assert!(c[0].require_confirmed && !c[1].require_confirmed && !c[2].require_confirmed);
         // No folder from app at all -> active rustyfiles folder comes first
-        assert_eq!(paths(start_folders(None, active(), last(), &req(None, Some(false)))), [r"F:\ActiveTab", r"D:\LastUsed"]);
+        assert_eq!(paths(start_folders(None, active(), last(), &req(None, Some(false)), false)), [r"F:\ActiveTab", r"D:\LastUsed"]);
         // Explicit initial folder from calling app (e.g. Chromium SetFolder) -> active folder wins, with app's folder as fallback
-        assert_eq!(paths(start_folders(None, active(), last(), &req(Some(r"C:\Work"), Some(true)))), [r"F:\ActiveTab", r"C:\Work"]);
+        assert_eq!(paths(start_folders(None, active(), last(), &req(Some(r"C:\Work"), Some(true)), false)), [r"F:\ActiveTab", r"C:\Work"]);
         // Per-app pinned folder -> pin still wins over auto-jump, with active folder as fallback
         assert_eq!(
-            paths(start_folders(Some(r"E:\Pinned".into()), active(), last(), &req(Some(r"C:\Docs"), Some(false)))),
+            paths(start_folders(Some(r"E:\Pinned".into()), active(), last(), &req(Some(r"C:\Docs"), Some(false)), false)),
             [r"E:\Pinned", r"F:\ActiveTab", r"D:\LastUsed", r"C:\Docs"]
         );
         assert_eq!(
-            paths(start_folders(Some(r"E:\Pinned".into()), active(), last(), &req(Some(r"C:\Work"), Some(true)))),
+            paths(start_folders(Some(r"E:\Pinned".into()), active(), last(), &req(Some(r"C:\Work"), Some(true)), false)),
             [r"E:\Pinned", r"F:\ActiveTab", r"C:\Work"]
         );
         // Older DLL without folder_from_app -> active folder wins with old folder as fallback
-        assert_eq!(paths(start_folders(None, active(), last(), &req(None, None))), [r"F:\ActiveTab"]);
-        assert_eq!(paths(start_folders(None, active(), last(), &req(Some(r"C:\Old"), None))), [r"F:\ActiveTab", r"C:\Old"]);
+        assert_eq!(paths(start_folders(None, active(), last(), &req(None, None), false)), [r"F:\ActiveTab"]);
+        assert_eq!(paths(start_folders(None, active(), last(), &req(Some(r"C:\Old"), None), false)), [r"F:\ActiveTab", r"C:\Old"]);
     }
 
     /// Issue 5544: an inaccessible or timed-out active folder falls back cleanly instead of sticking on a dead path,
     /// while non-auto-jump entries keep the WSL timeout tolerance (`!= Some(false)`).
     #[test]
     fn resolve_start_folder_falls_back_on_missing_or_timed_out_active_folder() {
-        let cands = start_folders(None, Some(r"\\offline\share".into()), Some(r"D:\Last".into()), &req(Some(r"C:\Default"), Some(false)));
+        let cands = start_folders(None, Some(r"\\offline\share".into()), Some(r"D:\Last".into()), &req(Some(r"C:\Default"), Some(false)), false);
         // Active folder times out (None) -> skipped, falls back to D:\Last
         let chosen = resolve_start_folder(cands.clone(), |p, _| {
             if p == Path::new(r"\\offline\share") { None } else { Some(true) }
@@ -1926,21 +1944,21 @@ mod start_folder_tests {
         });
         assert_eq!(chosen, Location::Path(PathBuf::from(r"D:\Last")));
         // Active folder confirmed -> selected
-        let ok_cands = start_folders(None, Some(r"F:\Active".into()), Some(r"D:\Last".into()), &req(None, Some(false)));
+        let ok_cands = start_folders(None, Some(r"F:\Active".into()), Some(r"D:\Last".into()), &req(None, Some(false)), false);
         let chosen = resolve_start_folder(ok_cands, |_, _| Some(true));
         assert_eq!(chosen, Location::Path(PathBuf::from(r"F:\Active")));
         // Non-auto-jump WSL folder timing out (None) is still allowed through
-        let wsl = start_folders(None, None, None, &req(Some(r"\\wsl$\Ubuntu\home"), Some(true)));
+        let wsl = start_folders(None, None, None, &req(Some(r"\\wsl$\Ubuntu\home"), Some(true)), false);
         assert_eq!(resolve_start_folder(wsl, |_, _| None), Location::Path(PathBuf::from(r"\\wsl$\Ubuntu\home")));
         // All candidates invalid -> falls back to Home
-        let bad = start_folders(None, Some(r"Z:\Gone".into()), Some(r"Y:\Gone".into()), &req(None, Some(false)));
+        let bad = start_folders(None, Some(r"Z:\Gone".into()), Some(r"Y:\Gone".into()), &req(None, Some(false)), false);
         assert_eq!(resolve_start_folder(bad, |_, _| Some(false)), Location::Home);
     }
 
     /// The candidates are checked side by side: three slow answers cost one wait, not three, and the order still decides.
     #[test]
     fn slow_start_folders_are_checked_side_by_side() {
-        let cands = start_folders(Some(r"E:\Pinned".into()), None, Some(r"D:\Last".into()), &req(Some(r"C:\Default"), Some(false)));
+        let cands = start_folders(Some(r"E:\Pinned".into()), None, Some(r"D:\Last".into()), &req(Some(r"C:\Default"), Some(false)), false);
         let started = std::time::Instant::now();
         let chosen = resolve_start_folder(cands, |p, _| {
             std::thread::sleep(std::time::Duration::from_millis(300));
@@ -1953,7 +1971,7 @@ mod start_folder_tests {
     /// A dead drive further down the list does not hold the window back once a usable folder above it has answered.
     #[test]
     fn a_dead_folder_below_the_winner_does_not_delay_the_window() {
-        let cands = start_folders(Some(r"C:\Pinned".into()), None, Some(r"Z:\Dead".into()), &req(Some(r"C:\Default"), Some(false)));
+        let cands = start_folders(Some(r"C:\Pinned".into()), None, Some(r"Z:\Dead".into()), &req(Some(r"C:\Default"), Some(false)), false);
         let started = std::time::Instant::now();
         let chosen = resolve_start_folder(cands, |p, _| {
             if p == Path::new(r"Z:\Dead") {
@@ -1968,7 +1986,7 @@ mod start_folder_tests {
     /// A slow folder at the top of the list is still the one chosen: the order decides, not who answers first.
     #[test]
     fn a_slow_folder_above_a_fast_one_is_still_chosen() {
-        let cands = start_folders(Some(r"Z:\Slow".into()), None, Some(r"C:\Last".into()), &req(None, Some(false)));
+        let cands = start_folders(Some(r"Z:\Slow".into()), None, Some(r"C:\Last".into()), &req(None, Some(false)), false);
         let chosen = resolve_start_folder(cands, |p, _| {
             if p == Path::new(r"Z:\Slow") {
                 std::thread::sleep(std::time::Duration::from_millis(100));
@@ -1992,7 +2010,7 @@ mod start_folder_tests {
         let archive = root.join("pack.zip");
         std::fs::write(&archive, b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0").unwrap();
         for inside in [archive.clone(), archive.join("sub")] {
-            let cands = start_folders(None, Some(inside.display().to_string()), Some(root.display().to_string()), &req(None, Some(false)));
+            let cands = start_folders(None, Some(inside.display().to_string()), Some(root.display().to_string()), &req(None, Some(false)), false);
             let chosen = resolve_start_folder(cands, |p, limit| crate::is_dir_bounded(p.to_path_buf(), limit));
             assert_eq!(chosen, Location::Path(root.clone()), "archive path {inside:?} falls back to real folder");
         }

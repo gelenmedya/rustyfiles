@@ -4651,6 +4651,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Kapalıyken pencerede yalnızca başladığı sekme olur.", "When off, the window has only the tab it starts in."),
     ("Aç / Kaydet penceresi açık rustyfiles klasöründe başlasın", "Start Open / Save dialogs in the active rustyfiles folder"),
     ("Açıkken pencere, son etkin rustyfiles sekmesinin klasöründe açılır; program için sabitlenmiş bir klasör varsa o öne geçer. Kaydet pencerelerindeki dosya adı korunur.", "When on, dialogs open in the last active rustyfiles tab's folder unless a folder is pinned for the app. Pre-filled file names in Save dialogs are preserved."),
+    ("Aç / Kaydet penceresi Ana Sayfa'da başlasın", "Start Open / Save dialogs on Home"),
+    ("Program bir klasör belirtmezse Ana Sayfa açılır. Sabitlediğiniz klasör ve açık klasörde başlatma ayarı önceliklidir.", "Opens Home if the program doesn't choose a folder. Pinned folders and the active folder setting take priority."),
     // The interface's icon set
     ("Arayüz simgeleri", "Interface icons"),
     ("Düğmelerde, menülerde ve ayarlarda kullanılan çizimler. Dosya ve klasör simgeleri değişmez.", "The drawings used in buttons, menus and Settings. File and folder icons stay as they are."),

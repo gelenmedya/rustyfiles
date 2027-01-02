@@ -10156,6 +10156,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         window.refresh();
     });
     let (pp, see_through, rail, placement, auto_jump, open_tabs) = (*p, s.picker_see_through, s.picker_sidebar_rail, s.dialog_placement, s.dialog_auto_jump, s.dialog_open_tabs);
+    let start_home = s.dialog_start_home;
     // (the Open / Save window is matte unless it shows the window's own material, and Mica is never matte: the switch does something
     // only while the window is HyperGlass or Acrylic, `workspace::picker_matte`)
     let glass_window = matches!(s.backdrop_in_use(), BackdropPref::Glass | BackdropPref::Acrylic);
@@ -10221,6 +10222,12 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                     t!("Aç / Kaydet penceresi açık rustyfiles klasöründe başlasın"),
                     Some(t!("Açıkken pencere, son etkin rustyfiles sekmesinin klasöründe açılır; program için sabitlenmiş bir klasör varsa o öne geçer. Kaydet pencerelerindeki dosya adı korunur.")),
                     switch("dialog-auto-jump", &pp, auto_jump, move |_, cx| settings::update(cx, |s| s.dialog_auto_jump = !auto_jump)),
+                )),
+                Kid::of(sub(
+                    &pp,
+                    t!("Aç / Kaydet penceresi Ana Sayfa'da başlasın"),
+                    Some(t!("Program bir klasör belirtmezse Ana Sayfa açılır. Sabitlediğiniz klasör ve açık klasörde başlatma ayarı önceliklidir.")),
+                    switch("dialog-start-home", &pp, start_home, move |_, cx| settings::update(cx, |s| s.dialog_start_home = !start_home)),
                 )),
                 // issue 7446: some want the dialog with the one tab it starts in
                 Kid::of(sub(
