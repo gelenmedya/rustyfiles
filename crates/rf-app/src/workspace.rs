@@ -13532,7 +13532,8 @@ impl Workspace {
         bars.update(cx, |tab, cx| tab.sync_selection_duration(in_folder && dur_enabled, cx));
         let tab = bars.read(cx);
         let count = tab.item_count();
-        let (sel, sel_size, has_dir) = tab.selection_summary();
+        let summary = tab.selection_summary(cx);
+        let sel = summary.count;
         let sel_dur = if dur_enabled { tab.selection_duration() } else { None };
         let loading = tab.loading;
         let ms = tab.load_ms;
@@ -13569,7 +13570,7 @@ impl Workspace {
         if in_folder {
             left = left.child(if each_pane.is_some() { kinds_text(tab.kind_counts()) } else { crate::i18n::items(count) });
             if sel > 0 {
-                let (s, dur_shown) = format_selection_status(sel, sel_size, has_dir, sel_dur);
+                let (s, dur_shown) = format_selection_status(summary, sel_dur);
                 has_dur = dur_shown;
                 left = left.child(div().text_color(p.text).child(s));
             }
@@ -13612,7 +13613,8 @@ impl Workspace {
             let held = rf_core::transfer::BarContents {
                 items: in_folder,
                 selected: in_folder && sel > 0,
-                duration: in_folder && sel > 0 && has_dur,
+                // (the folders without a size take about as much room as a duration)
+                duration: in_folder && sel > 0 && (has_dur || (summary.bytes > 0 && summary.not_measured > 0)),
                 busy,
                 git: git.is_some(),
                 ide: ide_button.is_some(),
@@ -13629,7 +13631,7 @@ impl Workspace {
             Some(PaneCounts::SideBySide(x)) => {
                 let t = &self.tabs[self.active];
                 let right_active = t.right.as_ref() == Some(&bars);
-                let other = if right_active { Some(&t.left) } else { t.right.as_ref() }.map(|v| pane_counts(v.read(cx), p, dur_enabled));
+                let other = if right_active { Some(&t.left) } else { t.right.as_ref() }.map(|v| pane_counts(v.read(cx), p, dur_enabled, cx));
                 let (first, second) = if right_active { (other, Some(left)) } else { (Some(left), other) };
                 h_flex()
                     .flex_1()
@@ -13640,7 +13642,7 @@ impl Workspace {
             }
             // the bar is under the lower pane, so it is that one's; the upper pane has a line of its own
             Some(PaneCounts::Stacked) => match self.tabs[self.active].right.as_ref().filter(|r| **r != bars) {
-                Some(lower) => pane_counts(lower.read(cx), p, dur_enabled),
+                Some(lower) => pane_counts(lower.read(cx), p, dur_enabled, cx),
                 None => left,
             },
             None => left,
@@ -13784,30 +13786,36 @@ fn kinds_text((folders, files): (usize, usize)) -> String {
 
 /// What is said of a pane that is not the status bar's own: how many items it has and how many are selected. Nothing for a page
 /// without a list.
-fn pane_counts(view: &FolderView, p: &Palette, durations: bool) -> Div {
+fn pane_counts(view: &FolderView, p: &Palette, durations: bool, cx: &App) -> Div {
     let has_list = has_counts(view.location());
-    let (sel, size, has_dir) = view.selection_summary();
+    let summary = view.selection_summary(cx);
     h_flex()
         .gap_3()
         .text_color(p.text_secondary)
         .when(has_list, |d| d.child(kinds_text(view.kind_counts())))
         .when(has_list && view.loading, |d| d.child(t!("Yükleniyor…")))
-        .when(has_list && sel > 0, |d| d.child(format_selection_status(sel, size, has_dir, if durations { view.selection_duration() } else { None }).0))
+        .when(has_list && summary.count > 0, |d| d.child(format_selection_status(summary, if durations { view.selection_duration() } else { None }).0))
 }
 
 /// Formats the status bar's selection summary (`"50 items selected · 4.20 GB · Total duration 1:24:15"`),
-/// returning `(text, has_duration)`. Media duration still displays when folders are mixed into
-/// the selection (even though byte size is omitted while `has_dir` is true).
+/// returning `(text, has_duration)`. The size is what is known of the selected items, and never looks like the whole when it is not:
+/// "4.20 GB…" while folders are being measured, "4.20 GB + 3 folders not calculated" for those not measured. With no size known at
+/// all there is none.
 fn format_selection_status(
-    sel: usize,
-    sel_size: u64,
-    has_dir: bool,
+    sel: crate::folder_view::SelectionSummary,
     sel_dur: Option<crate::folder_view::SelectionDuration>,
 ) -> (String, bool) {
-    let mut s = crate::i18n::items_selected(sel);
-    if !has_dir && sel_size > 0 {
+    let mut s = crate::i18n::items_selected(sel.count);
+    if sel.bytes > 0 {
         s.push_str(" · ");
-        s.push_str(&format::size(sel_size));
+        s.push_str(&format::size(sel.bytes));
+        if sel.measuring {
+            s.push('…');
+        }
+        if sel.not_measured > 0 {
+            s.push_str(" + ");
+            s.push_str(&crate::i18n::folders_not_calculated(sel.not_measured));
+        }
     }
     let dur_text = sel_dur.and_then(|d| {
         let secs = format::duration_secs_from_100ns(d.total_100ns)?;
@@ -17185,7 +17193,7 @@ impl Render for Workspace {
                             .text_xs()
                             .overflow_hidden()
                             .whitespace_nowrap()
-                            .child(pane_counts(view.read(cx), &p, durations))
+                            .child(pane_counts(view.read(cx), &p, durations, cx))
                     });
                     let in_column = path_strip.is_some() || toolbar.is_some() || foot.is_some();
                     div()
@@ -18047,7 +18055,7 @@ fn sidebar_lists_devices(hidden: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{breadcrumbs, format_selection_status, look_pair, parse_location, picture_opens_in_look, tab_hints, tab_path_shown, vertical_tabs_width, VTAB_COLLAPSED_W, VTAB_MAX_W, VTAB_MIN_W};
-    use crate::folder_view::SelectionDuration;
+    use crate::folder_view::{SelectionDuration, SelectionSummary};
     use crate::t;
     use crate::workspace::tab_terminal_dir;
     use rf_core::Location;
@@ -18344,12 +18352,11 @@ mod tests {
 
     #[test]
     fn selection_status_formats_size_and_media_duration() {
+        let files = |count, bytes| SelectionSummary { count, bytes, ..Default::default() };
         // Single clip: "<item> · <size> · <Duration> 3:25"
         let single_3m25s = (3 * 60 + 25) * 10_000_000u64;
         let (single, single_dur) = format_selection_status(
-            1,
-            44_354_764,
-            false,
+            files(1, 44_354_764),
             Some(SelectionDuration { total_100ns: single_3m25s, counted: 1, total_media: 1, loading: false }),
         );
         assert!(single_dur);
@@ -18362,9 +18369,7 @@ mod tests {
         // 50 clips with size + total duration: "<items> · <size> · <Total duration> 1:24:15"
         let total_1h24m15s = (3600 + 24 * 60 + 15) * 10_000_000u64;
         let (text, has_dur) = format_selection_status(
-            50,
-            4_509_715_660,
-            false,
+            files(50, 4_509_715_660),
             Some(SelectionDuration { total_100ns: total_1h24m15s, counted: 50, total_media: 50, loading: false }),
         );
         assert!(has_dur);
@@ -18376,9 +18381,7 @@ mod tests {
 
         // Partial count (unreadable/missing durations once finished): appends "(48/50)"
         let (partial, partial_dur) = format_selection_status(
-            50,
-            4_509_715_660,
-            false,
+            files(50, 4_509_715_660),
             Some(SelectionDuration { total_100ns: total_1h24m15s, counted: 48, total_media: 50, loading: false }),
         );
         assert!(partial_dur);
@@ -18386,24 +18389,20 @@ mod tests {
         assert_eq!(partial_parts.len(), 3, "expected count, size, and partial duration: {partial}");
         assert_eq!(partial_parts[2], format!("{} 1:24:15 (48/50)", t!("Toplam süre")));
 
-        // Mixed selection with folder: size omitted, total duration still shown
+        // Folders of unknown size only: no size, total duration still shown
         let (mixed, mixed_dur) = format_selection_status(
-            50,
-            4_509_715_660,
-            true,
+            SelectionSummary { not_measured: 1, ..files(50, 0) },
             Some(SelectionDuration { total_100ns: total_1h24m15s, counted: 49, total_media: 49, loading: false }),
         );
         assert!(mixed_dur);
         let mixed_parts: Vec<&str> = mixed.split(" · ").collect();
-        assert_eq!(mixed_parts.len(), 2, "expected size omitted when has_dir is true: {mixed}");
+        assert_eq!(mixed_parts.len(), 2, "expected no size when none is known: {mixed}");
         assert!(mixed_parts[0].contains("50"), "expected item count in {mixed}");
         assert_eq!(mixed_parts[1], format!("{} 1:24:15", t!("Toplam süre")));
 
         // Loading state appends "…" plus live "(counted/total)" progress for multi-clip selections
         let (loading_text, loading_dur) = format_selection_status(
-            3,
-            10 * 1024 * 1024,
-            false,
+            files(3, 10 * 1024 * 1024),
             Some(SelectionDuration { total_100ns: 45 * 10_000_000, counted: 1, total_media: 3, loading: true }),
         );
         assert!(loading_dur);
@@ -18413,9 +18412,7 @@ mod tests {
 
         // Single-clip loading state appends "…" without redundant "(1/1)"
         let (single_loading, single_loading_dur) = format_selection_status(
-            1,
-            10 * 1024 * 1024,
-            false,
+            files(1, 10 * 1024 * 1024),
             Some(SelectionDuration { total_100ns: 45 * 10_000_000, counted: 1, total_media: 1, loading: true }),
         );
         assert!(single_loading_dur);
@@ -18423,7 +18420,7 @@ mod tests {
         assert_eq!(single_loading_parts[2], format!("{} 0:45…", t!("Süre")));
 
         // Non-media / disabled (`None`): no duration shown
-        let (plain, plain_dur) = format_selection_status(4, 2048, false, None);
+        let (plain, plain_dur) = format_selection_status(files(4, 2048), None);
         assert!(!plain_dur);
         let plain_parts: Vec<&str> = plain.split(" · ").collect();
         assert_eq!(plain_parts.len(), 2, "expected count and size only: {plain}");
@@ -18431,13 +18428,24 @@ mod tests {
 
         // Zero duration (`total_100ns == 0`): duration omitted even if loading
         let (zero, zero_dur) = format_selection_status(
-            2,
-            0,
-            true,
+            SelectionSummary { not_measured: 1, ..files(2, 0) },
             Some(SelectionDuration { total_100ns: 0, counted: 0, total_media: 1, loading: true }),
         );
         assert!(!zero_dur);
         assert!(!zero.contains(" · "), "expected count only when no size and zero duration: {zero}");
+    }
+
+    #[test]
+    fn a_size_that_is_not_the_whole_says_so() {
+        let text = |bytes, measuring, not_measured| format_selection_status(SelectionSummary { count: 5, bytes, measuring, not_measured }, None).0;
+        let size = rf_core::format::size(2048);
+        assert!(text(2048, false, 0).ends_with(&format!(" · {size}")));
+        assert!(text(2048, true, 0).ends_with(&format!(" · {size}…")));
+        let left_out = crate::i18n::folders_not_calculated(3);
+        assert!(left_out.contains('3'));
+        assert!(text(2048, false, 3).ends_with(&format!(" · {size} + {left_out}")));
+        assert!(text(2048, true, 3).ends_with(&format!(" · {size}… + {left_out}")));
+        assert_eq!(text(0, false, 3), crate::i18n::items_selected(5));
     }
 }
 

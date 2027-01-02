@@ -3149,7 +3149,7 @@ pub struct FolderView {
     column_reads: ColumnReads,
     /// Folder sizes for the Size column: clicked ("Boyutu hesapla") or all visible ones
     /// (Settings → "Calculate folder sizes").
-    folder_sizes: std::collections::HashMap<PathBuf, DirSize>,
+    folder_sizes: DirSizes,
     /// Settings → Layout → "Adaptive": decide details/grid once this folder's listing is in.
     adaptive_pending: bool,
     pending_layout_properties: Option<(Option<String>, Option<String>)>,
@@ -3237,7 +3237,7 @@ pub struct FolderView {
     nav_anim_serial: usize,
     /// Incremented whenever `selected` changes so cached selection aggregates stay valid.
     selection_gen: u64,
-    /// Cached `(count, total_size, has_dir)` for `selection_summary`, keyed by `(selection_gen, entries_gen)`.
+    /// The answer of `selection_summary`, kept between frames.
     selection_summary_cache: SelectionSummaryCache,
     /// How many of `visible` are folders, for the listing, the view and the length it was counted at (see `kind_counts`).
     folder_count_cache: std::cell::Cell<Option<((u64, u64, usize), usize)>>,
@@ -3253,36 +3253,112 @@ impl Drop for FolderView {
     }
 }
 
-/// Cached selection aggregate `(count, total_size, has_dir)` keyed by `(selection_gen, entries_gen)`.
+/// What the status bar says of the selected items: how many, and how much of their size is known.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SelectionSummary {
+    pub count: usize,
+    /// The selected files, and the selected folders as far as they are measured.
+    pub bytes: u64,
+    /// A selected folder is being measured: `bytes` still grows.
+    pub measuring: bool,
+    /// Selected folders whose size nobody asked for: `bytes` is without them.
+    pub not_measured: usize,
+}
+
+/// Adds up the selected items. `parents` as in [`FolderView::parents`]; `measured` is what is known of a folder, with its path.
+///
+/// A search, a tag or a library can list a folder together with what is in it. With the folder measured, its size has the others in
+/// it already, so they are not counted once more.
+fn summarize_selection(selected: &HashSet<u32>, entries: &[Entry], parents: &[Arc<Path>], on_disk: bool, measured: impl Fn(u32) -> Option<(PathBuf, DirSize)>) -> SelectionSummary {
+    let sizes: HashMap<u32, (PathBuf, DirSize)> =
+        selected.iter().filter(|&&i| entries[i as usize].is_dir()).filter_map(|&i| Some((i, measured(i).filter(|(_, s)| *s != DirSize::Unknown)?))).collect();
+    let whole: HashSet<&Path> = if parents.is_empty() { HashSet::new() } else { sizes.values().map(|(p, _)| p.as_path()).collect() };
+    // (asked once per parent folder: thousands of hits share a few)
+    let mut inside: HashMap<&Path, bool> = HashMap::new();
+    let mut sum = SelectionSummary { count: selected.len(), ..Default::default() };
+    for &i in selected {
+        if !whole.is_empty()
+            && let Some(parent) = parents.get(i as usize)
+            && *inside.entry(parent).or_insert_with(|| parent.ancestors().any(|a| whole.contains(a)))
+        {
+            continue;
+        }
+        let e = &entries[i as usize];
+        match sizes.get(&i) {
+            _ if !e.is_dir() => sum.bytes += e.size,
+            Some((_, DirSize::Done(s))) => sum.bytes += DirSize::bytes(*s, on_disk),
+            Some((_, DirSize::Partial(b))) => {
+                sum.bytes += b;
+                sum.measuring = true;
+            }
+            _ => sum.not_measured += 1,
+        }
+    }
+    sum
+}
+
+/// What a [`SelectionSummary`] was made from: `selection_gen`, `entries_gen`, the folder sizes' `changes`, and whether folders show
+/// their size on disk.
+type SummaryKey = (u64, u64, u64, bool);
+
+/// The last [`SelectionSummary`], kept while nothing it was made from changes.
 #[derive(Default)]
 struct SelectionSummaryCache {
-    cached: std::cell::Cell<Option<(u64, u64, (usize, u64, bool))>>,
+    cached: std::cell::Cell<Option<(SummaryKey, SelectionSummary)>>,
 }
 
 impl SelectionSummaryCache {
-    /// Returns the cached `(count, total_size, has_dir)` when `(selection_gen, entries_gen)`
-    /// matches, or recomputes it once from `selected` and `entries`.
-    fn get_or_compute(&self, selection_gen: u64, entries_gen: u64, selected: &HashSet<u32>, entries: &[Entry]) -> (usize, u64, bool) {
-        if selected.is_empty() {
-            return (0, 0, false);
+    fn get_or_compute(&self, key: SummaryKey, selected: usize, compute: impl FnOnce() -> SelectionSummary) -> SelectionSummary {
+        if selected == 0 {
+            return SelectionSummary::default();
         }
-        if let Some((sg, eg, summary)) = self.cached.get()
-            && sg == selection_gen
-            && eg == entries_gen
-            && summary.0 == selected.len()
+        if let Some((k, summary)) = self.cached.get()
+            && k == key
+            && summary.count == selected
         {
             return summary;
         }
-        let mut size = 0;
-        let mut has_dir = false;
-        for &i in selected {
-            let e = &entries[i as usize];
-            size += e.size;
-            has_dir |= e.is_dir();
-        }
-        let summary = (selected.len(), size, has_dir);
-        self.cached.set(Some((selection_gen, entries_gen, summary)));
+        let summary = compute();
+        self.cached.set(Some((key, summary)));
         summary
+    }
+}
+
+/// The folder sizes known in a listing. Every change is counted, so what is made from them ([`SelectionSummaryCache`]) knows when it
+/// is out of date.
+#[derive(Default)]
+struct DirSizes {
+    map: HashMap<PathBuf, DirSize>,
+    changes: u64,
+}
+
+impl std::ops::Deref for DirSizes {
+    type Target = HashMap<PathBuf, DirSize>;
+    fn deref(&self) -> &Self::Target {
+        &self.map
+    }
+}
+
+impl DirSizes {
+    fn changed(&mut self) -> &mut HashMap<PathBuf, DirSize> {
+        self.changes = self.changes.wrapping_add(1);
+        &mut self.map
+    }
+
+    fn insert(&mut self, dir: PathBuf, size: DirSize) {
+        self.changed().insert(dir, size);
+    }
+
+    fn remove(&mut self, dir: &Path) {
+        self.changed().remove(dir);
+    }
+
+    fn retain(&mut self, keep: impl FnMut(&PathBuf, &mut DirSize) -> bool) {
+        self.changed().retain(keep);
+    }
+
+    fn clear(&mut self) {
+        self.changed().clear();
     }
 }
 
@@ -11330,8 +11406,18 @@ impl FolderView {
         (folders, self.visible.len() - folders)
     }
 
-    pub fn selection_summary(&self) -> (usize, u64, bool) {
-        self.selection_summary_cache.get_or_compute(self.selection_gen, self.entries_gen, &self.selected, &self.entries)
+    pub fn selection_summary(&self, cx: &App) -> SelectionSummary {
+        let on_disk = cx.global::<crate::settings::Settings>().folder_size_on_disk;
+        self.selection_summary_cache.get_or_compute((self.selection_gen, self.entries_gen, self.folder_sizes.changes, on_disk), self.selected.len(), || {
+            summarize_selection(&self.selected, &self.entries, &self.parents, on_disk, |i| {
+                if self.folder_sizes.is_empty() {
+                    return None;
+                }
+                let dir = self.path_of(i)?;
+                let size = *self.folder_sizes.get(&dir)?;
+                Some((dir, size))
+            })
+        })
     }
 
     /// Marks `selected` as changed so cached selection aggregates recompute on the next read.
@@ -22312,14 +22398,19 @@ mod column_scroll_tests {
 #[cfg(test)]
 mod selection_summary_cache_tests {
     // (no `use super::*`: it brings gpui's own `test` attribute in and `#[test]` then recurses)
-    use super::{SelectionSummaryCache, folders_among, folders_of_link};
+    use super::{DirSize, DirSizes, SelectionSummary, SelectionSummaryCache, folders_among, folders_of_link, summarize_selection};
     use rf_core::entry::{Entry, EntryKind};
     use std::collections::HashSet;
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
 
     fn fake_entry(name: &str, size: u64, is_dir: bool) -> Entry {
         let kind = if is_dir { EntryKind::Dir } else { EntryKind::File };
         Entry::new(name, kind, size, 0, 0, 0)
+    }
+
+    fn done(bytes: u64, allocated: u64) -> DirSize {
+        DirSize::Done(rf_win::foldersize::FolderSize { bytes, allocated: Some(allocated), ..Default::default() })
     }
 
     #[test]
@@ -22335,37 +22426,77 @@ mod selection_summary_cache_tests {
     }
 
     #[test]
-    fn selection_summary_cache_reuses_and_invalidates_on_gen_changes() {
-        let mut entries = vec![
-            fake_entry("a.txt", 100, false),
-            fake_entry("b.txt", 250, false),
-            fake_entry("dir", 0, true),
-        ];
+    fn selection_summary_cache_reuses_and_invalidates_on_changes() {
         let cache = SelectionSummaryCache::default();
-        let mut selected = HashSet::new();
+        let made = std::cell::Cell::new(0);
+        let ask = |key, n| {
+            cache.get_or_compute(key, n, || {
+                made.set(made.get() + 1);
+                SelectionSummary { count: n, bytes: made.get(), ..Default::default() }
+            })
+        };
+        // nothing selected: nothing is added up
+        assert_eq!((ask((0, 0, 0, false), 0), made.get()), (SelectionSummary::default(), 0));
+        assert_eq!(ask((1, 0, 0, false), 1).bytes, 1);
+        assert_eq!(ask((1, 0, 0, false), 1).bytes, 1, "the next frame takes the kept one");
+        // another selection of as many items, a changed listing, a new folder size, the setting, another number of items
+        for (i, (key, n)) in [((2, 0, 0, false), 1), ((2, 1, 0, false), 1), ((2, 1, 1, false), 1), ((2, 1, 1, true), 1), ((2, 1, 1, true), 2)].into_iter().enumerate() {
+            assert_eq!(ask(key, n).bytes, i as u64 + 2);
+        }
+    }
 
-        // Empty selection returns zeroed summary without touching entries.
-        assert_eq!(cache.get_or_compute(0, 0, &selected, &entries), (0, 0, false));
+    #[test]
+    fn every_change_of_the_folder_sizes_is_counted() {
+        let mut sizes = DirSizes::default();
+        let mut last = sizes.changes;
+        let steps: [fn(&mut DirSizes); 4] = [|s| s.insert("a".into(), DirSize::Partial(5)), |s| s.remove(Path::new("a")), |s| s.retain(|_, _| true), |s| s.clear()];
+        for step in steps {
+            step(&mut sizes);
+            assert_ne!(sizes.changes, last);
+            last = sizes.changes;
+        }
+    }
 
-        // Initial selection computes exact totals and caches them.
-        selected.insert(0);
-        assert_eq!(cache.get_or_compute(1, 0, &selected, &entries), (1, 100, false));
+    #[test]
+    fn selected_folders_count_as_far_as_they_are_measured() {
+        let entries = [fake_entry("a.txt", 100, false), fake_entry("b", 7, true), fake_entry("c", 0, true), fake_entry("d", 0, true), fake_entry("e", 0, true)];
+        let sum = |selected: &[u32], on_disk| {
+            summarize_selection(&selected.iter().copied().collect(), &entries, &[], on_disk, |i| match i {
+                1 => Some(("b".into(), done(1000, 4096))),
+                2 => Some(("c".into(), DirSize::Partial(20))),
+                3 => Some(("d".into(), DirSize::Unknown)),
+                _ => None,
+            })
+        };
+        let s = |count, bytes, measuring, not_measured| SelectionSummary { count, bytes, measuring, not_measured };
+        assert_eq!(sum(&[0], false), s(1, 100, false, 0));
+        assert_eq!(sum(&[0, 1], false), s(2, 1100, false, 0));
+        assert_eq!(sum(&[0, 1], true), s(2, 4196, false, 0), "the setting is about folders");
+        assert_eq!(sum(&[0, 1, 2], false), s(3, 1120, true, 0));
+        assert_eq!(sum(&[0, 1, 3, 4], false), s(4, 1100, false, 2));
+        assert_eq!(sum(&[3, 4], false), s(2, 0, false, 2));
+    }
 
-        // Same (selection_gen, entries_gen) returns cached value without rescanning entries.
-        entries[0].size = 999;
-        assert_eq!(cache.get_or_compute(1, 0, &selected, &entries), (1, 100, false));
-
-        // Bumping entries_gen invalidates cache (e.g. after apply_dir_sizes updates sizes).
-        assert_eq!(cache.get_or_compute(1, 1, &selected, &entries), (1, 999, false));
-
-        // 1-for-1 replacement keeps selected.len() == 1; bumping selection_gen must invalidate.
-        selected.remove(&0);
-        selected.insert(2);
-        assert_eq!(cache.get_or_compute(2, 1, &selected, &entries), (1, 0, true));
-
-        // Multi-item selection sums sizes and reports has_dir accurately.
-        selected.insert(1);
-        assert_eq!(cache.get_or_compute(3, 1, &selected, &entries), (2, 250, true));
+    #[test]
+    fn what_is_inside_a_measured_selected_folder_is_not_counted_twice() {
+        // search hits: x, x\y, x\y\f.txt, and xy.txt beside x
+        let root = Path::new("root");
+        let entries = [fake_entry("x", 0, true), fake_entry("y", 0, true), fake_entry("f.txt", 30, false), fake_entry("xy.txt", 1, false)];
+        let parents: Vec<Arc<Path>> = [root.to_path_buf(), root.join("x"), root.join("x").join("y"), root.to_path_buf()].into_iter().map(Arc::from).collect();
+        let sum = |selected: &[u32], x: Option<DirSize>, y: Option<DirSize>| {
+            let s = summarize_selection(&selected.iter().copied().collect(), &entries, &parents, false, |i| {
+                Some((parents[i as usize].join(&*entries[i as usize].name), if i == 0 { x? } else { y? }))
+            });
+            (s.bytes, s.not_measured)
+        };
+        let (x, y) = (Some(done(500, 500)), Some(done(200, 200)));
+        assert_eq!(sum(&[0, 1, 2, 3], x, y), (501, 0));
+        assert_eq!(sum(&[0, 2], x, None), (500, 0));
+        assert_eq!(sum(&[0, 1, 2], x, None), (500, 0), "y is in x");
+        assert_eq!(sum(&[1, 2, 3], x, y), (201, 0), "x is not selected");
+        // x is not measured: what is known inside it still counts
+        assert_eq!(sum(&[0, 1, 2], None, y), (200, 1));
+        assert_eq!(sum(&[0, 1, 2], None, None), (30, 2));
     }
 }
 

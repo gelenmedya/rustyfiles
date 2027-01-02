@@ -712,6 +712,11 @@ pub fn folders(n: usize) -> String {
     counted(n, "{n} klasör", ["@folders_one", "@folders_few", "@folders_other"], "{n} folder", "{n} folders")
 }
 
+/// "3 klasör hesaplanmadı" / "3 folders not calculated": the selected folders whose size is not in the sum before it.
+pub fn folders_not_calculated(n: usize) -> String {
+    counted(n, "{n} klasör hesaplanmadı", ["@folders_not_calculated_one", "@folders_not_calculated_few", "@folders_not_calculated_other"], "{n} folder not calculated", "{n} folders not calculated")
+}
+
 /// "24 dosya" / "24 files".
 pub fn files(n: usize) -> String {
     counted(n, "{n} dosya", ["@files_one", "@files_few", "@files_other"], "{n} file", "{n} files")
