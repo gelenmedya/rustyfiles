@@ -108,17 +108,17 @@ impl Walk {
             if !self.include_hidden && name.starts_with('.') {
                 continue;
             }
-            let path = e.path();
             if !self.q.is_empty() && self.q.matches(&name) {
-                found.push(path.display().to_string());
+                found.push(e.path().display().to_string());
             }
             // folders (not links to them, not packages, not other disks) are walked too
             let Ok(ft) = e.file_type() else { continue };
             if ft.is_dir() {
-                let ext = name.rsplit_once('.').map(|(_, x)| x.to_ascii_lowercase()).unwrap_or_default();
-                if PACKAGES.contains(&ext.as_str()) {
+                let ext = name.rsplit_once('.').map(|(_, x)| x).unwrap_or("");
+                if PACKAGES.iter().any(|p| ext.eq_ignore_ascii_case(p)) {
                     continue;
                 }
+                let path = e.path();
                 if std::fs::symlink_metadata(&path).is_ok_and(|m| m.dev() == self.dev) {
                     below.push(path);
                 }
