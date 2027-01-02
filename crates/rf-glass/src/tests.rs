@@ -528,6 +528,37 @@ fn frost_blurs_an_edge_by_the_look_s_sigma() {
     }
 }
 
+/// A small light behind the glass becomes a round spot, as a true blur makes it. Read bilinearly, the blur level showed its texels: the
+/// spot had a cross and corners. A square light has an exact answer: the product of two edges blurred by a Gaussian.
+#[test]
+fn a_blurred_light_is_round() {
+    if !can_draw() {
+        return;
+    }
+    let (sw, sh) = (640u32, 400u32);
+    let rect = (120, 60, 400u32, 280u32);
+    let sigma = Look::regular(true, &LookParams::DEFAULT).blur;
+    let frosted = Look { blur: sigma, depth: 0.0, ..bare_optics() };
+    // the share of a 28 px wide light left at `d` px from its middle, by adding up the Gaussian
+    let along = |d: f32| (0..280).map(|i| (d - 14.0 + (i as f32 + 0.5) / 10.0) / sigma).map(|z| (-z * z / 2.0).exp()).sum::<f32>() / (10.0 * sigma * (2.0 * std::f32::consts::PI).sqrt());
+    for warp in drivers() {
+        let mut worst = 0.0f32;
+        // the light stands at different places of the blur level's texels
+        for at in [300u32, 303, 306, 309] {
+            let src = picture(sw, sh, |x, y| if (at..at + 28).contains(&x) && (at - 110..at - 82).contains(&y) { [240; 3] } else { [10; 3] });
+            let out = render_with(&src, sw, sh, rect, 8.0, &frosted, warp).expect("render");
+            for dy in -30i32..30 {
+                for dx in -30i32..30 {
+                    let (x, y) = (at as i32 + 14 + dx - rect.0, at as i32 - 96 + dy - rect.1);
+                    let want = 10.0 + 230.0 * along(dx as f32 + 0.5) * along(dy as f32 + 0.5);
+                    worst = worst.max((px(&out, rect.2, x as u32, y as u32)[1] as f32 - want).abs());
+                }
+            }
+        }
+        assert!(worst <= 9.0, "the blurred light is {worst:.1} of 255 off a true blur (warp {warp})");
+    }
+}
+
 /// A window's corner radius (8 px) is smaller than the rim (about 30 px). How much a ray is bent depends on the distance to the TRUE
 /// outline, so the bent band hugs the real corner: on the corner's diagonal a point close to the corner is bent some pixels, a point
 /// further in less. (When the depth came from a rounder box, the point close to the corner lay outside that box and read the backdrop
@@ -1130,6 +1161,28 @@ fn render_with_effects(
         }
         Ok(out)
     })
+}
+
+/// The middle of a pane is drawn the short way (`IsPlain` in the shader). It must be the picture the long way gives, also where the two
+/// meet: a clip rectangle that clips nothing makes the shader take the long way everywhere.
+#[test]
+fn the_middle_drawn_the_short_way_is_the_same_picture() {
+    if !can_draw() {
+        return;
+    }
+    let (sw, sh) = (900u32, 700u32);
+    let rect = (50, 40, 800u32, 620u32);
+    let src = picture(sw, sh, |x, y| [(x * 7 % 256) as u8, if (x / 40 + y / 40) % 2 == 0 { 230 } else { 20 }, (y * 5 % 256) as u8]);
+    let whole = GlassEffects { clip_rect: Some([0.0, 0.0, rect.2 as f32, rect.3 as f32]), ..GlassEffects::default() };
+    for warp in drivers() {
+        for dark in [false, true] {
+            let look = Look::regular(dark, &LookParams::DEFAULT);
+            let short = render_with_effects(&src, sw, sh, rect, 8.0, &look, GlassEffects::default(), warp).expect("render");
+            let long = render_with_effects(&src, sw, sh, rect, 8.0, &look, whole, warp).expect("render");
+            let worst = short.iter().zip(&long).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+            assert!(worst <= 1, "{worst} of 255 apart (dark {dark}, warp {warp})");
+        }
+    }
 }
 
 /// Issue 1065: `GlassEffects::sanitized` clamps `blur_under` / `blur_under_dark` to `0..=1`, replaces non-finite values with `0.0`,

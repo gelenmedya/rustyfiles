@@ -32,6 +32,7 @@ cbuffer CB : register(b0)
     float4 uD;      // x: light angle deg  y: outer shadow opacity at the outline (0 = none)  z: shadow offset down CSS px  w: how far the shadow reaches, CSS px
     float4 uTint;   // rgb, a
     float4 uPass;   // xy: source texel size (down pass)  zw: output size px (down pass)
+                    // glass pass: xy: where the window is in the region, when that holds the whole monitor (else 0)
     float4 uExt;    // x: non-finite check 0/1  y: debug 0 = normal, 1 = write raw offsets, 2 = no rim shift (zoom term only)  z: region pad px
                     // w: 1 = point sampling of the sharp backdrop (what the screenshot shows), 0 = bilinear
     float4 uSub;    // xy: shift of the glass centre from the window centre, device px (sub pixel placement; also where a SHAPE sits inside a larger window)
@@ -89,17 +90,45 @@ float3 TapCubic(float2 q)
     return saturate(r);
 }
 
+// One blur level read through a B-spline (four bilinear taps): the plain bilinear read has a crease along every texel of a level, and a
+// texel of the frost's level is 8 px wide or more.
+float3 TapSpline(float2 q, float level)
+{
+    float2 size = max(floor(uWin.zw / exp2(level)), 1.0);
+    float2 x = q / uWin.zw * size - 0.5;
+    float2 i = floor(x), f = x - i;
+    float2 f2 = f * f, f3 = f2 * f;
+    float2 w0 = (1.0 - f) * (1.0 - f) * (1.0 - f) / 6.0;
+    float2 w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
+    float2 w3 = f3 / 6.0;
+    float2 g0 = w0 + w1, g1 = 1.0 - g0;
+    float2 a = (i - 0.5 + w1 / g0) / size;
+    float2 b = (i + 1.5 + w3 / g1) / size;
+    return (tA.SampleLevel(sLin, float2(a.x, a.y), level).rgb * g0.x + tA.SampleLevel(sLin, float2(b.x, a.y), level).rgb * g1.x) * g0.y
+         + (tA.SampleLevel(sLin, float2(a.x, b.y), level).rgb * g0.x + tA.SampleLevel(sLin, float2(b.x, b.y), level).rgb * g1.x) * g1.y;
+}
+
+// The frost at a level between two. The spline spreads the picture more than the bilinear read that SigmaToLod reckons with: a quarter of a
+// level less gives the asked blur back (measured against a true Gaussian at 100 % and 150 %).
+static const float SPLINE_LOD = 0.25;
+float3 TapFrost(float2 q, float lod)
+{
+    float l = max(lod - SPLINE_LOD * saturate(lod), 0.0);
+    float l0 = floor(l);
+    return lerp(TapSpline(q, l0), TapSpline(q, min(l0 + 1.0, MAX_LOD)), l - l0);
+}
+
 // q: read position in region px; gx, gy: its change per output pixel; major: the longer of the two; lodFrost: blur level (0 = sharp).
 float3 TapSmooth(float2 q, float2 gx, float2 gy, float major, float lodFrost)
 {
-    // Frost keeps the plain trilinear read of the blur level (an anisotropic read sharpens wherever the footprint is thin, e.g. in the
+    // Frost keeps the isotropic read of the blur level (an anisotropic read sharpens wherever the footprint is thin, e.g. in the
     // corners where the rays converge, and the blur must never get weaker than asked); only a footprint more than twice as wide as
     // the blur lifts the level. Under half a level of frost the two reads are blended, so the Frost slider has no jump at zero.
     float2 uv = q / uWin.zw;
     float w = saturate(lodFrost * 2.0);
     float3 fr = 0, sh = 0;
     if (w > 0.0)
-        fr = tA.SampleLevel(sLin, uv, max(lodFrost, log2(max(major, 1.0)) - 1.0)).rgb;
+        fr = TapFrost(q, max(lodFrost, log2(max(major, 1.0)) - 1.0));
     if (w < 1.0)
     {
         sh = tA.SampleGrad(sAni, uv, gx / uWin.zw, gy / uWin.zw).rgb;
@@ -310,7 +339,7 @@ float4 ApplyLens(uint i, float4 base, float2 pos)
         float dRim = (RimShift(t2, B, T) - RimShift(t1, B, T)) / (max(t2 - t1, 1e-4) * B);
         float squeeze = max(1.0, abs(1.0 + dRim));
         float lod = min(SigmaToLod(uLensA.y * s) + 0.5 * log2(squeeze), MAX_LOD);
-        float2 uv = (pos + uExt.z + v * s) / uWin.zw;
+        float2 uv = (pos + uExt.z + uPass.xy + v * s) / uWin.zw;
         float3 c = tA.SampleLevel(sLin, uv, lod).rgb;
 
         // the window's grade, then brighter, then the lens's own tint
@@ -341,7 +370,25 @@ float4 ApplyLens(uint i, float4 base, float2 pos)
     return o;
 }
 
-float4 PSGlass(float4 pos : SV_Position) : SV_Target
+// THE MIDDLE OF A PANE. Deeper in than the bend, the rim light and its glow reach there is only frost and grade: most of a window's pixels.
+// They are drawn the short way, which costs less than half of the whole look (measured on a 2400 x 1300 window). The glow is the last to
+// end: at 2.9 rim widths it is under 0.3 of 255.
+static const float PLAIN_DEPTH = 2.9;
+bool IsPlain(float2 pos)
+{
+    // only the frosted pane as shipped: no ears, clip, bar or acrylic, no test output, no point mode, no colour fringe
+    if (uEar.x > 0.001 || uClip.x >= 0.0 || uEffect.y > 0.0 || uEffect.z > 0.0 || uExt.y != 0.0 || uExt.w > 0.5 || uB.x != 0.0 || SigmaToLod(uB.y * uShape.w) < 0.5)
+        return false;
+    // (one answer for the four pixels of a quad: the long way takes screen derivatives, which need all four)
+    float2 quad = floor(pos * 0.5) * 2.0 + 1.0;
+    float2 h = uShape.xy;
+    float2 deep = h - abs((quad - uWin.xy * 0.5 - uSub.xy) / uShape.w);
+    float B = max(4.0, min(uA.z, min(2.0 * h.x, 2.0 * h.y) * uA.y));
+    return min(deep.x, deep.y) > max(PLAIN_DEPTH * B, uShape.z);
+}
+
+// The whole look at a pixel: its colour and, in alpha, how much of the pixel the glass covers; `sh` is the shadow beside it.
+float4 GlassBody(float4 pos, out float sh)
 {
     const float s = uShape.w;
     float2 pw = pos.xy - uWin.xy * 0.5 - uSub.xy;   // device px from the centre
@@ -453,7 +500,7 @@ float4 PSGlass(float4 pos : SV_Position) : SV_Target
     // for all pixels: screen derivatives are not allowed inside varying flow control. Outside the shape t = 0, so v stays continuous.
     float2 v0 = -n * ((uExt.y == 2.0) ? 0.0 : RimShift(saturate(Dc / B), B, B * uA.x) * edgeRim);
     if (uA.w != 1.0) v0 += -p * (1.0 - 1.0 / uA.w);
-    float2 q0 = pos.xy + uExt.z + v0 * s;
+    float2 q0 = pos.xy + uExt.z + uPass.xy + v0 * s;
     // ddx_fine / ddy_fine (the pixel's own row pair / column pair), not ddx / ddy: those are allowed to take one value for the whole 2 x 2
     // quad, in practice the top row's and the left column's, so the footprint in the bent corners differed between the left and the right
     // side of a symmetric window (up to 20 of 255).
@@ -467,7 +514,7 @@ float4 PSGlass(float4 pos : SV_Position) : SV_Target
     // is uD.y (the opacity AT the outline) up to the outline and falls to nothing over uD.w px outside it, along a smoothstep, so it has no
     // visible edge at either end. It is only ever drawn outside the glass: (1 - shapeCov) takes it off the covered pixels, so the glass is
     // as clear as without it. Dissolved seam edges (`uRimEdge == 0`) and clipped regions (`clipCov == 0`) also suppress the shadow cleanly.
-    float sh = 0.0;
+    sh = 0.0;
     // (a real branch: left to itself the compiler flattens it and every pixel of an ordinary window pays for the shadow's maths)
     [branch] if (uD.y > 0.0)
     {
@@ -494,7 +541,7 @@ float4 PSGlass(float4 pos : SV_Position) : SV_Target
         if (uA.w != 1.0) v += -p * (1.0 - 1.0 / uA.w);
         if (uExt.y == 1.0) return float4(v.x, v.y, rim, B);
 
-        float2 rp = pos.xy + uExt.z;                // this pixel in region px
+        float2 rp = pos.xy + uExt.z + uPass.xy;     // this pixel in region px
         // STEP 4: frost, the blur is in the region pyramid, taken before the displacement.
         // Deviation from the sheet: the outermost ring samples a sharper mip (factor uOpt.y at the edge, 1 where the band ends) so the rim bending stays visible;
         // dissolved/borderless edges (`edgeRim == 0`) keep uniform full frost all the way to the edge.
@@ -534,9 +581,13 @@ float4 PSGlass(float4 pos : SV_Position) : SV_Target
             }
             else
             {
-                c.r = TapSmooth(rp + v * (k.r * s), gx, gy, major, lod).r;
-                c.g = TapSmooth(rp + v * (k.g * s), gx, gy, major, lod).g;
-                c.b = TapSmooth(rp + v * (k.b * s), gx, gy, major, lod).b;
+                // (no colour fringe, as shipped: the three channels are read at one place, so once)
+                c = TapSmooth(rp + v * s, gx, gy, major, lod);
+                [branch] if (uB.x != 0.0)
+                {
+                    c.r = TapSmooth(rp + v * (k.r * s), gx, gy, major, lod).r;
+                    c.b = TapSmooth(rp + v * (k.b * s), gx, gy, major, lod).b;
+                }
             }
 
             // STEP 4: saturation, then lum * contrast as one linear transfer (SVG feColorMatrix + feComponentTransfer, each clamped)
@@ -608,7 +659,29 @@ float4 PSGlass(float4 pos : SV_Position) : SV_Target
         c = lerp(c, float3(0, 0, 0), shade);
         col = c;
     }
+    return float4(col, cov);
+}
 
+float4 PSGlass(float4 pos : SV_Position) : SV_Target
+{
+    float3 col;
+    float cov = 1.0, sh = 0.0;
+    [branch] if (IsPlain(pos.xy))
+    {
+        float2 v = -(pos.xy - uWin.xy * 0.5 - uSub.xy) * (1.0 - 1.0 / uA.w);    // the zoom term alone
+        float3 c = TapFrost(pos.xy + uExt.z + uPass.xy + v, SigmaToLod(uB.y * uShape.w));
+        col = ApplyGradeTint(c, uB.z, uB.w, uC.x, uTint);
+    }
+    else
+    {
+        float4 body = GlassBody(pos, sh);
+        if (uExt.y == 1.0) return body;             // (the raw offsets of the debug output)
+        col = body.rgb;
+        cov = body.a;
+    }
+
+    // From here on it is one way for both: whatever is laid over the finished glass has to reach the middle as well, or the middle stands
+    // out as a rectangle.
     float op = saturate(uEffect.x);
     float a = (cov + sh) * op;                      // the shadow is black: premultiplied colour = glass * coverage
     if (uExt.x > 0.5 && (any(isnan(col)) || any(isinf(col)) || isnan(a))) return float4(1, 0, 1, 1);
