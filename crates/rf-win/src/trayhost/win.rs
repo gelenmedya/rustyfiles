@@ -341,8 +341,11 @@ fn read_icon(hicon: isize) -> Option<IconBitmap> {
                 return None;
             }
             let color = dib32(ii.hbmColor, w, h)?;
-            let mask = if ii.hbmMask.is_invalid() { None } else { dib32(ii.hbmMask, w, h) };
-            let bgra = pixels::from_color_and_mask(&color, mask.as_deref(), w, h)?;
+            // the mask is only looked at when the colour has no alpha of its own (nearly every icon today has), so
+            // only then is it read: one GDI read and one DC pair saved on the common path. A mask that cannot be
+            // read still means opaque, as before.
+            let mask = if ii.hbmMask.is_invalid() || pixels::has_alpha(&color) { None } else { dib32(ii.hbmMask, w, h) };
+            let bgra = pixels::from_color_and_mask(color, mask.as_deref(), w, h)?;
             pixels::to_icon_bitmap(bgra, w, h)
         } else {
             // a monochrome icon: one bitmap, twice as tall as the picture

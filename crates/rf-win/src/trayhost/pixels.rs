@@ -19,14 +19,18 @@ pub const MAX_SOURCE_PX: u32 = 2048;
 
 /// Straight-alpha BGRA from a colour bitmap and (optionally) its mask. Both are `w * h * 4` bytes (the mask as a 32-bit read: a
 /// black pixel is 0 in the blue byte, a white one 255). `None` when the sizes do not fit.
-pub fn from_color_and_mask(color: &[u8], mask: Option<&[u8]>, w: u32, h: u32) -> Option<Vec<u8>> {
+/// Whether any alpha byte is set: the mask is only needed when none is.
+pub fn has_alpha(color: &[u8]) -> bool {
+    color.as_chunks::<4>().0.iter().any(|p| p[3] != 0)
+}
+
+pub fn from_color_and_mask(color: Vec<u8>, mask: Option<&[u8]>, w: u32, h: u32) -> Option<Vec<u8>> {
     let n = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
     if color.len() != n || mask.is_some_and(|m| m.len() != n) {
         return None;
     }
-    let mut out = color.to_vec();
-    let has_alpha = color.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
-    if !has_alpha {
+    let mut out = color;
+    if !has_alpha(&out) {
         for (i, p) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let opaque = mask.is_none_or(|m| m[i * 4] == 0);
             p[3] = if opaque { 255 } else { 0 };
@@ -109,7 +113,7 @@ pub fn to_icon_bitmap(bgra: Vec<u8>, w: u32, h: u32) -> Option<IconBitmap> {
     if w == 0 || h == 0 || w > MAX_SOURCE_PX || h > MAX_SOURCE_PX {
         return None;
     }
-    let (tw, th, data) = shrink_to_fit(&bgra, w, h, MAX_ICON_PX)?;
+    let (tw, th, data) = if w <= MAX_ICON_PX && h <= MAX_ICON_PX { (w, h, bgra) } else { shrink_to_fit(&bgra, w, h, MAX_ICON_PX)? };
     IconBitmap::new(tw, th, data)
 }
 
@@ -125,7 +129,7 @@ mod tests {
     fn a_colour_icon_with_alpha_keeps_its_alpha() {
         let color: Vec<u8> = [px(1, 2, 3, 200), px(4, 5, 6, 0)].concat();
         let mask: Vec<u8> = [px(255, 255, 255, 0), px(255, 255, 255, 0)].concat();
-        let out = from_color_and_mask(&color, Some(&mask), 2, 1).unwrap();
+        let out = from_color_and_mask(color.clone(), Some(&mask), 2, 1).unwrap();
         assert_eq!(out, color, "alpha present: the mask is not looked at");
     }
 
@@ -133,21 +137,21 @@ mod tests {
     fn a_colour_icon_without_alpha_takes_it_from_the_mask() {
         let color: Vec<u8> = [px(1, 2, 3, 0), px(4, 5, 6, 0)].concat();
         let mask: Vec<u8> = [px(0, 0, 0, 0), px(255, 255, 255, 0)].concat();
-        let out = from_color_and_mask(&color, Some(&mask), 2, 1).unwrap();
+        let out = from_color_and_mask(color.clone(), Some(&mask), 2, 1).unwrap();
         assert_eq!(out[3], 255, "black in the mask is opaque");
         assert_eq!(out[7], 0, "white in the mask is transparent");
         assert_eq!(&out[0..3], &[1, 2, 3]);
         // no mask at all: opaque
-        let out = from_color_and_mask(&color, None, 2, 1).unwrap();
+        let out = from_color_and_mask(color, None, 2, 1).unwrap();
         assert_eq!((out[3], out[7]), (255, 255));
     }
 
     #[test]
     fn wrong_sizes_are_refused() {
-        assert!(from_color_and_mask(&[0; 7], None, 2, 1).is_none());
-        assert!(from_color_and_mask(&[0; 8], Some(&[0; 4]), 2, 1).is_none());
+        assert!(from_color_and_mask(vec![0; 7], None, 2, 1).is_none());
+        assert!(from_color_and_mask(vec![0; 8], Some(&[0; 4]), 2, 1).is_none());
         assert!(from_monochrome(&[0; 8], 2, 1).is_none(), "the mask must be twice as tall");
-        assert!(from_color_and_mask(&[], None, u32::MAX, u32::MAX).is_none(), "no overflow on absurd sizes");
+        assert!(from_color_and_mask(Vec::new(), None, u32::MAX, u32::MAX).is_none(), "no overflow on absurd sizes");
         assert!(shrink_to_fit(&[0; 3], 1, 1, 64).is_none());
         assert!(shrink_to_fit(&[], 0, 0, 64).is_none());
     }
