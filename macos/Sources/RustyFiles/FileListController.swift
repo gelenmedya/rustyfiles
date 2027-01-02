@@ -960,6 +960,9 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             applyScrollBars()
         case "previewDetails":
             previewPane.needsLayout = true
+            // a video goes between Quick Look and the pane's own player (issue 9403)
+            previewPane.show(nil)
+            updatePreview()
         case "statusBarSpace": updateSpace()
         case "showCommandBar", "showStatusBar", "previewPosition", "toolbarHidden", "toolbarAdded":
             commandBar.needsLayout = true

@@ -47,6 +47,15 @@ enum SelfTest {
                 && SidebarSectionOrderView.moving(sidebarOrder, from: 1, before: 2) == sidebarOrder,
               "a sidebar drop can move a section to either end or leave it in place")
 
+        do {
+            let pane = NSSize(width: 335, height: 636)
+            let wide = PreviewVideoBar.frames(in: pane, video: NSSize(width: 3840, height: 2160))
+            check(wide.video.width == 335 && wide.bar.minY > wide.video.maxY, "the video controls go under a wide video (issue 9403)")
+            let tall = PreviewVideoBar.frames(in: pane, video: NSSize(width: 1080, height: 1920))
+            check(tall.video.width == 335 && tall.video.insetBy(dx: 11, dy: 11).contains(tall.bar), "a tall video keeps its width, with the controls inside its lower edge (issue 9403)")
+        }
+        check(PreviewPane.clock(65) == "1:05" && PreviewPane.clock(3723) == "1:02:03", "a video's position reads as minutes, and hours when it has them")
+
         check(FileListController.isDatalessFlags(0x4000_0000) && FileListController.isDatalessFlags(0x4000_0001)
                 && !FileListController.isDatalessFlags(0) && !FileListController.isDatalessFlags(0x8000_0001),
               "only the SF_DATALESS flag marks an item as online-only")
