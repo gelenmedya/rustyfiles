@@ -200,6 +200,8 @@ pub struct ArchiveView {
     open: HashSet<String>,
     /// The shown rows (built when the tree or the open folders change, not every frame).
     rows: Option<Rc<Vec<ShownRow>>>,
+    /// The header's two lines, made once for the tree and language instead of every frame.
+    header: Option<(&'static str, String, String)>,
     scroll: UniformListScrollHandle,
     stop: Arc<AtomicBool>,
     _task: Task<()>,
@@ -246,7 +248,7 @@ impl ArchiveView {
                 cx.notify();
             });
         });
-        Self { path, tree: None, error: None, open: HashSet::new(), rows: None, scroll: UniformListScrollHandle::new(), stop, _task: task }
+        Self { path, tree: None, error: None, open: HashSet::new(), rows: None, header: None, scroll: UniformListScrollHandle::new(), stop, _task: task }
     }
 
     fn kind_label(&self) -> String {
@@ -294,22 +296,27 @@ impl Render for ArchiveView {
                 .child(msg)
                 .into_any_element();
         };
-        let summary = format!(
-            "{}, {} {} {} {} {}",
-            self.kind_label(),
-            tree.folders,
-            t!("klasör"),
-            t!("ve"),
-            tree.files,
-            t!("dosya")
-        );
-        let sizes = format!(
-            "{} {} · {} {}",
-            t!("Sıkıştırılmış:"),
-            if tree.packed > 0 { format::size(tree.packed) } else { "—".into() },
-            t!("Açılmış:"),
-            format::size(tree.size)
-        );
+        let lang = crate::i18n::active().code();
+        if self.header.as_ref().is_none_or(|(at, _, _)| *at != lang) {
+            let summary = format!(
+                "{}, {} {} {} {} {}",
+                self.kind_label(),
+                tree.folders,
+                t!("klasör"),
+                t!("ve"),
+                tree.files,
+                t!("dosya")
+            );
+            let sizes = format!(
+                "{} {} · {} {}",
+                t!("Sıkıştırılmış:"),
+                if tree.packed > 0 { format::size(tree.packed) } else { "—".into() },
+                t!("Açılmış:"),
+                format::size(tree.size)
+            );
+            self.header = Some((lang, summary, sizes));
+        }
+        let (summary, sizes) = self.header.as_ref().map(|(_, a, b)| (a.clone(), b.clone())).unwrap_or_default();
         let list = match &self.rows {
             Some(r) => r.clone(),
             None => {
