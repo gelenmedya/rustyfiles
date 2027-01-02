@@ -447,7 +447,7 @@ pub fn catch_up_locked(lock: &parking_lot::RwLock<Option<Index>>, cancel: &Atomi
         let ix = g.as_ref().ok_or(crate::usn::Gap::Lost)?;
         (ix.root.clone(), ix.journal.ok_or(crate::usn::Gap::Lost)?)
     };
-    let (frns, next) = crate::usn::changed_folders(&root, id, from, 200_000)?;
+    let (frns, next) = crate::usn::changed_folders(&root, id, from, CHANGED_LIMIT)?;
     let plan = {
         let g = lock.read();
         let ix = g.as_ref().ok_or(crate::usn::Gap::Lost)?;
@@ -535,6 +535,52 @@ struct Build<'a> {
     cancel: &'a AtomicBool,
     /// Entries listed so far, while the build runs (the settings' status line shows it).
     progress: &'a AtomicUsize,
+    /// Locked before each folder is read. [`Index::build_drive`] holds it to pause the build.
+    gate: &'a parking_lot::RwLock<()>,
+}
+
+/// More changed folders than this and a walk is cheaper than listing them one by one.
+const CHANGED_LIMIT: usize = 200_000;
+
+/// How often [`Index::build_drive`] asks whether to pause.
+const GATE_LOOK: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// How often [`Index::build_drive`] reads the change journal.
+const CHANGES_LOOK: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The folders that change while a drive is walked, read from the change journal as the walk goes on.
+///
+/// WHY NOT ONCE AT THE END: the journal keeps only so much (32 MB by default, ten minutes of a busy drive). A walk that took longer
+/// had lost its place in it by the time it was done, so the drive was walked again, and that walk was no faster.
+struct Changes {
+    id: u64,
+    next: i64,
+    folders: std::collections::HashSet<u64>,
+    /// The journal could not tell everything: the drive has to be walked again.
+    lost: bool,
+}
+
+impl Changes {
+    /// `None` on a volume without a journal.
+    fn from_now(root: &Path) -> Option<Self> {
+        crate::usn::query(root).map(|j| Self { id: j.id, next: j.next, folders: Default::default(), lost: false })
+    }
+
+    fn read(&mut self, root: &Path) {
+        if self.lost {
+            return;
+        }
+        match crate::usn::changed_folders(root, self.id, self.next, CHANGED_LIMIT) {
+            Ok((folders, next)) => {
+                self.folders.extend(folders);
+                self.next = next;
+                self.lost = self.folders.len() > CHANGED_LIMIT;
+            }
+            Err(crate::usn::Gap::Lost) => self.lost = true,
+            // (read from the same place next time)
+            Err(crate::usn::Gap::Unreadable) => {}
+        }
+    }
 }
 
 /// Folders left out of the index: app data, caches, version-control internals and Windows
@@ -632,6 +678,7 @@ fn is_sandbox_containers(dir: &Path) -> bool {
 }
 
 fn walk<'s>(sc: &rayon::Scope<'s>, b: &'s Build<'s>, dir: PathBuf, id: u32) {
+    drop(b.gate.read());
     if b.cancel.load(Ordering::Relaxed) {
         return;
     }
@@ -766,6 +813,67 @@ impl Index {
     /// [`Self::build`] that counts the entries listed so far in `progress` (a fresh counter per build).
     /// The root counts as the first entry: it is known before the walk starts.
     pub fn build_counting(root: &Path, cancel: &AtomicBool, progress: &AtomicUsize) -> Index {
+        Self::build_gated(root, cancel, progress, &parking_lot::RwLock::new(()))
+    }
+
+    /// [`Self::build_counting`] for a whole drive, which can take minutes. It pauses while `busy` says so. What changes on the drive
+    /// meanwhile is in the index when it is done, however long that took ([`Changes`]).
+    pub fn build_drive(root: &Path, cancel: &AtomicBool, progress: &AtomicUsize, busy: &(dyn Fn() -> bool + Sync)) -> Index {
+        let gate = parking_lot::RwLock::new(());
+        let done = AtomicBool::new(false);
+        let (looked, first_look) = std::sync::mpsc::sync_channel(1);
+        let (mut ix, changes) = std::thread::scope(|s| {
+            let watch = || {
+                let mut changes = Changes::from_now(root);
+                let mut read = std::time::Instant::now();
+                let mut shut = None;
+                while !done.load(Ordering::Acquire) {
+                    if cancel.load(Ordering::Relaxed) || !busy() {
+                        shut = None;
+                    } else if shut.is_none() {
+                        shut = Some(gate.write());
+                    }
+                    let _ = looked.try_send(());
+                    if read.elapsed() >= CHANGES_LOOK {
+                        changes.iter_mut().for_each(|c| c.read(root));
+                        read = std::time::Instant::now();
+                    }
+                    std::thread::park_timeout(GATE_LOOK);
+                }
+                drop(shut);
+                changes.iter_mut().for_each(|c| c.read(root));
+                changes
+            };
+            let watch = std::thread::Builder::new().name("rf-index-watch".into()).spawn_scoped(s, watch).expect("index watch thread");
+            // (the walk starts after the journal's place is noted and the first answer of `busy`)
+            let _ = first_look.recv();
+            let ix = Self::build_gated(root, cancel, progress, &gate);
+            done.store(true, Ordering::Release);
+            watch.thread().unpark();
+            (ix, watch.join().ok().flatten())
+        });
+        if let Some(changes) = changes {
+            ix.take_in(changes, cancel);
+        }
+        ix
+    }
+
+    /// Lists the folders again that changed during the build. With `changes` lost the index keeps the journal position from before the
+    /// build, and following it finds out that the drive has to be walked again.
+    fn take_in(&mut self, changes: Changes, cancel: &AtomicBool) {
+        if changes.lost {
+            return;
+        }
+        // (in parts: planning compares each folder with all the others of its part)
+        for part in self.journal_dirs(&changes.folders).chunks(4096) {
+            self.refresh_dirs(part, cancel);
+        }
+        if !cancel.load(Ordering::Relaxed) {
+            self.journal = Some((changes.id, changes.next));
+        }
+    }
+
+    fn build_gated(root: &Path, cancel: &AtomicBool, progress: &AtomicUsize, gate: &parking_lot::RwLock<()>) -> Index {
         progress.store(1, Ordering::Relaxed);
         // the journal position before walking: whatever changes during the walk is read again
         let journal = crate::usn::query(root).map(|j| (j.id, j.next));
@@ -774,7 +882,7 @@ impl Index {
         let mut table = Names::new();
         table.intern(b"");
         let names = Mutex::new(table);
-        let b = Build { next: &next, chunks: &chunks, names: &names, cancel, progress };
+        let b = Build { next: &next, chunks: &chunks, names: &names, cancel, progress, gate };
         let spinning = crate::drives::seek_penalty(root) == Some(true);
         let _one_at_a_time = spinning.then(|| SPINNING_WALK.lock().unwrap_or_else(|e| e.into_inner()));
         if spinning {
@@ -1307,7 +1415,7 @@ impl Index {
     /// journal, records dropped, too much changed, no journal): walk again then.
     pub fn catch_up(&mut self, cancel: &AtomicBool) -> Result<usize, crate::usn::Gap> {
         let (id, from) = self.journal.ok_or(crate::usn::Gap::Lost)?;
-        let (frns, next) = crate::usn::changed_folders(&self.root, id, from, 200_000)?;
+        let (frns, next) = crate::usn::changed_folders(&self.root, id, from, CHANGED_LIMIT)?;
         let dirs = self.journal_dirs(&frns);
         let count = dirs.len();
         self.refresh_dirs(&dirs, cancel);
@@ -1768,6 +1876,57 @@ mod tests {
         let progress = AtomicUsize::new(0);
         let ix = Index::build_counting(&root, &AtomicBool::new(false), &progress);
         assert_eq!(progress.load(Ordering::Relaxed), ix.live());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn walking_a_drive_pauses_while_the_pc_is_used_and_then_finishes() {
+        let root = tree("pause");
+        let (cancel, progress, used) = (AtomicBool::new(false), AtomicUsize::new(0), AtomicBool::new(true));
+        std::thread::scope(|s| {
+            let build = s.spawn(|| Index::build_drive(&root, &cancel, &progress, &|| used.load(Ordering::Relaxed)));
+            std::thread::sleep(GATE_LOOK * 3);
+            assert!(!build.is_finished() && progress.load(Ordering::Relaxed) <= 1, "no folder is read while the PC is used");
+            used.store(false, Ordering::Relaxed);
+            assert_eq!(build.join().unwrap().live(), 9, "everything is found afterwards");
+            // and stopping the indexer does not wait for the PC to be left alone
+            used.store(true, Ordering::Relaxed);
+            let build = s.spawn(|| Index::build_drive(&root, &cancel, &progress, &|| used.load(Ordering::Relaxed)));
+            std::thread::sleep(GATE_LOOK);
+            let t = std::time::Instant::now();
+            cancel.store(true, Ordering::Relaxed);
+            build.join().unwrap();
+            assert!(t.elapsed() < std::time::Duration::from_secs(5), "a paused walk can be stopped");
+        });
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn files_changed_during_a_walk_are_right_in_the_index() {
+        let root = tree("changes");
+        let Some(mut changes) = Changes::from_now(&root) else {
+            eprintln!("no change journal on this volume, skipped");
+            return;
+        };
+        let cancel = AtomicBool::new(false);
+        let mut ix = Index::build(&root, &cancel);
+        let before = ix.journal();
+        // the journal could not tell: the index keeps its place, so that the drive is walked again
+        let mut other = Changes { id: changes.id ^ 1, next: changes.next, folders: Default::default(), lost: false };
+        other.read(&root);
+        assert!(other.lost);
+        ix.take_in(other, &cancel);
+        assert_eq!(ix.journal(), before);
+        // read in two goes, as during a long walk
+        std::fs::write(root.join("Proje").join("late.txt"), b"x").unwrap();
+        changes.read(&root);
+        std::fs::remove_file(root.join("notlar.txt")).unwrap();
+        changes.read(&root);
+        let next = changes.next;
+        ix.take_in(changes, &cancel);
+        assert_eq!(names(&ix.search("late", None, false, 10).unwrap()), ["late.txt"]);
+        assert!(ix.search("notlar", None, false, 10).unwrap().is_empty(), "a deleted file is gone");
+        assert_eq!(ix.journal().map(|j| j.1), Some(next), "following goes on from the last change read");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
